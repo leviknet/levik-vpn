@@ -250,7 +250,11 @@ fun LevikVpnApp(viewModel: AppViewModel) {
     var showPairingCodeEntry by remember { mutableStateOf(false) }
     var showConnectDevice by remember { mutableStateOf(false) }
     var showActivationCodeEntry by remember { mutableStateOf(false) }
+    var showRelinkLogin by rememberSaveable { mutableStateOf(false) }
     val hasCamera = remember(context) { context.hasCamera() }
+    LaunchedEffect(state.session, showRelinkLogin) {
+        if (state.session != SessionStatus.SignedOut && showRelinkLogin) showRelinkLogin = false
+    }
     var showSharing by remember { mutableStateOf(false) }
     var showSharingScanner by remember { mutableStateOf(false) }
     val tetheringActive = !BuildConfig.IS_PLAY_DISTRIBUTION && com.leviknet.vpn.ui.sharing.rememberTetheringActive()
@@ -306,12 +310,22 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                     com.leviknet.vpn.ui.sharing.SharingGuestScreen(sharing, onManage = { showSharing = true })
                 }
                 state.session == SessionStatus.Loading -> LoadingScreen()
-                state.session == SessionStatus.SignedOut && state.profile == null -> LoginScreen(
+                shouldShowLoginScreen(
+                    session = state.session,
+                    hasCachedProfile = state.profile != null,
+                    login = state.login,
+                    relinkRequested = showRelinkLogin,
+                ) -> LoginScreen(
                     appIcon = state.appIcon,
                     login = state.login,
                     snackbarHostState = snackbarHostState,
+                    hasCamera = hasCamera,
                     onTelegramLogin = viewModel::beginTelegramLogin,
-                    onWebsiteLogin = viewModel::beginWebsiteLogin,
+                    onWebsiteLogin = if (shouldUseQrForWebsiteLogin(hasCamera)) {
+                        viewModel::beginQrLogin
+                    } else {
+                        viewModel::beginWebsiteLogin
+                    },
                     onQrLogin = { showQrLoginChoice = true },
                     onReceiveInternet = { showSharing = true },
                     onDeviceTrial = viewModel::activateDeviceTrial,
@@ -322,6 +336,14 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                     onRetry = viewModel::retryLogin,
                     onOtherWay = viewModel::cancelLogin,
                     onPrivacyPolicy = viewModel::openPrivacyPolicy,
+                    onBackToOffline = if (state.profile != null) {
+                        {
+                            viewModel.cancelLogin()
+                            showRelinkLogin = false
+                        }
+                    } else {
+                        null
+                    },
                 )
                 else -> MainContent(
                     state = state,
@@ -340,7 +362,9 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                     onFreeProxy = viewModel::openFreeProxyBot,
                     onPrivacyPolicy = viewModel::openPrivacyPolicy,
                     onDeleteAccount = viewModel::openAccountDeletion,
-                    onRelinkAccount = viewModel::beginTelegramLogin,
+                    onRelinkAccount = {
+                        if (state.session == SessionStatus.SignedOut) showRelinkLogin = true
+                    },
                     onLogout = viewModel::requestLogout,
                     onRoutingPresetSelected = viewModel::setRoutingPreset,
                     onOpenRoutingPreset = { showRoutingPresetDialog = true },
@@ -1101,8 +1125,12 @@ fun LevikVpnApp(viewModel: AppViewModel) {
             confirmButton = {
                 Button(onClick = {
                     viewModel.dismissActivation()
-                    if (signedIn) viewModel.authorizeActivation(code)
-                    else viewModel.beginWebsiteLogin()
+                    if (signedIn) {
+                        viewModel.authorizeActivation(code)
+                    } else {
+                        showRelinkLogin = true
+                        if (!hasCamera) viewModel.beginQrLogin() else viewModel.beginWebsiteLogin()
+                    }
                 }) {
                     Text(stringResource(if (signedIn) R.string.activation_confirm_button else R.string.activation_sign_in_button))
                 }
@@ -1125,7 +1153,10 @@ fun LevikVpnApp(viewModel: AppViewModel) {
             onAction = { action ->
                 viewModel.dismissProblem()
                 when (action) {
-                    ProblemAction.SCAN_QR -> { showQrLoginChoice = true }
+                    ProblemAction.SCAN_QR -> {
+                        if (state.session == SessionStatus.SignedOut) showRelinkLogin = true
+                        showQrLoginChoice = true
+                    }
                     ProblemAction.RETRY -> viewModel.retryProblem(problem)
                     ProblemAction.DEVICES -> {
                         selectedSubscriptionForDevices = subscription
@@ -1134,14 +1165,21 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                     }
                     ProblemAction.SUBSCRIPTIONS -> {
                         showDevicesDialog = false
-                        if (state.session == SessionStatus.SignedOut) viewModel.beginWebsiteLogin()
-                        else viewModel.selectTab(AppTab.PROFILE)
+                        if (state.session == SessionStatus.SignedOut) {
+                            showRelinkLogin = true
+                            if (shouldUseQrForWebsiteLogin(hasCamera)) viewModel.beginQrLogin() else viewModel.beginWebsiteLogin()
+                        } else {
+                            viewModel.selectTab(AppTab.PROFILE)
+                        }
                     }
                     ProblemAction.PLANS -> {
                         showDevicesDialog = false
                         openDistributionPlans(viewModel)
                     }
-                    ProblemAction.LOGIN -> viewModel.beginWebsiteLogin()
+                    ProblemAction.LOGIN -> {
+                        if (state.session == SessionStatus.SignedOut) showRelinkLogin = true
+                        if (shouldUseQrForWebsiteLogin(hasCamera)) viewModel.beginQrLogin() else viewModel.beginWebsiteLogin()
+                    }
                     ProblemAction.SUPPORT -> viewModel.openSupport()
                     ProblemAction.SERVERS -> viewModel.selectTab(AppTab.SERVERS)
                     ProblemAction.DIAGNOSTICS -> {
@@ -1235,11 +1273,42 @@ private fun LoadingScreen() {
     }
 }
 
+internal fun shouldShowLoginScreen(
+    session: SessionStatus,
+    hasCachedProfile: Boolean,
+    login: LoginUiState,
+    relinkRequested: Boolean,
+): Boolean =
+    session == SessionStatus.SignedOut &&
+        (!hasCachedProfile || login != LoginUiState.Idle || relinkRequested)
+
+internal enum class RelinkBackAction {
+    CANCEL_LOGIN,
+    EXIT_TO_OFFLINE,
+    IGNORE,
+}
+
+internal fun resolveRelinkBackAction(login: LoginUiState): RelinkBackAction =
+    when (login) {
+        is LoginUiState.Waiting, LoginUiState.Expired -> RelinkBackAction.CANCEL_LOGIN
+        LoginUiState.Idle -> RelinkBackAction.EXIT_TO_OFFLINE
+        LoginUiState.Loading -> RelinkBackAction.IGNORE
+    }
+
+internal fun shouldUseQrForWebsiteLogin(hasCamera: Boolean): Boolean = !hasCamera
+
+internal fun shouldShowActivationQr(
+    waitingForQr: Boolean,
+    hasCamera: Boolean,
+    waitingForWebsite: Boolean,
+): Boolean = waitingForQr || (!hasCamera && waitingForWebsite)
+
 @Composable
 private fun LoginScreen(
     appIcon: AppIcon,
     login: LoginUiState,
     snackbarHostState: SnackbarHostState,
+    hasCamera: Boolean = true,
     onTelegramLogin: () -> Unit,
     onWebsiteLogin: () -> Unit,
     onQrLogin: () -> Unit,
@@ -1252,12 +1321,24 @@ private fun LoginScreen(
     onRetry: () -> Unit,
     onOtherWay: () -> Unit,
     onPrivacyPolicy: () -> Unit,
+    onBackToOffline: (() -> Unit)? = null,
 ) {
     var showTrialChoice by remember { mutableStateOf(false) }
     val waitingForApproval = (login as? LoginUiState.Waiting)?.approvalRequested == true
     val waitingForWebsite =
         (login as? LoginUiState.Waiting)?.authorization is ChallengeAuthorization.AccountActivation
     val waitingForQr = (login as? LoginUiState.Waiting)?.showQr == true
+    val showActivationQr = shouldShowActivationQr(waitingForQr, hasCamera, waitingForWebsite)
+
+    if (onBackToOffline != null) {
+        BackHandler(enabled = true) {
+            when (resolveRelinkBackAction(login)) {
+                RelinkBackAction.CANCEL_LOGIN -> onOtherWay()
+                RelinkBackAction.EXIT_TO_OFFLINE -> onBackToOffline()
+                RelinkBackAction.IGNORE -> Unit
+            }
+        }
+    }
 
     if (showTrialChoice) {
         AlertDialog(
@@ -1413,7 +1494,7 @@ private fun LoginScreen(
             )
             if (login is LoginUiState.Waiting) {
                 Spacer(Modifier.height(18.dp))
-                if (waitingForQr) {
+                if (showActivationQr) {
                     val qrBitmap = remember(login.authorization.uri) {
                         activationQrBitmap(login.authorization.uri)
                     }
@@ -1451,7 +1532,7 @@ private fun LoginScreen(
                         color = LevikBlue,
                     )
                 }
-                if (waitingForQr) {
+                if (showActivationQr) {
                     Spacer(Modifier.height(12.dp))
                     Text(
                         text = stringResource(R.string.login_qr_caption),
@@ -1635,6 +1716,14 @@ private fun LoginScreen(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.profile_privacy_policy), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (onBackToOffline != null && login == LoginUiState.Idle) {
+                TextButton(
+                    onClick = onBackToOffline,
+                    modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
+                ) {
+                    Text(stringResource(R.string.close))
+                }
             }
         }
     }
