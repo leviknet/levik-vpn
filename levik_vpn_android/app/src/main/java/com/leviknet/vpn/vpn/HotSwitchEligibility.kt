@@ -2,6 +2,17 @@ package com.leviknet.vpn.vpn
 
 import java.time.Instant
 
+/** A refreshed envelope can authorize the same routes already loaded by the core. */
+internal fun canReuseInstalledHotSwitchProfile(
+    installed: PreparedTunnelProfile,
+    latest: PreparedTunnelProfile,
+    now: Instant = Instant.now(),
+): Boolean = latest.subscriptionId == installed.subscriptionId && latest.version == installed.version &&
+    !latest.gameOnly && !installed.gameOnly && latest.directCidrs == installed.directCidrs &&
+    latest.directDomains == installed.directDomains && latest.proxyDomains == installed.proxyDomains &&
+    latest.directApps == installed.directApps &&
+    latest.subscriptionExpiresAt?.let { value -> runCatching { Instant.parse(value).isAfter(now) }.getOrDefault(false) } != false
+
 /** Only the exact ordinary configuration installed in this live core can be reused. */
 internal fun hotSwitchEligibleServers(
     installed: List<TunnelServer>,
@@ -10,8 +21,7 @@ internal fun hotSwitchEligibleServers(
     now: Instant = Instant.now(),
 ): List<TunnelServer> {
     val latest = latestProfile ?: return emptyList()
-    if (latest.subscriptionId != installedProfile.subscriptionId || latest.profileId != installedProfile.profileId) return emptyList()
-    if (latest.subscriptionExpiresAt?.let { value -> runCatching { Instant.parse(value).isAfter(now) }.getOrDefault(false) } == false) return emptyList()
+    if (!canReuseInstalledHotSwitchProfile(installedProfile, latest, now)) return emptyList()
     return installed.filter { source ->
         source.engine == TunnelEngineKind.XRAY && source.isSmartAutoCandidate() &&
             latest.servers.firstOrNull { it.id == source.id } == source

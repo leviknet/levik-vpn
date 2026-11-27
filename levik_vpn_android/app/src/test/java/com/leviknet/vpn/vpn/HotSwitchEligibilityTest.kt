@@ -22,12 +22,29 @@ class HotSwitchEligibilityTest {
         }))), now).isEmpty())
     }
 
-    @Test fun `rejects missing replaced and expired authority`() {
+    @Test fun `allows the exact installed route after an ordinary subscription refresh`() {
+        val refreshed = profile.copy(profileId = "refreshed", issuedAt = now.toString())
+        assertEquals(listOf(server), hotSwitchEligibleServers(listOf(server), profile, refreshed, now))
+    }
+
+    @Test fun `rejects missing different subscription and expired authority`() {
         assertTrue(hotSwitchEligibleServers(listOf(server), profile, null, now).isEmpty())
         assertTrue(hotSwitchEligibleServers(listOf(server), profile, profile.copy(subscriptionId = "other"), now).isEmpty())
-        assertTrue(hotSwitchEligibleServers(listOf(server), profile, profile.copy(profileId = "other"), now).isEmpty())
         assertTrue(hotSwitchEligibleServers(listOf(server), profile, profile.copy(subscriptionExpiresAt = now.toString()), now).isEmpty())
         assertTrue(hotSwitchEligibleServers(listOf(server), profile, profile.copy(subscriptionExpiresAt = "invalid"), now).isEmpty())
+    }
+
+    @Test fun `rejects a refreshed profile that changes installed routing or entitlement`() {
+        val refreshed = profile.copy(profileId = "refreshed", issuedAt = now.toString())
+        val incompatible = listOf(
+            refreshed.copy(version = 2),
+            refreshed.copy(gameOnly = true),
+            refreshed.copy(directCidrs = listOf("192.0.2.0/24")),
+            refreshed.copy(directDomains = listOf("domain:example.com")),
+            refreshed.copy(proxyDomains = listOf("domain:example.com")),
+            refreshed.copy(directApps = listOf("com.example.app")),
+        )
+        incompatible.forEach { assertTrue(hotSwitchEligibleServers(listOf(server), profile, it, now).isEmpty()) }
     }
 
     @Test fun `excludes mobile home and non Xray engines`() {

@@ -1774,7 +1774,7 @@ class LevikVpnService : VpnService() {
     private fun sourceMatchesLiveProfile(source: TunnelServer): Boolean {
         val installed = hotSwitchProfile ?: return false
         val latest = container.repository.tunnelProfile.value ?: return false
-        return hotSwitchReconnectTargetExists(latest, installed.subscriptionId, source.id) && latest.profileId == installed.profileId &&
+        return canReuseInstalledHotSwitchProfile(installed, latest) &&
             latest.servers.firstOrNull { it.id == source.id } == source &&
             hotSwitchContexts[source.id] == container.appPlatform.smartAuto.measurementContext(source) &&
             !container.appPlatform.underMaintenance(source)
