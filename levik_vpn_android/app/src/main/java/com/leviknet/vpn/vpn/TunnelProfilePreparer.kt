@@ -1,7 +1,15 @@
 package com.leviknet.vpn.vpn
 
+import android.content.res.Resources
+import com.leviknet.vpn.R
 import java.util.Locale
 import kotlinx.serialization.json.JsonObject
+
+internal fun TunnelServer.localizedName(resources: Resources): String = when {
+    engine == TunnelEngineKind.LEVIK_YANDEX -> resources.getString(R.string.yandex_title)
+    id == EXTERNAL_AUTO_ID -> resources.getString(R.string.external_pool_title)
+    else -> name
+}
 
 class TunnelProfilePreparer(
     private val xrayRuntime: XrayRuntime,
@@ -21,7 +29,7 @@ class TunnelProfilePreparer(
             listOf(TunnelServer(
                 id = "yandex:document",
                 tag = "yandex:document",
-                name = "Через Яндекс",
+                name = "Via Yandex",
                 countryCode = "XX",
                 outbound = JsonObject(emptyMap()),
                 engine = TunnelEngineKind.LEVIK_YANDEX,
@@ -31,7 +39,7 @@ class TunnelProfilePreparer(
         }.orEmpty()
         val telemostServers = profile.telemostBootstrap?.let { bootstrap ->
             listOf(TunnelServer(
-                id = "yandex:telemost", tag = "yandex:telemost", name = "Через Яндекс", countryCode = "XX",
+                id = "yandex:telemost", tag = "yandex:telemost", name = "Via Yandex", countryCode = "XX",
                 outbound = JsonObject(emptyMap()), engine = TunnelEngineKind.LEVIK_YANDEX,
                 category = TunnelServerCategory.MOBILE_ALLOWLIST,
                 yandexConfig = YandexServerConfig(routing = profile.routing, telemost = bootstrap),

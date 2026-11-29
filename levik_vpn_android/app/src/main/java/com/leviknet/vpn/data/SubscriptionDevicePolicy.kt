@@ -5,7 +5,9 @@ import java.io.IOException
 
 internal fun canUseCachedProfileAfter(error: Throwable): Boolean = when (error) {
     is ApiException.Network, is ApiException.InvalidResponse, is IOException -> true
-    is ApiException.Rejected -> error.retryable && (error.status >= 500 || error.status == 429)
+    is ApiException.Rejected -> !isCachedProfileAccessDenied(error) &&
+        (error.status in setOf(403, 408, 425, 451) ||
+            error.retryable && (error.status >= 500 || error.status == 429))
     else -> false
 }
 

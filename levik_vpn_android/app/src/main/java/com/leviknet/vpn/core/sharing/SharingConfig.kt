@@ -1,5 +1,7 @@
 package com.leviknet.vpn.core.sharing
 
+import androidx.annotation.StringRes
+import com.leviknet.vpn.R
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -27,14 +29,14 @@ class SharingHostSession(val invitation: SharingInvitation, val proxyPort: Int, 
 
     companion object {
         fun create(address: String, name: String, directory: File, nowMs: Long = System.currentTimeMillis()): SharingHostSession {
-            require(address in SharingNetworks.localAddresses()) { "Адрес точки доступа изменился" }
+            require(address in SharingNetworks.localAddresses()) { "Hotspot address has changed" }
             val guest = freeLocalPort(address, udp = true)
             var proxy = freeLocalPort(address)
             while (proxy == guest) proxy = freeLocalPort(address)
             val key = ByteArray(32).also(SecureRandom()::nextBytes)
             return SharingHostSession(SharingInvitation(host = address, port = guest,
                 password = Base64.getUrlEncoder().withoutPadding().encodeToString(key),
-                name = name.filterNot(Char::isISOControl).trim().take(64).ifBlank { "Телефон Levik" },
+                name = name.filterNot(Char::isISOControl).trim().take(64).ifBlank { "Levik" },
                 expiresAt = nowMs + SharingInvitation.MAX_LIFETIME_MS), proxy,
                 File(directory, "sharing-${UUID.randomUUID().toString().take(8)}.sock").absolutePath)
         }
@@ -52,8 +54,10 @@ fun freeLocalPort(address: String = "127.0.0.1", udp: Boolean = false): Int {
             if (usable) return tcp.localPort
         }
     }
-    error("Не удалось открыть локальный порт раздачи")
+    error("Unable to open a local sharing port")
 }
+
+internal class SharingConfigException(@StringRes val messageId: Int) : IllegalArgumentException()
 
 object SharingConfig {
     const val HTTP_IN = "levik-share-http"
@@ -69,8 +73,10 @@ object SharingConfig {
         val root = json.parseToJsonElement(base).jsonObject
         val outbounds = root.getValue("outbounds").jsonArray
         val vpn = outbounds.firstOrNull { it.jsonObject["tag"]?.jsonPrimitive?.contentOrNull == vpnTag }?.jsonObject
-            ?: error("Выбранный VPN-выход недоступен для раздачи")
-        require(vpn["protocol"]?.jsonPrimitive?.contentOrNull !in setOf("freedom", "blackhole", null)) { "Раздача требует VPN-выход" }
+            ?: throw SharingConfigException(R.string.sharing_no_vpn_outbound)
+        if (vpn["protocol"]?.jsonPrimitive?.contentOrNull in setOf("freedom", "blackhole", null)) {
+            throw SharingConfigException(R.string.sharing_no_vpn_outbound)
+        }
         val invite = session.invitation
         require(session.controlPath.startsWith('/') && session.controlPath.toByteArray().size < 100 && !session.controlPath.contains('\u0000'))
         val previousApi = root["api"] as? JsonObject

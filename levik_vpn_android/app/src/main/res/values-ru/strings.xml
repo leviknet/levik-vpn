@@ -280,6 +280,8 @@
     <string name="settings_section_security">Безопасность и обход блокировок</string>
     <string name="settings_section_network">Режим работы</string>
     <string name="settings_advanced_network">Дополнительные настройки подключения</string>
+    <string name="settings_advanced_mode">Продвинутый режим</string>
+    <string name="settings_advanced_mode_desc">Показывать выбор протокола и подробности о смене маршрута в Smart Auto.</string>
     <string name="settings_section_privacy">Приватность</string>
     <string name="settings_sites_and_apps">Мои сайты и приложения</string>
     <string name="ad_block_title">Блокировка рекламы в приложениях</string>
@@ -308,10 +310,12 @@
     <string name="routing_preset_bypass_short">Умный</string>
     <string name="routing_preset_global_short">Весь трафик</string>
     <string name="routing_preset_mobile_short">Мобильный</string>
-    <string name="routing_preset_blocked_short">Только заблокированные сайты</string>
-    <string name="routing_preset_lte_title">LTE (%1$s)</string>
+    <string name="routing_preset_blocked_short">Только заблокированные</string>
+    <string name="routing_preset_global_description">Весь трафик проходит через VPN.</string>
+    <string name="routing_preset_bypass_description">Российские сайты и сервисы открываются напрямую. Остальной трафик идёт через VPN.</string>
+    <string name="routing_preset_blocked_description">Через VPN открываются заблокированные сервисы, например Instagram, X и ChatGPT.</string>
     <string name="routing_preset_lte_description">Белые списки мобильных операторов РФ (LTE)</string>
-    <string name="routing_preset_desc">Правило распределения трафика (Global, Обход РФ, Только заблокированное)</string>
+    <string name="routing_preset_desc">Выберите, какой трафик направлять через VPN</string>
 
     <string name="anti_dpi_title">Анти-DPI / Фрагментация TLS</string>
     <string name="anti_dpi_desc">Дробление сетевых пакетов для обхода жестких фильтров и блокировок ТСПУ</string>
@@ -553,6 +557,8 @@
 
     <string name="battery_optimization_title">Работа в фоне (Батарея)</string>
     <string name="battery_optimization_desc">Проверьте настройки батареи, если Android отключает VPN при выключенном экране.</string>
+    <string name="battery_optimization_later">Позже</string>
+    <string name="battery_optimization_open">Настройки батареи</string>
 
     <string name="referral_title">Приглашай друзей</string>
     <string name="referral_subtitle">Другу — 20% скидка на всю 1-ю покупку</string>
@@ -704,6 +710,7 @@
     <string name="server_load_busy">Средняя нагрузка</string>
     <string name="server_load_full">Загружен</string>
     <string name="smart_auto_switched">%1$s не работает в этой сети. Переключились на %2$s</string>
+    <string name="smart_auto_switched_simple">Smart Auto сменил маршрут в этой сети.</string>
     <string name="smart_auto_allowlist_on">Включились белые списки. Переключились на %1$s</string>
     <string name="smart_auto_allowlist_next">%1$s не работает при белых списках. Пробуем %2$s</string>
     <string name="smart_auto_allowlist_off">Белые списки выключились. Вернулись на %1$s</string>
@@ -1127,6 +1134,10 @@
     <string name="smart_auto_recovering">Восстанавливаем соединение через доступный маршрут…</string>
     <string name="smart_auto_paused">Пауза. Автоматический выбор продолжится вместе с VPN.</string>
     <string name="external_pool_title">Безлимитные серверы</string>
+    <string name="external_pool_route">Безлимитный маршрут %1$d</string>
+    <string name="external_pool_subscription_required">Безлимитные серверы доступны только с LTE-подпиской.</string>
+    <string name="external_pool_no_cached_servers">Нет сохранённых безлимитных серверов. Обновите подписку, когда появится интернет.</string>
+    <string name="external_pool_no_working_servers">Ни один сохранённый сервер не передаёт трафик. Обновите список или повторите позже.</string>
     <string name="external_pool_description">Автовыбор с проверкой интернета · список сохранён</string>
     <string name="external_pool_checking">Ищем рабочий маршрут</string>
     <string name="external_pool_checking_hint">Проверяем передачу данных через серверы. Это может занять несколько минут.</string>

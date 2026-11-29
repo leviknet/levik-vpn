@@ -280,6 +280,8 @@
     <string name="settings_section_security">Security &amp; Censorship</string>
     <string name="settings_section_network">VPN mode</string>
     <string name="settings_advanced_network">Advanced connection settings</string>
+    <string name="settings_advanced_mode">Advanced mode</string>
+    <string name="settings_advanced_mode_desc">Show protocol choices and technical details when Smart Auto switches routes.</string>
     <string name="settings_section_privacy">Privacy</string>
     <string name="settings_sites_and_apps">My sites and apps</string>
     <string name="ad_block_title">Ad blocking by app</string>
@@ -310,7 +312,9 @@
     <string name="routing_preset_global_short">All traffic</string>
     <string name="routing_preset_mobile_short">Mobile</string>
     <string name="routing_preset_blocked_short">Blocked sites only</string>
-    <string name="routing_preset_lte_title">LTE (%1$s)</string>
+    <string name="routing_preset_global_description">Route all network traffic through the VPN.</string>
+    <string name="routing_preset_bypass_description">Russian sites and services connect directly. Other traffic uses the VPN.</string>
+    <string name="routing_preset_blocked_description">Use the VPN for blocked services such as Instagram, X, and ChatGPT.</string>
     <string name="routing_preset_lte_description">Russian mobile carrier allowlists (LTE)</string>
 
     <string name="anti_dpi_title">Anti-DPI / TLS Fragmentation</string>
@@ -553,6 +557,8 @@
 
     <string name="battery_optimization_title">Background Battery Settings</string>
     <string name="battery_optimization_desc">If Android disconnects the VPN when the screen is off, review its battery settings.</string>
+    <string name="battery_optimization_later">Later</string>
+    <string name="battery_optimization_open">Battery settings</string>
 
     <string name="referral_title">Invite Friends</string>
     <string name="referral_subtitle">Friend gets 20% off first purchase</string>
@@ -704,6 +710,7 @@
     <string name="server_load_busy">Busy</string>
     <string name="server_load_full">Crowded</string>
     <string name="smart_auto_switched">%1$s does not work on this network. Switched to %2$s</string>
+    <string name="smart_auto_switched_simple">Smart Auto switched to another route on this network.</string>
     <string name="smart_auto_allowlist_on">Allowlists are on. Switched to %1$s</string>
     <string name="smart_auto_allowlist_next">%1$s does not work under allowlists. Trying %2$s</string>
     <string name="smart_auto_allowlist_off">Allowlists are off. Back on %1$s</string>
@@ -1123,6 +1130,10 @@
     <string name="smart_auto_recovering">Restoring the connection using an available route…</string>
     <string name="smart_auto_paused">Paused. Automatic selection resumes with your VPN.</string>
     <string name="external_pool_title">Unlimited servers</string>
+    <string name="external_pool_route">Unlimited route %1$d</string>
+    <string name="external_pool_subscription_required">Unlimited servers require an LTE subscription.</string>
+    <string name="external_pool_no_cached_servers">No unlimited servers are saved. Refresh your subscription when you have internet access.</string>
+    <string name="external_pool_no_working_servers">None of the saved servers could transfer data. Refresh the list or try again later.</string>
     <string name="external_pool_description">Auto selection with an internet check · saved list</string>
     <string name="external_pool_checking">Finding a working route</string>
     <string name="external_pool_checking_hint">Checking real data transfer. This may take a few minutes.</string>

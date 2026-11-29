@@ -199,6 +199,7 @@ import com.leviknet.vpn.vpn.CountryServerNode
 import com.leviknet.vpn.vpn.ServerProtocolGroup
 import com.leviknet.vpn.vpn.groupByCountry
 import com.leviknet.vpn.vpn.localizedCountryName
+import com.leviknet.vpn.vpn.localizedName
 import com.leviknet.vpn.vpn.protocol
 import java.time.Instant
 import java.time.ZoneId
@@ -265,11 +266,17 @@ fun LevikVpnApp(viewModel: AppViewModel) {
     }
     var showSharing by remember { mutableStateOf(false) }
     var showSharingScanner by remember { mutableStateOf(false) }
+    var showBatteryHint by rememberSaveable { mutableStateOf(false) }
     val tetheringActive = !BuildConfig.IS_PLAY_DISTRIBUTION && com.leviknet.vpn.ui.sharing.rememberTetheringActive()
     var sharingHintDismissed by rememberSaveable { mutableStateOf(false) }
     // A dismissed hint comes back the next time the hotspot is switched on.
     LaunchedEffect(tetheringActive) { if (!tetheringActive) sharingHintDismissed = false }
     val sharingVpnConnected = state.vpn.state == VpnConnectionState.CONNECTED
+    LaunchedEffect(sharingVpnConnected, state.tab, sharing.guest != null) {
+        if (sharingVpnConnected && state.tab == AppTab.HOME && sharing.guest == null &&
+            viewModel.consumeBatteryOptimizationHint()
+        ) showBatteryHint = true
+    }
     var sharingInvitation by remember { mutableStateOf<String?>(null) }
     var selectedSubscriptionForDevices by remember { mutableStateOf<SubscriptionSummary?>(null) }
     var showClearTrafficHistoryDialog by remember { mutableStateOf(false) }
@@ -287,11 +294,11 @@ fun LevikVpnApp(viewModel: AppViewModel) {
         if (smartSwitch != null) {
             viewModel.clearSmartSwitch()
             val servers = state.profile?.servers.orEmpty()
-            val from = servers.firstOrNull { it.id == smartSwitch.fromServerId }?.name
+            val from = servers.firstOrNull { it.id == smartSwitch.fromServerId }?.localizedName(resources)
                 ?: smartProtocolLabel(smartSwitch.fromProtocol)
-            val to = servers.firstOrNull { it.id == smartSwitch.toServerId }?.name
+            val to = servers.firstOrNull { it.id == smartSwitch.toServerId }?.localizedName(resources)
                 ?: smartProtocolLabel(smartSwitch.toProtocol)
-            val notice = when (smartSwitch.reason) {
+            val notice = if (!state.advancedMode) resources.getString(R.string.smart_auto_switched_simple) else when (smartSwitch.reason) {
                 SmartSwitchReason.ALLOWLIST_ON -> resources.getString(R.string.smart_auto_allowlist_on, to)
                 SmartSwitchReason.ALLOWLIST_NEXT -> resources.getString(R.string.smart_auto_allowlist_next, from, to)
                 SmartSwitchReason.ALLOWLIST_OFF -> resources.getString(R.string.smart_auto_allowlist_off, to)
@@ -376,6 +383,7 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                     onLogout = viewModel::requestLogout,
                     onRoutingPresetSelected = viewModel::setRoutingPreset,
                     onOpenRoutingPreset = { showRoutingPresetDialog = true },
+                    onAdvancedModeChanged = viewModel::setAdvancedMode,
                     onOpenAntiDpi = { showAntiDpiDialog = true },
                     onAntiDpiChanged = viewModel::setAntiDpiEnabled,
                     onAutoHealingChanged = viewModel::setAutoHealingEnabled,
@@ -460,6 +468,17 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                     onPurchase = viewModel::purchaseAccess,
                     onContinueOrder = viewModel::continueOrderPayment,
                     onRequestBatteryOptimization = viewModel::requestIgnoreBatteryOptimization,
+                    batteryHint = {
+                        if (sharingVpnConnected && showBatteryHint) {
+                            BatteryOptimizationHint(
+                                onOpen = {
+                                    showBatteryHint = false
+                                    viewModel.requestIgnoreBatteryOptimization()
+                                },
+                                onDismiss = { showBatteryHint = false },
+                            )
+                        }
+                    },
                     onCheckForUpdates = viewModel::checkForUpdates,
                     onDismissAnnouncement = viewModel::dismissAnnouncement,
                     onOpenAnnouncementLink = viewModel::openAnnouncementLink,
@@ -1854,6 +1873,7 @@ private fun MainContent(
     onLogout: () -> Unit,
     onRoutingPresetSelected: (RoutingPreset) -> Unit,
     onOpenRoutingPreset: () -> Unit,
+    onAdvancedModeChanged: (Boolean) -> Unit,
     onOpenAntiDpi: () -> Unit,
     onAntiDpiChanged: (Boolean) -> Unit,
     onAutoHealingChanged: (Boolean) -> Unit,
@@ -1894,6 +1914,7 @@ private fun MainContent(
     onPurchase: (String, String?, String?, Int?, String) -> Unit,
     onContinueOrder: (Long) -> Unit,
     onRequestBatteryOptimization: () -> Unit,
+    batteryHint: @Composable () -> Unit,
     onCheckForUpdates: () -> Unit,
     onDismissAnnouncement: (String) -> Unit,
     onOpenAnnouncementLink: (String) -> Unit,
@@ -1947,6 +1968,7 @@ private fun MainContent(
                 onAutomaticServer = onAutomaticServer,
                 onDismissAnnouncement = onDismissAnnouncement,
                 onOpenAnnouncementLink = onOpenAnnouncementLink,
+                batteryHint = batteryHint,
                 sharingBanner = sharingBanner,
                 sharingChip = sharingChip,
             )
@@ -1954,6 +1976,7 @@ private fun MainContent(
                 modifier = contentModifier,
                 mobileTraffic = state.lteTraffic ?: state.mobileSubscriptionTraffic(),
                 profile = state.profile,
+                advancedMode = state.advancedMode,
                 selectedServerId = displayedServerId(state),
                 vpn = state.vpn,
                 onReconnectAll = onReconnectAll,
@@ -2024,6 +2047,8 @@ private fun MainContent(
                     state.vpn.effectiveRoutingProfile == EffectiveRoutingProfile.LTE) ||
                     state.profile?.servers?.firstOrNull { it.id == displayedServerId(state) }?.isMobileServer() == true,
                 onOpenRoutingPreset = onOpenRoutingPreset,
+                advancedMode = state.advancedMode,
+                onAdvancedModeChanged = onAdvancedModeChanged,
                 antiDpiPreset = state.antiDpiPreset,
                 antiDpiEnabled = state.antiDpiEnabled,
                 onOpenAntiDpi = onOpenAntiDpi,
@@ -2335,6 +2360,7 @@ private fun HomeScreen(
     onAutomaticServer: () -> Unit,
     onDismissAnnouncement: (String) -> Unit,
     onOpenAnnouncementLink: (String) -> Unit,
+    batteryHint: @Composable () -> Unit,
     /** Hotspot hint or active-sharing status; emits nothing (not even spacing) otherwise. */
     sharingBanner: @Composable () -> Unit = {},
     sharingChip: @Composable () -> Unit = {},
@@ -2465,6 +2491,7 @@ private fun HomeScreen(
             }
         }
 
+        batteryHint()
         Spacer(Modifier.height(18.dp))
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -2706,6 +2733,31 @@ private fun BrandTitle(isConnected: Boolean = false) {
             color = if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
             letterSpacing = (-0.5).sp,
         )
+    }
+}
+
+@Composable
+private fun BatteryOptimizationHint(onOpen: () -> Unit, onDismiss: () -> Unit) {
+    Spacer(Modifier.height(12.dp))
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Column(Modifier.padding(start = 12.dp, end = 8.dp, top = 10.dp)) {
+            Text(
+                text = stringResource(R.string.battery_optimization_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.battery_optimization_later)) }
+                TextButton(onClick = onOpen) { Text(stringResource(R.string.battery_optimization_open)) }
+            }
+        }
     }
 }
 
@@ -3113,7 +3165,7 @@ private fun ServerSummaryCard(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = if (!vpn.mainSelectionCertain) stringResource(R.string.hot_switch_uncertain_title)
-                                else server?.name?.displayName() ?: stringResource(R.string.select_server),
+                                else server?.localizedName(LocalResources.current)?.displayName() ?: stringResource(R.string.select_server),
                             fontSize = 19.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -3385,6 +3437,7 @@ private fun ServersScreen(
     modifier: Modifier,
     mobileTraffic: TrafficSummary?,
     profile: PreparedTunnelProfile?,
+    advancedMode: Boolean,
     selectedServerId: String?,
     vpn: VpnSnapshot,
     onReconnectAll: () -> Unit,
@@ -3605,9 +3658,10 @@ private fun ServersScreen(
             }
             else -> {
                 val query = searchQuery.trim().lowercase()
+                val resources = LocalResources.current
                 var filtered = servers.filter { server ->
                     val matchesQuery = query.isEmpty() ||
-                        server.name.lowercase().contains(query) ||
+                        server.localizedName(resources).lowercase().contains(query) ||
                         server.countryCode.lowercase().contains(query)
                     val matchesFilter = filterType.matches(server, favoriteServerIds)
                     matchesQuery && matchesFilter
@@ -3722,6 +3776,7 @@ private fun ServersScreen(
                             items(groupByCountry(regularServers), key = CountryServerGroup::id) { country ->
                                 CountryServerCard(
                                     country = country,
+                                    advancedMode = advancedMode,
                                     switchSnapshot = vpn,
                                     onCountrySelected = onCountrySelected,
                                     automaticServer = automaticServer,
@@ -3906,6 +3961,7 @@ private fun serverSwitchHintText(hint: ServerSwitchHint?): String? = when (hint)
 @Composable
 private fun CountryServerCard(
     country: CountryServerGroup,
+    advancedMode: Boolean,
     onCountrySelected: (String) -> Unit,
     automaticServer: Boolean,
     selectedServerId: String?,
@@ -3927,6 +3983,7 @@ private fun CountryServerCard(
         val node = single ?: country.nodes.first()
         ServerGroupCard(
             group = node.group,
+            advancedMode = advancedMode,
             switchSnapshot = switchSnapshot,
             automaticServer = automaticServer,
             selectedServerId = selectedServerId,
@@ -4048,6 +4105,7 @@ private fun CountryServerCard(
                     country.nodes.forEach { node ->
                         ServerGroupCard(
                             group = node.group,
+                            advancedMode = advancedMode,
                             switchSnapshot = switchSnapshot,
                             automaticServer = automaticServer,
                             selectedServerId = selectedServerId,
@@ -4079,6 +4137,7 @@ private fun countryNodeName(node: CountryServerNode): String =
 @Composable
 private fun ServerGroupCard(
     group: ServerProtocolGroup,
+    advancedMode: Boolean,
     automaticServer: Boolean,
     selectedServerId: String?,
     favoriteServerIds: Set<String>,
@@ -4113,6 +4172,7 @@ private fun ServerGroupCard(
             if (favoriteIds.isEmpty()) onToggleFavorite(id) else favoriteIds.forEach(onToggleFavorite)
         },
         onYandexSetup = onYandexSetup,
+        showProtocolLabels = advancedMode,
         protocolVariants = if (group.variants.size > 1) group.variants else emptyList(),
         title = title,
         subtitle = subtitle,
@@ -4132,6 +4192,7 @@ private fun ServerItemCard(
     onToggleFavorite: (String) -> Unit,
     onYandexSetup: ((Boolean) -> Unit)? = null,
     protocolVariants: List<TunnelServer> = emptyList(),
+    showProtocolLabels: Boolean = false,
     /** When planned work on the server ends; the app moves off it beforehand. */
     maintenanceEndsAt: Long? = null,
     /** How busy the server is, 0..1, docs/app-platform.md "Node load". */
@@ -4188,9 +4249,9 @@ private fun ServerItemCard(
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = title ?: if (protocolVariants.isNotEmpty()) {
-                            localizedCountryName(server.countryCode) ?: server.name.displayName()
+                            localizedCountryName(server.countryCode) ?: server.localizedName(LocalResources.current).displayName()
                         } else {
-                            server.name.displayName()
+                            server.localizedName(LocalResources.current).displayName()
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
@@ -4271,7 +4332,7 @@ private fun ServerItemCard(
                 Text(hint, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (protocolVariants.isNotEmpty()) {
+            if (showProtocolLabels && protocolVariants.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier
@@ -4843,6 +4904,8 @@ private fun ProfileScreen(
     routingPreset: RoutingPreset,
     isMobileServer: Boolean = false,
     onOpenRoutingPreset: () -> Unit,
+    advancedMode: Boolean,
+    onAdvancedModeChanged: (Boolean) -> Unit,
     antiDpiPreset: AntiDpiPreset,
     antiDpiEnabled: Boolean,
     onOpenAntiDpi: () -> Unit,
@@ -5409,6 +5472,13 @@ private fun ProfileScreen(
             }
 
             ProfileOptions(stringResource(R.string.settings_advanced_network)) {
+                SettingsToggle(
+                    title = stringResource(R.string.settings_advanced_mode),
+                    description = stringResource(R.string.settings_advanced_mode_desc),
+                    checked = advancedMode,
+                    onCheckedChange = onAdvancedModeChanged,
+                )
+                HorizontalDivider()
                 ProfileOptionLink(
                     title = stringResource(R.string.dns_settings_title),
                     description = dnsProviderTitle(dnsProvider) + if (useDoh) " • DoH" else "",
@@ -6163,7 +6233,6 @@ private fun RoutingPresetDialog(
     onPresetSelected: (RoutingPreset) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val isRussian = LocalConfiguration.current.locales[0]?.language == "ru"
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
@@ -6174,17 +6243,14 @@ private fun RoutingPresetDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 RoutingPreset.entries.forEach { preset ->
-                    val presetTitle = if (isRussian) preset.titleRu else preset.titleEn
-                    val title = if (isMobileServer && preset == RoutingPreset.BYPASS_RU) {
-                        stringResource(R.string.routing_preset_lte_title, presetTitle)
-                    } else {
-                        presetTitle
-                    }
-                    val description = if (isMobileServer && preset == RoutingPreset.BYPASS_RU) {
-                        stringResource(R.string.routing_preset_lte_description)
-                    } else {
-                        if (isRussian) preset.descriptionRu else preset.descriptionEn
-                    }
+                    val title = stringResource(routingModeLabel(preset, isMobileServer))
+                    val description = stringResource(when (preset) {
+                        RoutingPreset.GLOBAL -> R.string.routing_preset_global_description
+                        RoutingPreset.BYPASS_RU -> if (isMobileServer) {
+                            R.string.routing_preset_lte_description
+                        } else R.string.routing_preset_bypass_description
+                        RoutingPreset.BLOCKED_ONLY -> R.string.routing_preset_blocked_description
+                    })
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

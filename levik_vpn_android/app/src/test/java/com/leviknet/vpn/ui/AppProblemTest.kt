@@ -119,6 +119,15 @@ class AppProblemTest {
         assertTrue(isCachedProfileAccessDenied(ApiException.Rejected("device_revoked", false, 403)))
     }
 
+    @Test
+    fun `cache covers temporary timeouts and provider blocks but not authenticated denials`() {
+        for (status in listOf(403, 408, 425, 451)) {
+            assertTrue(canUseCachedProfileAfter(ApiException.Rejected("http_$status", false, status)))
+        }
+        assertFalse(canUseCachedProfileAfter(ApiException.Rejected("device_revoked", true, 403)))
+        assertFalse(canUseCachedProfileAfter(ApiException.Rejected("subscription_expired", true, 451)))
+    }
+
     private fun subscription() = SubscriptionSummary(
         uuid = "single", tariffId = "solo", title = "VPN", status = "active",
         traffic = TrafficSummary(0, 0), devices = DeviceSummary(1, 1, listOf(DeviceItem("other", "Phone"))),

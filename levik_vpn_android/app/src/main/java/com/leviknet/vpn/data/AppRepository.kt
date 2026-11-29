@@ -427,7 +427,6 @@ class AppRepository(
             }
             val cachedRelay = cached
                 ?.takeIf { relayCapabilityEnabled && it.subscriptionId == subscriptionId }
-                ?.takeIf { hasUsableRelayCredential(it) }
             val freshRelay = if (relayCapabilityEnabled) {
                 try {
                     fetchPreparedTunnelProfile(
@@ -446,7 +445,7 @@ class AppRepository(
                         "AppRepository",
                         "Relay profile refresh failed",
                     )
-                    cachedRelay?.takeIf { canUseCachedProfileAfter(error) }
+                    cachedRelay?.takeIf { canUseCachedRelayProfileAfter(error, it, Instant.now()) }
                 }
             } else {
                 null
@@ -1374,7 +1373,8 @@ internal fun canUseCachedRelayProfileAfter(
     profile: PreparedTunnelProfile,
     now: Instant,
     knownSubscriptions: List<com.leviknet.vpn.core.network.SubscriptionSummary>? = null,
-): Boolean = canUseCachedProfileAfter(error) && canReuseRelayCache(profile, knownSubscriptions, now)
+): Boolean = !isRelayAccessDenied(error) && canUseCachedProfileAfter(error) &&
+    canReuseRelayCache(profile, knownSubscriptions, now)
 
 internal fun canReuseRelayCache(
     profile: PreparedTunnelProfile,

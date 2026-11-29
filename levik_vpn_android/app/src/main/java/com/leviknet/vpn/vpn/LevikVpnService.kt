@@ -35,6 +35,7 @@ import com.leviknet.vpn.core.platform.FavoriteNodes
 import com.leviknet.vpn.core.security.SecureFileStore
 import com.leviknet.vpn.core.sharing.SharingController
 import com.leviknet.vpn.core.sharing.SharingConfig
+import com.leviknet.vpn.core.sharing.SharingConfigException
 import com.leviknet.vpn.core.sharing.SharingHostSession
 import com.leviknet.vpn.core.sharing.SharingInvitation
 import com.leviknet.vpn.core.sharing.SharingGuestState
@@ -301,12 +302,12 @@ class LevikVpnService : VpnService() {
             SharingController.START_HOST -> {
                 if (BuildConfig.IS_PLAY_DISTRIBUTION || !coreRunning || lockdownActive || sharingGuest != null ||
                     currentServer?.engine != TunnelEngineKind.XRAY || serviceCommands.isStopping) {
-                    sharingError("Сначала подключите обычный VPN или LTE-сервер Xray. Раздача этого режима пока недоступна.")
+                    sharingError(getString(R.string.sharing_unsupported_mode))
                     return
                 }
                 val address = intent?.getStringExtra(SharingController.ADDRESS).orEmpty()
                 val host = runCatching { SharingHostSession.create(address, Build.MODEL, filesDir) }.getOrNull()
-                if (host == null) { sharingError("Не удалось открыть раздачу. Включите точку доступа и выберите её текущий адрес."); return }
+                if (host == null) { sharingError(getString(R.string.sharing_host_start_failed)); return }
                 sharingHost = host
                 sharingHostDeadlineMs = SystemClock.elapsedRealtime() + SharingInvitation.MAX_LIFETIME_MS
                 SharingStateStore.update { it.copy(busy = true, error = null, host = host.snapshot(), guest = null) }
@@ -323,10 +324,10 @@ class LevikVpnService : VpnService() {
                 restartSharingHost()
             }
             SharingController.CONNECT_GUEST -> {
-                if (BuildConfig.IS_PLAY_DISTRIBUTION) { sharingError("Гостевой режим доступен в прямой версии Levik"); return }
+                if (BuildConfig.IS_PLAY_DISTRIBUTION) { sharingError(getString(R.string.sharing_guest_direct_only)); return }
                 val invite = runCatching { SharingInvitation.parse(intent?.getStringExtra(SharingController.INVITATION).orEmpty()) }.getOrNull()
-                if (invite == null) { sharingError("Приглашение недействительно или истекло. Попросите владельца показать новый QR."); return }
-                if (guestWifiNetwork(invite.host) == null) { sharingError("Подключитесь к Wi-Fi телефона владельца и повторите подключение."); return }
+                if (invite == null) { sharingError(getString(R.string.sharing_guest_invalid)); return }
+                if (guestWifiNetwork(invite.host) == null) { sharingError(getString(R.string.sharing_guest_requires_wifi)); return }
                 clearSharing()
                 sharingGuest = invite
                 sharingGuestDeadlineMs = SystemClock.elapsedRealtime() + (invite.expiresAt - System.currentTimeMillis()).coerceAtLeast(0)
@@ -361,7 +362,7 @@ class LevikVpnService : VpnService() {
             stopConnection(stopService = false)
             connect()
             SharingStateStore.update { it.copy(busy = false,
-                error = if (sharingHost != null && !coreRunning) "Раздача приостановлена: восстановите VPN или остановите раздачу." else it.error) }
+                error = if (sharingHost != null && !coreRunning) getString(R.string.sharing_host_paused) else it.error) }
         }
     }
 
@@ -373,7 +374,7 @@ class LevikVpnService : VpnService() {
                 delay(1_000)
                 if (SystemClock.elapsedRealtime() >= deadline || host.invitation.host !in SharingNetworks.localAddresses()) {
                     handleSharingCommand(SharingController.STOP_HOST, null)
-                    SharingStateStore.update { it.copy(error = "Раздача завершена: истекло время или изменилась точка доступа.") }
+                    SharingStateStore.update { it.copy(error = getString(R.string.sharing_host_ended)) }
                     return@launch
                 }
             }
@@ -425,7 +426,7 @@ class LevikVpnService : VpnService() {
         } catch (_: Exception) {
             // Keep an established TUN present: failed native start must not restore direct access.
             coreRunning = false
-            SharingStateStore.update { it.copy(busy = false, error = "Не удалось подключиться к телефону. Проверьте Wi-Fi и попросите владельца обновить приглашение.", guest = it.guest?.copy(connected = false)) }
+            SharingStateStore.update { it.copy(busy = false, error = getString(R.string.sharing_guest_connect_failed), guest = it.guest?.copy(connected = false)) }
             VpnStateStore.set(coreOwner, VpnSnapshot(state = if (tunInterface != null) VpnConnectionState.LOCKDOWN else VpnConnectionState.ERROR, failure = VpnFailure.NETWORK))
             showForeground(VpnConnectionState.LOCKDOWN, invite.name)
         }
@@ -479,9 +480,9 @@ class LevikVpnService : VpnService() {
                 val connected = !expired && coreRunning && guestProbe()
                 if (sharingGuest !== invite) return@launch
                 SharingStateStore.update { it.copy(guest = it.guest?.copy(connected = connected), error = when {
-                    expired -> "Время гостевого доступа истекло. Получите новое приглашение или отключите гостевой режим."
+                    expired -> getString(R.string.sharing_guest_expired)
                     connected -> null
-                    else -> "Ожидаем телефон владельца. Гостевой VPN не переключается на обычный интернет."
+                    else -> getString(R.string.sharing_guest_waiting_protected)
                 }) }
                 VpnStateStore.update(coreOwner) { it.copy(state = if (connected) VpnConnectionState.CONNECTED else VpnConnectionState.LOCKDOWN, serverName = invite.name) }
                 showForeground(if (connected) VpnConnectionState.CONNECTED else VpnConnectionState.LOCKDOWN, invite.name)
@@ -875,11 +876,11 @@ class LevikVpnService : VpnService() {
         dns: String?,
         fragmentSniHosts: Set<String>,
     ): TunnelServer {
-        require(profile.externalPoolAllowed) { "Безлимитные серверы доступны только с LTE-подпиской" }
-        val servers = profile.externalPool?.validated()?.servers.orEmpty()
+        require(profile.externalPoolAllowed) { getString(R.string.external_pool_subscription_required) }
+        val servers = profile.externalPool?.validated { getString(R.string.external_pool_route, it) }?.servers.orEmpty()
             .filterNot { container.appPlatform.isProtocolDisabled(it, network) }
             .sortedBy { it.id != lastExternalServerId }
-        require(servers.isNotEmpty()) { "Нет сохранённого списка безлимитных серверов. Обновите подписку при доступном интернете." }
+        require(servers.isNotEmpty()) { getString(R.string.external_pool_no_cached_servers) }
         val checked = mutableSetOf<String>()
         fun progress() { VpnStateStore.update(coreOwner) { it.copy(externalPoolProgress = ExternalPoolProgress(checked.size, servers.size)) } }
         progress()
@@ -936,7 +937,7 @@ class LevikVpnService : VpnService() {
                 }
                 if (winner != null) { lastExternalServerId = winner.id; return winner }
             }
-            error("Проверили сохранённые серверы: ни один не передаёт трафик. Обновите список или повторите позже.")
+            error(getString(R.string.external_pool_no_working_servers))
         } finally { VpnStateStore.update(coreOwner) { it.copy(externalPoolProgress = null) } }
     }
 
@@ -1018,7 +1019,7 @@ class LevikVpnService : VpnService() {
                     sharingHost?.invitation?.host !in SharingNetworks.localAddresses())) {
                 sharingHost = null
                 SharingStateStore.update { it.copy(host = null, busy = false,
-                    error = "Раздача завершена: изменился режим VPN, адрес точки доступа или истекло время.") }
+                    error = getString(R.string.sharing_host_mode_ended)) }
             }
             progress.reach(AttemptStage.PROFILE, "profile_expired")
             val yandexExpiry = selected.yandexConfig?.let {
@@ -1045,6 +1046,7 @@ class LevikVpnService : VpnService() {
 
             connectingServer = selected
             handoverServer = selected
+            val selectedName = selected.localizedName(resources)
             AppLogger.i(LOG_TAG, "Establishing VPN connection")
 
             progress.reach(AttemptStage.TUN, "unreachable")
@@ -1201,7 +1203,7 @@ class LevikVpnService : VpnService() {
             )
                 val routed = if (live == null) base else container.json.encodeToString(JsonObject.serializer(), live.apply(container.json.parseToJsonElement(base).jsonObject))
                 return sharingHost?.let { host ->
-                    require(selected.engine == TunnelEngineKind.XRAY) { "Выбранный режим VPN пока не поддерживает раздачу" }
+                    require(selected.engine == TunnelEngineKind.XRAY) { getString(R.string.sharing_unsupported_mode) }
                     SharingConfig.host(routed, host, selected.tag, container.json)
                 } ?: routed
             }
@@ -1361,7 +1363,7 @@ class LevikVpnService : VpnService() {
                     currentEngine = engine
                     currentServer = selected
                     currentSubscriptionId = profile.subscriptionId
-                    currentServerName = selected.name
+                    currentServerName = selectedName
                     true
                 }
             }
@@ -1373,7 +1375,7 @@ class LevikVpnService : VpnService() {
             checkConnectionDeadline(connectionExpiryDeadline)
             progress.reach(AttemptStage.TUN, "tun_failed")
             val tun = try {
-                establishTun(selected.name, prepared.tunPlan, gamePackages)
+                establishTun(selectedName, prepared.tunPlan, gamePackages)
             } catch (error: SecurityException) {
                 throw error
             } catch (error: RuntimeException) {
@@ -1463,14 +1465,14 @@ class LevikVpnService : VpnService() {
                         engine = selected.engine,
                         subscriptionId = profile.subscriptionId,
                         serverId = selected.id,
-                        serverName = selected.name,
+                        serverName = selectedName,
                         serverCountryCode = selected.countryCode,
                         effectiveRoutingProfile = routingProfile,
                         hotSwitchServerIds = availableHotSwitchIds(),
                         serviceRouteFingerprint = profile.serviceRoutes?.fingerprint,
                     ),
                 )
-                showForeground(VpnConnectionState.CONNECTED, selected.name)
+                showForeground(VpnConnectionState.CONNECTED, selectedName)
                 true
             }
             if (!published) {
@@ -1602,6 +1604,7 @@ class LevikVpnService : VpnService() {
             val detail = when {
                 error is ApiException -> relayAccessFailureDetail(error)
                 error is TunnelEngineFailureException -> relayFailureDetail(error.code)
+                error is SharingConfigException -> getString(error.messageId)
                 error is XrayException -> error.message
                 error.cause is XrayException -> error.cause?.message
                 else -> error.message?.takeIf { it.isNotBlank() }

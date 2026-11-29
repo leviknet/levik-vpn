@@ -468,21 +468,25 @@ class MobileApiClient(
                 setRequestProperty("Authorization", "Bearer $accessToken")
             }
         } catch (error: IOException) {
-            endpoints.invalidate()
+            endpoints.invalidate(origin)
             throw ApiException.Network(error)
         }
         try {
             val status = connection.responseCode
-            val contentType = connection.contentType.orEmpty()
+            val isEventStream = connection.contentType.orEmpty().substringBefore(';').trim()
+                .equals("text/event-stream", ignoreCase = true)
+            if (status in 300..399 || status in BLOCKED_ORIGIN_STATUSES || !isEventStream) {
+                endpoints.invalidate(origin)
+            }
             if (status == HttpsURLConnection.HTTP_UNAUTHORIZED) throw ApiException.Unauthorized()
-            if (status != HttpsURLConnection.HTTP_OK || !contentType.startsWith("text/event-stream", ignoreCase = true)) {
+            if (status != HttpsURLConnection.HTTP_OK || !isEventStream) {
                 throw ApiException.Rejected(code = "http_$status", retryable = true, status = status)
             }
             connection
         } catch (error: Exception) {
             connection.disconnect()
             if (error is IOException) {
-                endpoints.invalidate()
+                endpoints.invalidate(origin)
                 throw ApiException.Network(error)
             }
             throw error

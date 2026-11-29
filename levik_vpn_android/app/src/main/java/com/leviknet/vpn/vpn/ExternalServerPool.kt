@@ -22,7 +22,7 @@ data class ExternalServerPool(
     val updatedAt: String,
     val servers: List<TunnelServer>,
 ) {
-    fun validated(): ExternalServerPool {
+    fun validated(routeName: (Int) -> String = { "Unlimited route $it" }): ExternalServerPool {
         require(version == 1 && sequence.matches(Regex("[0-9]{1,20}"))) { "Invalid external catalog" }
         Instant.parse(updatedAt)
         require(servers.size <= 10_000) { "External catalog is too large" }
@@ -40,7 +40,7 @@ data class ExternalServerPool(
                 protocol in setOf("vless", "vmess", "trojan", "shadowsocks") &&
                 outbound.keys.all { it in setOf("tag", "protocol", "settings", "streamSettings") } && safeFields(outbound) &&
                 address != null && publicExternalAddress(address) && port != null && port in 1..65535 && seen.add(server.id)
-        }.mapIndexed { index, server -> server.copy(name = "Безлимитный маршрут ${index + 1}", countryCode = "XX") })
+        }.mapIndexed { index, server -> server.copy(name = routeName(index + 1), countryCode = "XX") })
     }
 }
 
@@ -72,7 +72,7 @@ internal fun publicExternalAddress(value: String): Boolean {
 }
 
 fun externalAutoServer() = TunnelServer(
-    id = EXTERNAL_AUTO_ID, tag = EXTERNAL_AUTO_ID, name = "Безлимитные серверы", countryCode = "XX",
+    id = EXTERNAL_AUTO_ID, tag = EXTERNAL_AUTO_ID, name = "Unlimited servers", countryCode = "XX",
     category = TunnelServerCategory.MOBILE_ALLOWLIST,
     outbound = JsonObject(mapOf("tag" to JsonPrimitive(EXTERNAL_AUTO_ID), "protocol" to JsonPrimitive("blackhole"))),
 )

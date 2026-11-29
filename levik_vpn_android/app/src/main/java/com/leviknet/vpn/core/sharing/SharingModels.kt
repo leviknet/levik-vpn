@@ -32,25 +32,25 @@ data class SharingInvitation(
 
         fun parse(value: String, clock: Clock = Clock.systemUTC()): SharingInvitation {
             val text = value.trim()
-            require(text.length in PREFIX.length + 1..2048 && text.startsWith(PREFIX)) { "Некорректное приглашение Levik" }
+            require(text.length in PREFIX.length + 1..2048 && text.startsWith(PREFIX)) { "Invalid Levik invitation" }
             val encoded = text.removePrefix(PREFIX)
-            require(encoded.matches(Regex("[A-Za-z0-9_-]+"))) { "Некорректное приглашение Levik" }
+            require(encoded.matches(Regex("[A-Za-z0-9_-]+"))) { "Invalid Levik invitation" }
             val bytes = Base64.getUrlDecoder().decode(encoded)
-            require(Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) == encoded) { "Некорректное приглашение Levik" }
+            require(Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) == encoded) { "Invalid Levik invitation" }
             val source = bytes.decodeToString(throwOnInvalidSequence = true)
-            require(codec.parseToJsonElement(source).jsonObject.keys == fields) { "Неподдерживаемое приглашение Levik" }
+            require(codec.parseToJsonElement(source).jsonObject.keys == fields) { "Unsupported Levik invitation" }
             return codec.decodeFromString<SharingInvitation>(source).also { it.validate(clock.millis()) }
         }
     }
 
     fun validate(nowMs: Long) {
-        require(v == 1 && method == METHOD) { "Обновите Levik для этого приглашения" }
-        require(isPrivateIpv4(host) && port in 1..65535) { "Приглашение должно вести к телефону в локальной сети" }
-        require(password.matches(Regex("[A-Za-z0-9_-]{43}"))) { "Некорректный ключ приглашения" }
+        require(v == 1 && method == METHOD) { "Unsupported invitation version or method" }
+        require(isPrivateIpv4(host) && port in 1..65535) { "Invitation must point to a phone on the local network" }
+        require(password.matches(Regex("[A-Za-z0-9_-]{43}"))) { "Invalid invitation key" }
         val key = Base64.getUrlDecoder().decode(password)
-        require(key.size == 32 && Base64.getUrlEncoder().withoutPadding().encodeToString(key) == password) { "Некорректный ключ приглашения" }
-        require(name.isNotBlank() && name.length <= 64 && name.none { it.isISOControl() }) { "Некорректное имя телефона" }
-        require(expiresAt > nowMs && expiresAt - nowMs <= MAX_LIFETIME_MS + 120_000) { "Приглашение истекло. Попросите владельца создать новое" }
+        require(key.size == 32 && Base64.getUrlEncoder().withoutPadding().encodeToString(key) == password) { "Invalid invitation key" }
+        require(name.isNotBlank() && name.length <= 64 && name.none { it.isISOControl() }) { "Invalid phone name" }
+        require(expiresAt > nowMs && expiresAt - nowMs <= MAX_LIFETIME_MS + 120_000) { "Invitation has expired or has an invalid expiry" }
     }
 
     fun encode(): String = PREFIX + Base64.getUrlEncoder().withoutPadding()

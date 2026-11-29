@@ -15,30 +15,10 @@ enum class SplitTunnelMode {
     ALLOWED,    // Only route selected apps through VPN
 }
 
-enum class RoutingPreset(
-    val titleRu: String,
-    val titleEn: String,
-    val descriptionRu: String,
-    val descriptionEn: String,
-) {
-    GLOBAL(
-        titleRu = "Весь трафик (Global)",
-        titleEn = "All Traffic (Global)",
-        descriptionRu = "Весь трафик маршрутизируется через защищенный VPN-туннель",
-        descriptionEn = "Route all network traffic through the secure VPN tunnel",
-    ),
-    BYPASS_RU(
-        titleRu = "Обход ресурсов РФ",
-        titleEn = "Bypass Russian Resources",
-        descriptionRu = "Российские сайты, сервисы и IP открываются напрямую",
-        descriptionEn = "Russian websites, domains and IP subnets route directly",
-    ),
-    BLOCKED_ONLY(
-        titleRu = "Только заблокированное (Anti-Block)",
-        titleEn = "Blocked Services Only",
-        descriptionRu = "Через VPN идут только заблокированные сервисы (Instagram, X, ChatGPT, Notion и др.)",
-        descriptionEn = "Only popular blocked domains route via VPN, other traffic routes directly",
-    ),
+enum class RoutingPreset {
+    GLOBAL,
+    BYPASS_RU,
+    BLOCKED_ONLY,
 }
 
 enum class AntiDpiPreset(
@@ -113,7 +93,6 @@ enum class DnsProvider(
     val primaryIpv6: String,
     val secondaryIpv6: String,
     val dohUrl: String?,
-    val description: String,
 ) {
     CLOUDFLARE(
         title = "Cloudflare (1.1.1.1)",
@@ -122,7 +101,6 @@ enum class DnsProvider(
         primaryIpv6 = "2606:4700:4700::1111",
         secondaryIpv6 = "2606:4700:4700::1001",
         dohUrl = "https://1.1.1.1/dns-query",
-        description = "Быстрый и приватный DNS с поддержкой DoH",
     ),
     GOOGLE(
         title = "Google (8.8.8.8)",
@@ -131,7 +109,6 @@ enum class DnsProvider(
         primaryIpv6 = "2001:4860:4860::8888",
         secondaryIpv6 = "2001:4860:4860::8844",
         dohUrl = "https://dns.google/dns-query",
-        description = "Надёжный глобальный DNS от Google с поддержкой DoH",
     ),
     ADGUARD(
         title = "AdGuard DNS (AdBlock)",
@@ -140,7 +117,6 @@ enum class DnsProvider(
         primaryIpv6 = "2a10:50c0::ad1:ff",
         secondaryIpv6 = "2a10:50c0::ad2:ff",
         dohUrl = "https://dns.adguard-dns.com/dns-query",
-        description = "Блокировка рекламы, трекеров и фишинга через DoH",
     ),
     QUAD9(
         title = "Quad9 (9.9.9.9)",
@@ -149,16 +125,14 @@ enum class DnsProvider(
         primaryIpv6 = "2620:fe::fe",
         secondaryIpv6 = "2620:fe::9",
         dohUrl = "https://dns.quad9.net/dns-query",
-        description = "Защита от вредоносных сайтов и безопасность через DoH",
     ),
     CUSTOM(
-        title = "Пользовательский DNS",
+        title = "Custom DNS",
         primaryIpv4 = "1.1.1.1",
         secondaryIpv4 = "8.8.8.8",
         primaryIpv6 = "2606:4700:4700::1111",
         secondaryIpv6 = "2001:4860:4860::8888",
         dohUrl = null,
-        description = "Использовать собственные IP-адреса DNS-серверов",
     ),
 }
 
@@ -190,6 +164,19 @@ class AppSettings(context: Context) {
     var notificationPermissionPrompted: Boolean
         get() = preferences.getBoolean("notification_permission_prompted", false)
         set(value) = preferences.edit { putBoolean("notification_permission_prompted", value) }
+
+    var batteryOptimizationPrompted: Boolean
+        get() = preferences.getBoolean("battery_optimization_prompted", false)
+        set(value) = preferences.edit { putBoolean("battery_optimization_prompted", value) }
+
+    private val mutableAdvancedMode = MutableStateFlow(preferences.getBoolean(ADVANCED_MODE, false))
+    val advancedMode: StateFlow<Boolean> = mutableAdvancedMode.asStateFlow()
+
+    fun setAdvancedMode(enabled: Boolean) {
+        preferences.edit { putBoolean(ADVANCED_MODE, enabled) }
+        mutableAdvancedMode.value = enabled
+    }
+
     // Play requires a new affirmative choice; do not inherit the old default-on setting.
     private val whitelistMapPreferenceKey = if (BuildConfig.IS_PLAY_DISTRIBUTION) {
         "play_whitelist_map_consent_v1"
@@ -784,6 +771,7 @@ class AppSettings(context: Context) {
 
     companion object {
         private const val PREFERENCES_NAME = "levik_settings_v1"
+        private const val ADVANCED_MODE = "advanced_mode"
         private const val APP_AD_BLOCK = "app_ad_block_v1"
         private const val ROUTING_PRESET = "routing_preset"
         private const val BYPASS_RUSSIAN_TRAFFIC = "bypass_russian_traffic"

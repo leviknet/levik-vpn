@@ -3,6 +3,7 @@ package com.leviknet.vpn.core.sharing
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import com.leviknet.vpn.R
 import com.leviknet.vpn.vpn.LevikVpnService
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -16,7 +17,7 @@ object SharingController {
     const val INVITATION = "sharing_invitation"
 
     fun startHost(context: Context, address: String) {
-        require(address in SharingNetworks.localAddresses()) { "Выберите адрес включённой точки доступа" }
+        require(address in SharingNetworks.localAddresses()) { context.getString(R.string.sharing_select_hotspot_address) }
         send(context, START_HOST) { putExtra(ADDRESS, address) }
     }
     fun stopHost(context: Context) = send(context, STOP_HOST)

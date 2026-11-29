@@ -333,6 +333,11 @@ class AppViewModel(
             }
         }
         viewModelScope.launch {
+            settings.advancedMode.collect { enabled ->
+                mutableState.update { it.copy(advancedMode = enabled) }
+            }
+        }
+        viewModelScope.launch {
             settings.routingPreset.collect { preset ->
                 mutableState.update { it.copy(routingPreset = preset) }
             }
@@ -1132,8 +1137,10 @@ class AppViewModel(
         }
     }
 
-    fun refreshAccount() {
-        refreshSubscription(showErrors = true)
+    fun refreshAccount() = refreshAccount(showErrors = true)
+
+    private fun refreshAccount(showErrors: Boolean) {
+        refreshSubscription(showErrors)
         viewModelScope.launch { refreshLevikStatus() }
         refreshWhitelistStatus(forceRefresh = true)
     }
@@ -2352,6 +2359,10 @@ class AppViewModel(
     private fun refreshConnectedProfile(vpn: VpnSnapshot) {
         val profile = repository.tunnelProfile.value ?: return
         if (profile.subscriptionId != vpn.subscriptionId || repository.session.value != SessionStatus.Authenticated) return
+        if (repository.account.value == null) {
+            refreshAccount(showErrors = false)
+            return
+        }
         val now = Instant.now()
         if (!profileRefreshPending && !profileRefreshDue(profile.issuedAt, now) &&
             (profile.servers.none { it.engine == TunnelEngineKind.LEVIK_RELAY } || !relayProfileRefreshDue(profile, now))
@@ -3371,6 +3382,17 @@ class AppViewModel(
         }
     }
 
+    fun consumeBatteryOptimizationHint(): Boolean {
+        val context = appContext ?: return false
+        if (settings.batteryOptimizationPrompted ||
+            com.leviknet.vpn.core.telemetry.isBatteryUnrestricted(context)
+        ) return false
+        settings.batteryOptimizationPrompted = true
+        return true
+    }
+
+    fun setAdvancedMode(enabled: Boolean) = settings.setAdvancedMode(enabled)
+
     fun handleDeepLink(uri: android.net.Uri) {
         AppLinks.openAppTarget(uri.toString())?.let { target ->
             openAppTarget(target)
@@ -3639,6 +3661,7 @@ data class AppUiState(
     val showAllowlistRequiredWarning: Boolean = false,
     val whitelistMode: WhitelistMode = WhitelistMode.UNKNOWN,
     val routingPreset: RoutingPreset = RoutingPreset.BYPASS_RU,
+    val advancedMode: Boolean = false,
     val bypassRussianTraffic: Boolean = true,
     val antiDpiPreset: AntiDpiPreset = AntiDpiPreset.OFF,
     val antiDpiPackets: String = "tlshello",
