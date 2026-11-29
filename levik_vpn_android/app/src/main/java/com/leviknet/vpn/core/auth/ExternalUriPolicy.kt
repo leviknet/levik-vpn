@@ -6,6 +6,10 @@ import java.util.Locale
 
 internal object ExternalUriPolicy {
     private const val TELEGRAM_HOST = "t.me"
+    private const val TELEGRAM_PROXY_PREFIX = "tg://proxy?"
+    private const val LEGACY_FREE_PROXY_SERVER = "mt.leviknet.com"
+    const val FREE_PROXY_SERVER = "mt.leviknet.org"
+    private val PROXY_SECRET = Regex("[A-Za-z0-9_-]{8,512}")
 
     fun isAllowedHttpsHost(host: String): Boolean {
         val normalizedHost = host.lowercase(Locale.ROOT)
@@ -23,4 +27,20 @@ internal object ExternalUriPolicy {
             uri.port in setOf(-1, 443) &&
             uri.fragment == null
     }.getOrDefault(false)
+
+    fun canonicalFreeProxyUrl(rawUrl: String): String {
+        if (!rawUrl.startsWith(TELEGRAM_PROXY_PREFIX) || rawUrl.length > 2_048) return rawUrl
+        val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return rawUrl
+        if (uri.rawFragment != null) return rawUrl
+        val parts = uri.rawQuery?.split('&') ?: return rawUrl
+        val fields = parts.associate { it.substringBefore('=') to it.substringAfter('=', "") }
+        if (parts.size != 3 || fields.keys != setOf("server", "port", "secret")) return rawUrl
+        val port = fields.getValue("port").toIntOrNull()
+        if (!fields.getValue("server").equals(LEGACY_FREE_PROXY_SERVER, ignoreCase = true) ||
+            port == null || port !in 1..65_535 || !PROXY_SECRET.matches(fields.getValue("secret"))
+        ) return rawUrl
+        return TELEGRAM_PROXY_PREFIX + parts.joinToString("&") { part ->
+            if (part.startsWith("server=")) "server=$FREE_PROXY_SERVER" else part
+        }
+    }
 }

@@ -40,8 +40,8 @@ class FreeProxyAndServerCategoryTest {
     }
 
     @Test
-    fun `default proxy link has valid tg scheme and proxy host`() {
-        assertTrue(AppRepository.DEFAULT_FREE_PROXY_TG_LINK.startsWith("tg://proxy?"))
+    fun `default proxy link opens the org endpoint`() {
+        assertTrue(AppRepository.DEFAULT_FREE_PROXY_TG_LINK.startsWith("tg://proxy?server=mt.leviknet.org&port=31443&"))
     }
 
     @Test

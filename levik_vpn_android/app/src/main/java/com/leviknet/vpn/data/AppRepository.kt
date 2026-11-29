@@ -4,6 +4,7 @@ import android.os.Build
 import com.leviknet.vpn.BuildConfig
 import com.leviknet.vpn.core.auth.ActivationCodeParser
 import com.leviknet.vpn.core.auth.DeepLinkRouter
+import com.leviknet.vpn.core.auth.ExternalUriPolicy
 import com.leviknet.vpn.core.auth.LoginApproval
 import com.leviknet.vpn.core.auth.PairingSecret
 import com.leviknet.vpn.core.auth.PendingApproval
@@ -704,7 +705,7 @@ class AppRepository(
     suspend fun fetchFreeProxyLink(): String {
         val response = runCatching { apiClient.freeProxy() }.getOrNull()
         val link = response?.link?.takeIf { response.ok && it.startsWith("tg://") }
-        return link ?: DEFAULT_FREE_PROXY_TG_LINK
+        return link?.let(ExternalUriPolicy::canonicalFreeProxyUrl) ?: DEFAULT_FREE_PROXY_TG_LINK
     }
 
     suspend fun catalog(): CatalogResponse = apiClient.catalog(requireToken())
@@ -1243,7 +1244,7 @@ class AppRepository(
         private val UUID_OR_SAFE_ID = Regex("[A-Za-z0-9._:-]{8,128}")
         private val SAFE_SERVER_ID = Regex("[A-Za-z0-9._:-]{1,128}")
         const val DEFAULT_FREE_PROXY_TG_LINK =
-            "tg://proxy?server=mt.leviknet.com&port=31443&secret=1cb61164c70fc4d193569b05f34e3f7d"
+            "tg://proxy?server=${ExternalUriPolicy.FREE_PROXY_SERVER}&port=31443&secret=1cb61164c70fc4d193569b05f34e3f7d"
     }
 }
 

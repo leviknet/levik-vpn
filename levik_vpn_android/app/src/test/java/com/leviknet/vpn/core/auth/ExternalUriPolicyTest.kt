@@ -1,5 +1,6 @@
 package com.leviknet.vpn.core.auth
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,5 +38,28 @@ class ExternalUriPolicyTest {
         assertFalse(ExternalUriPolicy.isAllowedPaymentUrl("https://app.platega.io:8443/payment/abc"))
         assertFalse(ExternalUriPolicy.isAllowedPaymentUrl("https://user@app.platega.io/payment/abc"))
         assertFalse(ExternalUriPolicy.isAllowedPaymentUrl("https://app.platega.io/payment/abc#secret"))
+    }
+
+    @Test
+    fun `canonicalizes only the exact legacy proxy server and preserves port and key`() {
+        assertEquals(
+            "tg://proxy?secret=fictional_key-1&server=mt.leviknet.org&port=31443",
+            ExternalUriPolicy.canonicalFreeProxyUrl("tg://proxy?secret=fictional_key-1&server=MT.LEVIKNET.COM&port=31443"),
+        )
+    }
+
+    @Test
+    fun `leaves other proxy and Telegram links intact`() {
+        val params = "port=31443&secret=fictional_key-1"
+        val links = listOf(
+            "tg://proxy?server=mt.leviknet.org&$params",
+            "tg://proxy?server=mt.leviknet.com.example&$params",
+            "tg://proxy?server=other.example&$params",
+            "tg://resolve?domain=levikvpnbot&server=mt.leviknet.com&$params",
+            "tg://proxy?server=mt.leviknet.com&$params&server=other.example",
+            "tg://proxy?server=mt.leviknet.com&port=65536&secret=fictional_key-1",
+            "tg://proxy?server=mt.leviknet.com&$params#fragment",
+        )
+        links.forEach { assertEquals(it, ExternalUriPolicy.canonicalFreeProxyUrl(it)) }
     }
 }
