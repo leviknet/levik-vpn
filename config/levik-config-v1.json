@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "sequence": 4,
-  "issuedAt": "2026-11-29T10:07:32Z",
+  "sequence": 5,
+  "issuedAt": "2026-11-29T13:59:51Z",
   "keyId": "levik-config-p256-v1",
   "expiresAt": "2027-11-29T10:07:32Z",
   "apiOrigins": [
@@ -25,5 +25,6 @@
     "https://api.cloudnote-sync.xyz",
     "https://api.leviknet.org"
   ],
-  "allowlistApiOrigin": "https://f3ehyhb7vz.a.trbcdn.net"
+  "allowlistApiOrigin": "https://f3ehyhb7vz.a.trbcdn.net",
+  "desktopReleaseControl": true
 }
