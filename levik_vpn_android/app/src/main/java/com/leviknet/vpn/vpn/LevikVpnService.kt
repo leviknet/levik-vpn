@@ -1046,7 +1046,7 @@ class LevikVpnService : VpnService() {
 
             connectingServer = selected
             handoverServer = selected
-            val selectedName = selected.localizedName(resources)
+            var selectedName = selected.localizedName(resources)
             AppLogger.i(LOG_TAG, "Establishing VPN connection")
 
             progress.reach(AttemptStage.TUN, "unreachable")
@@ -1072,6 +1072,7 @@ class LevikVpnService : VpnService() {
                 profile = profile.copy(servers = listOf(selected), serviceRoutes = null, serviceRouteOwner = null)
                 connectingServer = selected
                 handoverServer = selected
+                selectedName = selected.localizedName(resources)
             }
             // Keep observing physical changes during startup, not only after the core is ready.
             lifecycleGate.withLock {

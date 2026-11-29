@@ -475,10 +475,10 @@ class MobileApiClient(
             val status = connection.responseCode
             val isEventStream = connection.contentType.orEmpty().substringBefore(';').trim()
                 .equals("text/event-stream", ignoreCase = true)
-            if (status in 300..399 || status in BLOCKED_ORIGIN_STATUSES || !isEventStream) {
+            if (status == HttpsURLConnection.HTTP_UNAUTHORIZED) throw ApiException.Unauthorized()
+            if (shouldInvalidateEventsOrigin(status, isEventStream)) {
                 endpoints.invalidate(origin)
             }
-            if (status == HttpsURLConnection.HTTP_UNAUTHORIZED) throw ApiException.Unauthorized()
             if (status != HttpsURLConnection.HTTP_OK || !isEventStream) {
                 throw ApiException.Rejected(code = "http_$status", retryable = true, status = status)
             }
@@ -899,6 +899,9 @@ private val TERMINAL_SESSION_ERROR_CODES = setOf(
     "authentication_required",
     "session_expired",
 )
+
+internal fun shouldInvalidateEventsOrigin(status: Int, isEventStream: Boolean): Boolean =
+    status in 300..399 || status in BLOCKED_ORIGIN_STATUSES || (status == HttpsURLConnection.HTTP_OK && !isEventStream)
 
 private val RETRYABLE_HTTP_STATUSES = setOf(408, 425, 429, 500, 502, 503, 504)
 private val BLOCKED_ORIGIN_STATUSES = setOf(403, 451)
