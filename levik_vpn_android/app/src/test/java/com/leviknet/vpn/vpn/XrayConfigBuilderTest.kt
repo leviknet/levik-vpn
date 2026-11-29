@@ -24,6 +24,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class XrayConfigBuilderTest {
+    @Test fun `selected app filtering preserves the socket address only when an eligible UID has rules`() {
+        val server = server("a".repeat(64), "server-a")
+        val profile = PreparedTunnelProfile(1, "profile", "subscription", "2026-07-29T11:59:00Z", servers = listOf(server))
+        val settings = AppAdBlockSettings(mode = AppAdBlockMode.SELECTED, selectedPackages = setOf("app.game"))
+        fun config(splitExclusions: Set<String>): JsonObject {
+            val filter = AppAdBlockRouting.forOwners(
+                settings, setOf("ads.example.com"), mapOf(10101 to setOf("app.game"), 10102 to setOf("app.other")),
+                SplitTunnelMode.DISALLOWED, splitExclusions, "app.vpn",
+            )
+            return json.parseToJsonElement(XrayConfigBuilder(json, appAdBlock = filter).build(profile, server.id, 42)).jsonObject
+        }
+        val plain = json.parseToJsonElement(builder.build(profile, server.id, 42)).jsonObject
+        assertEquals(plain, config(setOf("app.game")))
+        fun sniffing(config: JsonObject) = config.getValue("inbounds").jsonArray.single().jsonObject.getValue("sniffing").jsonObject
+        assertFalse("routeOnly" in sniffing(plain))
+        val filtered = config(emptySet())
+        assertEquals(sniffing(plain) + ("routeOnly" to JsonPrimitive(true)), sniffing(filtered))
+        val oldRouting = plain.getValue("routing").jsonObject
+        val routing = filtered.getValue("routing").jsonObject
+        val rules = routing.getValue("rules").jsonArray
+        assertEquals(listOf("10101"), rules.first().jsonObject.getValue("process").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals("levik-block", rules.first().jsonObject.getValue("outboundTag").jsonPrimitive.content)
+        assertEquals(oldRouting.getValue("rules").jsonArray, rules.drop(1))
+        assertEquals(oldRouting - "rules", routing - "rules")
+        assertEquals(plain - "inbounds" - "routing", filtered - "inbounds" - "routing")
+    }
+
     @Test fun `ad blocking combines exact Android owners with DNS names and preserves unrelated traffic`() {
         val selected = server("a".repeat(64), "server-a")
         val profile = PreparedTunnelProfile(1, "profile", "subscription", "2026-07-29T11:59:00Z", servers = listOf(selected))

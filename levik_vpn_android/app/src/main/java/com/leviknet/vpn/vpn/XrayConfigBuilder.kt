@@ -287,10 +287,9 @@ internal class XrayConfigBuilder(
                     })
                     put("sniffing", buildJsonObject {
                         put("enabled", true)
-                        // Managed IPv4 SOCKS receives the application's resolved
-                        // destination. An outer TLS/QUIC name (including ECH)
-                        // may be used for routing without changing that address.
-                        if (preserveTargetAddress) put("routeOnly", true)
+                        // Android's UID lookup needs the original socket destination, even after
+                        // sniffing finds an ad domain. Managed IPv4 SOCKS also needs that IP.
+                        if (appAdBlock.enabled || preserveTargetAddress) put("routeOnly", true)
                         put("destOverride", buildJsonArray {
                             add(JsonPrimitive("http"))
                             add(JsonPrimitive("tls"))
