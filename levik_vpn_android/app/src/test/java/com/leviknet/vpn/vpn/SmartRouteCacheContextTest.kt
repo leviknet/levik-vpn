@@ -1,7 +1,9 @@
 package com.leviknet.vpn.vpn
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
@@ -30,5 +32,20 @@ class SmartRouteCacheContextTest {
         val before = server().copy(engine = TunnelEngineKind.LEVIK_TUIC, tuicConfig = tuic)
         val after = before.copy(tuicConfig = tuic.copy(password = "renewed"))
         assertNotEquals(SmartRouteCacheContext.fingerprint(before, emptyList()), SmartRouteCacheContext.fingerprint(after, emptyList()))
+    }
+
+    @Test fun `managed fragment hints invalidate evidence only for changed outbound transport`() {
+        val outbound = Json.parseToJsonElement("""{"protocol":"vless","streamSettings":{
+            "network":"tcp","security":"tls","tlsSettings":{"serverName":"Sni.Example.test"}
+        }}""").jsonObject
+        val server = server().copy(outbound = outbound)
+        val settings = listOf("dns-a")
+        val matched = setOf("sni.example.test")
+        val baseline = SmartRouteCacheContext.fingerprint(server, settings)
+        val fragmented = SmartRouteCacheContext.fingerprint(server, settings, matched)
+        assertNotEquals(baseline, fragmented)
+        assertEquals(fragmented, SmartRouteCacheContext.fingerprint(server, settings, matched + "another.test"))
+        assertEquals(baseline, SmartRouteCacheContext.fingerprint(server, settings, setOf("example.test")))
+        assertEquals(baseline, SmartRouteCacheContext.fingerprint(server, settings, matched, manualFragmentation = true))
     }
 }

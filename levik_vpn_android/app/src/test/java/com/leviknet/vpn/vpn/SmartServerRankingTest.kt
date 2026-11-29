@@ -45,6 +45,22 @@ class SmartServerRankingTest {
     }
 
     @Test
+    fun `preferred SNI only tips a close startup choice without overriding health`() {
+        val ordinary = candidate("ordinary", latencyMs = 100)
+        val hint = candidate("hint", latencyMs = 104).copy(preferredSni = true)
+        fun first(vararg entries: SmartCandidate, advice: ProtocolAdvice? = null) =
+            SmartServerRanking.rank(entries.toList(), advice).first().id
+        assertEquals("ordinary", first(ordinary, hint.copy(preferredSni = false)))
+        assertEquals("hint", first(ordinary, hint))
+        assertEquals("ordinary", first(ordinary, hint.copy(latencyMs = 120)))
+        assertEquals("ordinary", first(ordinary.copy(verdict = ProtocolVerdict.WORKS), hint))
+        assertEquals("ordinary", first(ordinary, hint.copy(verdict = ProtocolVerdict.BLOCKED)))
+        assertEquals("ordinary", first(ordinary, hint.copy(latencyMs = null)))
+        assertEquals("ordinary", first(ordinary, hint.copy(full = true)))
+        val advice = ProtocolAdvice(emptyList(), listOf(hint.protocol))
+        assertEquals("ordinary", first(ordinary, hint, advice = advice))
+    }
+    @Test
     fun `everything blocked still leaves something to try`() {
         val ranked = SmartServerRanking.rank(
             listOf(candidate("a", verdict = ProtocolVerdict.BLOCKED)),

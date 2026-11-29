@@ -868,7 +868,13 @@ class LevikVpnService : VpnService() {
         return container.appPlatform.isProtocolDisabled(server, candidateNetwork)
     }
 
-    private suspend fun checkExternalServers(profile: PreparedTunnelProfile, network: Network, generation: Long, dns: String?): TunnelServer {
+    private suspend fun checkExternalServers(
+        profile: PreparedTunnelProfile,
+        network: Network,
+        generation: Long,
+        dns: String?,
+        fragmentSniHosts: Set<String>,
+    ): TunnelServer {
         require(profile.externalPoolAllowed) { "Безлимитные серверы доступны только с LTE-подпиской" }
         val servers = profile.externalPool?.validated()?.servers.orEmpty()
             .filterNot { container.appPlatform.isProtocolDisabled(it, network) }
@@ -890,6 +896,7 @@ class LevikVpnService : VpnService() {
                     antiDpiLength = container.settings.antiDpiLength.value,
                     antiDpiInterval = container.settings.antiDpiInterval.value,
                     xhttpMuxHosts = container.appPlatform.xhttpMuxHosts(),
+                    fragmentSniHosts = fragmentSniHosts,
                 )).jsonObject
                 val protector = fileDescriptorProtector(network, batch.first())
                 val controller = object : libXray.DialerController {
@@ -1056,8 +1063,9 @@ class LevikVpnService : VpnService() {
             prepareTelemetryNetwork(network)
             var bootstrapDnsServer = resolveBootstrapDnsServer(selected, network)
             currentBootstrapDnsServer = bootstrapDnsServer
+            val fragmentSniHosts = container.appPlatform.transportSniPolicy().fragmentSniHosts
             if (selected.id == EXTERNAL_AUTO_ID) {
-                selected = checkExternalServers(profile, network, generation, bootstrapDnsServer)
+                selected = checkExternalServers(profile, network, generation, bootstrapDnsServer, fragmentSniHosts)
                 // Only the chosen route enters the long-lived core; the catalog stays in the encrypted cache.
                 profile = profile.copy(servers = listOf(selected), serviceRoutes = null, serviceRouteOwner = null)
                 connectingServer = selected
@@ -1132,7 +1140,9 @@ class LevikVpnService : VpnService() {
                     liveProfile = profile.copy(servers = coreServers)
                     smartAutoLiveConfig = SmartAutoLiveConfig(pool.map { source -> coreServers.first { it.id == source.id } }, selected.id, filesDir, routes, pool)
                     hotSwitchProfile = profile
-                    hotSwitchContexts = pool.associate { it.id to container.appPlatform.smartAuto.measurementContext(it) }
+                    hotSwitchContexts = pool.associate {
+                        it.id to container.appPlatform.smartAuto.measurementContext(it, fragmentSniHosts, antiDpi)
+                    }
                     bootstrapDnsServer = networkMonitor.awaitBootstrapDnsServer(network)
                     currentBootstrapDnsServer = bootstrapDnsServer
                 } else {
@@ -1141,6 +1151,10 @@ class LevikVpnService : VpnService() {
                 }
             }
             val live = smartAutoLiveConfig
+            if (live == null) {
+                hotSwitchContexts = mapOf(selected.id to
+                    container.appPlatform.smartAuto.measurementContext(selected, fragmentSniHosts, antiDpi))
+            }
             val gamePackages = gamePackagesFor(selected)
             val configBuilder = XrayConfigBuilder(
                 container.json,
@@ -1183,6 +1197,7 @@ class LevikVpnService : VpnService() {
                 },
                 xhttpMuxHosts = container.appPlatform.xhttpMuxHosts(),
                 serviceRouteSession = routes,
+                fragmentSniHosts = if (selected.engine == TunnelEngineKind.XRAY || live != null) fragmentSniHosts else emptySet(),
             )
                 val routed = if (live == null) base else container.json.encodeToString(JsonObject.serializer(), live.apply(container.json.parseToJsonElement(base).jsonObject))
                 return sharingHost?.let { host ->
@@ -1936,6 +1951,7 @@ class LevikVpnService : VpnService() {
         autoHealingJob?.cancel()
         autoHealingJob = null
         smartAutoLiveRuntime = SmartAutoLiveRuntime(config, serviceScope, network, container.appPlatform.smartAuto,
+            contexts = hotSwitchContexts,
             initialRound = initialRound,
             enabled = ::enabled,
             currentId = { currentServer?.id },
@@ -3504,7 +3520,7 @@ class LevikVpnService : VpnService() {
                 allowlistOffSource = null
                 freezeDetector.checkPassed()
                 VpnStateStore.update(coreOwner) { it.copy(trafficBlockedServerId = null) }
-                smartAuto.recordSuccess(server, network)
+                smartAuto.recordSuccess(server, network, hotSwitchContexts[server.id])
                 smartLadder.reset()
                 tunnelHealthPolicy.markCandidateHealthy(server.id)
                 AppLogger.i(LOG_TAG, "Smart Auto: traffic passes on ${server.smartProtocol()}")

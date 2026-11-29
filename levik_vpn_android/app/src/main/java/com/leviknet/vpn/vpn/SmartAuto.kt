@@ -10,6 +10,7 @@ import com.leviknet.vpn.core.platform.FavoriteNodes
 import com.leviknet.vpn.core.platform.NodeLoadView
 import com.leviknet.vpn.core.platform.ProtocolAdvice
 import com.leviknet.vpn.core.platform.SmartRouteResource
+import com.leviknet.vpn.core.platform.TransportSniPolicy
 import com.leviknet.vpn.data.hasUsableYandexAuth
 import java.net.HttpURLConnection
 import java.net.URL
@@ -44,7 +45,9 @@ class SmartAuto(
     private val advice: () -> ProtocolAdvice?,
     private val physicalNetwork: () -> Network?,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val probeSettings: () -> List<String> = { emptyList() },
+    private val probeSettings: (Boolean) -> List<String> = { emptyList() },
+    private val transportSniPolicy: () -> TransportSniPolicy = { TransportSniPolicy() },
+    private val manualFragmentationEnabled: () -> Boolean = { false },
 ) {
     private val liveOwner = AtomicLong(0L)
     val liveMainManaged: Boolean get() = liveOwner.get() != 0L
@@ -65,7 +68,11 @@ class SmartAuto(
         }.toMap()
     }
 
-    fun measurementContext(server: TunnelServer): String = SmartRouteCacheContext.fingerprint(server, probeSettings())
+    fun measurementContext(
+        server: TunnelServer,
+        fragmentSniHosts: Set<String> = transportSniPolicy().fragmentSniHosts,
+        manualFragmentation: Boolean = manualFragmentationEnabled(),
+    ): String = SmartRouteCacheContext.fingerprint(server, probeSettings(manualFragmentation), fragmentSniHosts, manualFragmentation)
 
     fun eligibleRoutes(servers: List<TunnelServer>): List<TunnelServer> {
         val view = loadView()
@@ -150,8 +157,8 @@ class SmartAuto(
         measuredRoutes.remove(serverId)
     }
 
-    private fun startupContext(server: TunnelServer): String =
-        "${measurementContext(server)}|${routeResources(listOf(server))[server.id]?.id ?: "unknown-route"}"
+    private fun startupContext(server: TunnelServer, transport: String = measurementContext(server)): String =
+        "$transport|${routeResources(listOf(server))[server.id]?.id ?: "unknown-route"}"
 
     /**
      * Mobile servers under allowlists, best first: the relays the user is
@@ -212,13 +219,17 @@ class SmartAuto(
         latencies: Map<String, Long?>,
         network: Network? = null,
         relays: Set<String> = relayHosts(servers),
+        preferSniOnStartup: Boolean = false,
     ): List<RankedServer> {
         val key = networkKey(network ?: physicalNetwork())
         val view = loadView()
         val snapshot = history.current()
         val now = clock()
         val eligible = eligibleRoutes(servers)
-        val candidates = eligible.map { server -> candidate(server, latencies, view, snapshot, key, now, relays) }
+        val preferred = if (preferSniOnStartup) transportSniPolicy().preferredSniHosts else emptySet()
+        val candidates = eligible.map { server ->
+            candidate(server, latencies, view, snapshot, key, now, relays, XrayTransportSni.preferred(server, preferred))
+        }
         val fallback = SmartServerRanking.rank(candidates, advice(), SmartServerRanking.spreadSeed(spreadSalt(), now))
         val measurements = routeMeasurements(eligible, network)
         val measured = SmartRouteSelection.order(measurements, routeResources(eligible), eligible.map(TunnelServer::id))
@@ -242,6 +253,7 @@ class SmartAuto(
         key: String?,
         now: Long,
         relays: Set<String>,
+        preferredSni: Boolean = false,
     ): SmartCandidate {
         val protocol = server.smartProtocol()
         return SmartCandidate(
@@ -254,12 +266,13 @@ class SmartAuto(
             verdict = snapshot.verdict(key, protocol, now),
             quality = FavoriteNodes.nodeId(server)?.let(view.quality::get),
             full = FavoriteNodes.load(view.full.associateWith { 1.0 }, server) != null || routeResources(listOf(server))[server.id]?.overloaded == true,
+            preferredSni = preferredSni,
         )
     }
 
-    fun recordSuccess(server: TunnelServer, network: Network?) {
+    fun recordSuccess(server: TunnelServer, network: Network?, transport: String? = measurementContext(server)) {
         val key = networkKey(network) ?: return
-        history.update { it.recordSuccess(key, server.smartProtocol(), clock(), serverId = server.id, context = startupContext(server)) }
+        history.update { it.recordSuccess(key, server.smartProtocol(), clock(), serverId = server.id, context = transport?.let { startupContext(server, it) }) }
     }
 
     fun recordFailure(server: TunnelServer, network: Network?) {

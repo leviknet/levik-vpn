@@ -99,6 +99,27 @@ class RemoteConfigPolicyTest {
     }
 
     @Test
+    fun `validates bounded exact SNI hosts and expires only the new cached hints`() {
+        val extra = (1..33).joinToString(",") { "\"host$it.test\"" }
+        val raw = Json.parseToJsonElement("""{"ok":true,"transport":{
+            "xhttpMuxHosts":["legacy.test"],
+            "fragmentSniHosts":["Tls.Example.test","tls.example.test","*.test","bad.test.","https://other.test",
+                "192.0.2.1","ümlaut.test","K.test"," space.test","with-port.test:443",false,{}],
+            "preferredSniHosts":[$extra]
+        }}""")
+        val config = RemoteConfigPolicy.parse(raw)!!
+        assertEquals(setOf("tls.example.test"), config.transportSni.fragmentSniHosts)
+        assertEquals((1..32).map { "host$it.test" }.toSet(), config.transportSni.preferredSniHosts)
+        val stored = RemoteConfigPolicy.merge(null, raw, config, start, direct = false)
+        val restored = RemoteConfigPolicy.decodeStored(RemoteConfigPolicy.encodeStored(stored))!!
+        assertEquals(config.transportSni, RemoteConfigPolicy.currentTransportSni(restored, start + 60_000L))
+        assertEquals(TransportSniPolicy(), RemoteConfigPolicy.currentTransportSni(restored, start - 1))
+        assertEquals(TransportSniPolicy(), RemoteConfigPolicy.currentTransportSni(restored, start + RemoteConfigPolicy.TRANSPORT_SNI_TTL_MS))
+        assertEquals(setOf("legacy.test"), restored.config.xhttpMuxHosts)
+        val legacy = RemoteConfigPolicy.merge(restored, response, RemoteConfigPolicy.parse(response)!!, start + 1, direct = true)
+        assertEquals(TransportSniPolicy(), RemoteConfigPolicy.currentTransportSni(legacy, start + 1))
+    }
+    @Test
     fun `announcements show only inside their window and until closed`() {
         val config = RemoteConfigPolicy.parse(response)
         assertEquals(1, RemoteConfigPolicy.visible(config, emptySet(), start + 1).size)

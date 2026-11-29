@@ -9,6 +9,8 @@ import java.time.Instant
 import java.time.ZoneOffset
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -428,6 +430,52 @@ class XrayConfigBuilderTest {
     }
 
     @Test
+    fun `managed fragments match the exact effective SNI and preserve other route outbounds`() {
+        val exact = transportServer("exact", "Tls.Example.test")
+        val reality = realityServer("r".repeat(64), "reality", "tls.example.test")
+        val unmatched = transportServer("unmatched", "other.tls.example.test")
+        val quic = transportServer("quic", "tls.example.test", network = "quic")
+        val http3 = transportServer("http3", "tls.example.test", network = "xhttp", alpn = "h3")
+        val existingDialer = transportServer("chain", "tls.example.test", socket = buildJsonObject { put("dialerProxy", "custom-chain") })
+        val finalMask = transportServer("masked", "tls.example.test", finalMask = true)
+        val sidecar = server("sidecar", "sidecar").let {
+            it.copy(outbound = JsonObject(it.outbound + ("protocol" to JsonPrimitive("socks"))))
+        }
+        val profile = PreparedTunnelProfile(1, "profile", "subscription", "2026-07-29T11:59:00Z",
+            servers = listOf(exact, reality, unmatched, quic, http3, existingDialer, finalMask, sidecar))
+        fun outbounds(hosts: Set<String>) = json.parseToJsonElement(builder.build(profile, exact.id, 42,
+            antiDpiPackets = "1-5", antiDpiLength = "1-5", antiDpiInterval = "5-15", fragmentSniHosts = hosts))
+            .jsonObject.getValue("outbounds").jsonArray.map { it.jsonObject }.associateBy { it.getValue("tag").jsonPrimitive.content }
+        val original = outbounds(emptySet())
+        val hints = setOf("tls.example.test", "example.test")
+        val updated = outbounds(hints)
+        assertEquals(original, outbounds(setOf("unknown.test")))
+        val fragment = updated.getValue("levik-fragment").getValue("settings").jsonObject.getValue("fragment").jsonObject
+        assertEquals(mapOf("packets" to "tlshello", "length" to "100-200", "interval" to "10-20"),
+            fragment.mapValues { it.value.jsonPrimitive.content })
+        for (matched in listOf(exact, reality)) {
+            val before = original.getValue(matched.tag).getValue("streamSettings").jsonObject
+            val after = updated.getValue(matched.tag).getValue("streamSettings").jsonObject
+            assertEquals(before, after - "sockopt")
+            assertEquals(JsonPrimitive("levik-fragment"), after.getValue("sockopt").jsonObject["dialerProxy"])
+            assertTrue(XrayTransportSni.preferred(matched, hints))
+        }
+        for (unchanged in listOf(unmatched, quic, http3, existingDialer, finalMask, sidecar)) {
+            assertEquals(original.getValue(unchanged.tag), updated.getValue(unchanged.tag))
+        }
+        assertFalse(XrayTransportSni.preferred(unmatched, hints))
+        assertFalse(XrayTransportSni.preferred(quic, hints))
+        assertFalse(XrayTransportSni.preferred(http3, hints))
+        assertFalse(XrayTransportSni.preferred(exact.copy(engine = TunnelEngineKind.LEVIK_TUIC), hints))
+
+        val manual = json.parseToJsonElement(builder.build(profile, exact.id, 42, antiDpiEnabled = true,
+            antiDpiPackets = "1-5", antiDpiLength = "1-5", antiDpiInterval = "5-15"))
+        val manualWithHints = json.parseToJsonElement(builder.build(profile, exact.id, 42, antiDpiEnabled = true,
+            antiDpiPackets = "1-5", antiDpiLength = "1-5", antiDpiInterval = "5-15", fragmentSniHosts = hints))
+        assertEquals(manual, manualWithHints)
+    }
+
+    @Test
     fun `sanitizes invalid Anti-DPI parameters to safe defaults`() {
         val selected = server("b".repeat(64), "server-b")
         val profile = PreparedTunnelProfile(
@@ -774,6 +822,28 @@ class XrayConfigBuilderTest {
                 antiDpiEnabled = true)).jsonObject
             assertEquals(selected.outbound, config.getValue("outbounds").jsonArray.first())
         }
+    }
+
+    private fun transportServer(
+        tag: String,
+        hostname: String,
+        network: String = "tcp",
+        socket: JsonObject? = null,
+        finalMask: Boolean = false,
+        alpn: String? = null,
+    ): TunnelServer {
+        val server = server(tag, tag)
+        val stream = buildJsonObject {
+            put("network", network)
+            put("security", "tls")
+            put("tlsSettings", buildJsonObject {
+                put("serverName", hostname)
+                alpn?.let { put("alpn", buildJsonArray { add(it) }) }
+            })
+            socket?.let { put("sockopt", it) }
+            if (finalMask) put("finalMask", buildJsonObject {})
+        }
+        return server.copy(outbound = JsonObject(server.outbound + ("streamSettings" to stream)))
     }
 
     private fun realityServer(id: String, tag: String, address: String = "de1.example.com"):

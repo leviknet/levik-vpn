@@ -2495,7 +2495,7 @@ class AppViewModel(
         require(ids.isNotEmpty()) { "No server is eligible for automatic selection" }
         val servers = profile.servers.filter { it.id in ids }
         return appPlatform?.smartAuto?.startupWinner(servers)
-            ?: rankAutomatic(profile, ids, measured).firstOrNull()?.id
+            ?: rankAutomatic(profile, ids, measured, preferSniOnStartup = true).firstOrNull()?.id
             ?: profile.servers.first { it.id in ids }.id
     }
 
@@ -2565,11 +2565,12 @@ class AppViewModel(
         profile: PreparedTunnelProfile,
         serverIds: Set<String>,
         measured: Map<String, Long?>,
+        preferSniOnStartup: Boolean = false,
     ): List<RankedServer> {
         val servers = profile.servers.filter { it.id in serverIds }
         val smartAuto = appPlatform?.smartAuto
         if (smartAuto != null && servers.all(TunnelServer::isSmartAutoCandidate)) {
-            return smartAuto.rank(servers, measured, relays = relayHosts(profile.servers))
+            return smartAuto.rank(servers, measured, relays = relayHosts(profile.servers), preferSniOnStartup = preferSniOnStartup)
         }
         // Protocols that work on the user's operator first, unless none of them answers.
         val advised = RemoteConfigPolicy.candidates(servers, appPlatform?.protocolAdvice()) { it.telemetryProtocol().wire }

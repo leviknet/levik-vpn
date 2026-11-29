@@ -23,6 +23,7 @@ internal class SmartAutoLiveRuntime(
     private val scope: CoroutineScope,
     private val network: Network,
     private val smartAuto: SmartAuto,
+    private val contexts: Map<String, String>,
     /** Compare a small diverse shortlist after the connection is already up. */
     private val initialRound: Boolean = false,
     private val enabled: () -> Boolean,
@@ -38,7 +39,6 @@ internal class SmartAutoLiveRuntime(
 ) : AutoCloseable {
     private val control = if (config.ownsControl) ServiceRouteControl(config) else null
     private val policy = SmartAutoLivePolicy()
-    private val contexts = config.originals.associate { it.id to smartAuto.measurementContext(it) }
     private val evidence = SmartAutoLiveEvidence(smartAuto.routeMeasurements(config.originals, network), smartAuto.routeResources(config.originals), System.currentTimeMillis())
     private val dataFailed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -99,7 +99,7 @@ internal class SmartAutoLiveRuntime(
             if (!enabled() || contexts[id] != smartAuto.measurementContext(it) ||
                 !SmartAutoLiveEvidence.routeStillMatches(evidence.routeIds()[id], smartAuto.routeResources(listOf(it))[id]?.id)
             ) return
-            smartAuto.recordSuccess(it, network)
+            smartAuto.recordSuccess(it, network, contexts.getValue(id))
             rememberedId = id
             rememberedAtMs = now
         }

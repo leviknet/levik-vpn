@@ -23,6 +23,8 @@ data class SmartCandidate(
     val full: Boolean = false,
     /** Absent cached evidence is unknown, not a failed TCP probe. */
     val probeObserved: Boolean = true,
+    /** A soft startup hint for an authorized outbound whose network behavior is still unknown. */
+    val preferredSni: Boolean = false,
 )
 
 data class RankedServer(val id: String, val protocol: String, val score: Double)
@@ -137,7 +139,10 @@ object SmartServerRanking {
             else -> 1.0
         }
         val quality = candidate.quality?.takeIf(Double::isFinite)?.coerceIn(MIN_QUALITY, MAX_QUALITY) ?: 1.0
-        return latency * loadFactor(candidate.load) * history * operator * quality
+        val sni = if (candidate.preferredSni && candidate.verdict == ProtocolVerdict.UNKNOWN &&
+            candidate.protocol !in advice?.avoid.orEmpty()
+        ) 0.95 else 1.0
+        return latency * loadFactor(candidate.load) * history * operator * quality * sni
     }
 
     /**

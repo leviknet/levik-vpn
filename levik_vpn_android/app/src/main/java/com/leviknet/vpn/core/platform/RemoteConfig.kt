@@ -46,6 +46,11 @@ data class ProtocolAdvice(val preferred: List<String>, val avoid: List<String>)
 
 data class DisabledProtocols(val global: Set<String> = emptySet(), val operator: Set<String> = emptySet())
 
+data class TransportSniPolicy(
+    val fragmentSniHosts: Set<String> = emptySet(),
+    val preferredSniHosts: Set<String> = emptySet(),
+)
+
 data class RemoteConfig(
     val flags: Map<String, RemoteFlag>,
     val announcements: List<AppAnnouncement>,
@@ -58,6 +63,7 @@ data class RemoteConfig(
     /** How busy each server is, 0 (idle) to 1 (full), by node id. */
     val nodeLoad: Map<String, Double> = emptyMap(),
     val disabledProtocols: DisabledProtocols = DisabledProtocols(),
+    val transportSni: TransportSniPolicy = TransportSniPolicy(),
 )
 
 data class StoredRemoteConfig(
@@ -73,6 +79,7 @@ data class StoredRemoteConfig(
 object RemoteConfigPolicy {
     /** Advice describes the operator at the time; an old one may be about another network. */
     const val PROTOCOL_ADVICE_TTL_MS = 6 * 60 * 60 * 1_000L
+    const val TRANSPORT_SNI_TTL_MS = 6 * 60 * 60 * 1_000L
     const val OPERATOR_PROTOCOL_RESTRICTIONS_TTL_MS = 15 * 60 * 1_000L
     private const val GLOBAL_PROTOCOL_RESTRICTIONS_TTL_MS = 24 * 60 * 60 * 1_000L
 
@@ -110,15 +117,20 @@ object RemoteConfigPolicy {
         val announcements = (root["announcements"] as? JsonArray).orEmpty()
             .take(MAX_ANNOUNCEMENTS)
             .mapNotNull(::parseAnnouncement)
+        val transport = root["transport"] as? JsonObject
         return RemoteConfig(
             flags = flags,
             announcements = announcements,
             protocols = parseAdvice(root["protocols"]),
             refreshAfterSeconds = refresh,
-            xhttpMuxHosts = parseHosts((root["transport"] as? JsonObject)?.get("xhttpMuxHosts")),
+            xhttpMuxHosts = parseHosts(transport?.get("xhttpMuxHosts")),
             maintenance = ServerMaintenance.parse(root["maintenance"]),
             nodeLoad = parseNodeLoad(root["nodeLoad"]),
             disabledProtocols = parseDisabledProtocols(root["disabled_protocols"]),
+            transportSni = TransportSniPolicy(
+                fragmentSniHosts = parseSniHosts(transport?.get("fragmentSniHosts")),
+                preferredSniHosts = parseSniHosts(transport?.get("preferredSniHosts")),
+            ),
         )
     }
 
@@ -163,6 +175,23 @@ object RemoteConfigPolicy {
         .filter(HOSTNAME::matches)
         .take(MAX_HOSTS)
         .toSet()
+
+    internal fun normalizeSniHost(value: String): String? {
+        if (value.length !in 3..253 || value.any { it.code > 127 }) return null
+        val host = value.lowercase()
+        return host.takeIf { HOSTNAME.matches(it) && it.substringAfterLast('.').any { char -> char in 'a'..'z' } }
+    }
+
+    private fun parseSniHosts(value: JsonElement?): Set<String> = (value as? JsonArray).orEmpty()
+        .asSequence()
+        .mapNotNull { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content?.let(::normalizeSniHost) }
+        .distinct()
+        .take(MAX_HOSTS)
+        .toSet()
+
+    fun currentTransportSni(stored: StoredRemoteConfig?, nowMs: Long): TransportSniPolicy =
+        stored?.takeIf { nowMs - it.fetchedAtMs in 0 until TRANSPORT_SNI_TTL_MS }?.config?.transportSni
+            ?: TransportSniPolicy()
 
     private fun parseAnnouncement(value: JsonElement): AppAnnouncement? {
         val item = value as? JsonObject ?: return null

@@ -417,9 +417,11 @@ class AppPlatform(
         loadView = { nodeLoadView() },
         spreadSalt = { salt },
         advice = ::protocolAdvice,
+        transportSniPolicy = ::transportSniPolicy,
+        manualFragmentationEnabled = { settings.antiDpiEnabled.value },
         physicalNetwork = directNetwork,
-        probeSettings = { listOf(
-            settings.antiDpiEnabled.value.toString(), settings.antiDpiPackets.value,
+        probeSettings = { manualFragmentation -> listOf(
+            manualFragmentation.toString(), settings.antiDpiPackets.value,
             settings.antiDpiLength.value, settings.antiDpiInterval.value,
             settings.dnsProvider.value.name, settings.customDnsIpv4.value,
             settings.useDoh.value.toString(), settings.customDohUrl.value,
@@ -485,6 +487,9 @@ class AppPlatform(
     }
 
     fun xhttpMuxHosts(): Set<String> = stored?.config?.xhttpMuxHosts.orEmpty()
+
+    fun transportSniPolicy(): TransportSniPolicy =
+        RemoteConfigPolicy.currentTransportSni(stored, System.currentTimeMillis())
 
     /** True while the server is under maintenance or about to be: it is not chosen automatically. */
     fun underMaintenance(server: TunnelServer, nowMs: Long = System.currentTimeMillis()): Boolean =

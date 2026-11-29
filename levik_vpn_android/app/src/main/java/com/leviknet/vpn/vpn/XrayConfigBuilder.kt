@@ -128,6 +128,7 @@ internal class XrayConfigBuilder(
         preserveTargetAddress: Boolean = false,
         xhttpMuxHosts: Set<String> = emptySet(),
         serviceRouteSession: ServiceRouteConfig? = null,
+        fragmentSniHosts: Set<String> = emptySet(),
     ): String {
         require(tunFileDescriptor >= 0) { "Invalid TUN file descriptor" }
         profile.subscriptionExpiresAt?.let { value ->
@@ -145,11 +146,13 @@ internal class XrayConfigBuilder(
         val xrayServers = profile.servers.filter { it.engine == TunnelEngineKind.XRAY && it.id != EXTERNAL_AUTO_ID }
         validateServers(xrayServers)
 
+        var usesFragmenter = antiDpiEnabled
         val orderedServers = (listOf(selected) + xrayServers.filterNot { it.id == selected.id })
             .map { server ->
                 var repairedOutbound = enableXhttpMux(RealityRepair.repair(server.outbound), xhttpMuxHosts)
-                if (antiDpiEnabled) {
+                if (antiDpiEnabled || XrayTransportSni.shouldFragment(repairedOutbound, fragmentSniHosts)) {
                     repairedOutbound = injectFragmentDialer(repairedOutbound)
+                    usesFragmenter = true
                 }
                 server.copy(outbound = repairedOutbound)
             }
@@ -214,10 +217,10 @@ internal class XrayConfigBuilder(
                 put("protocol", "dns")
                 put("settings", buildJsonObject {})
             })
-            if (antiDpiEnabled) {
-                val sanitizedPackets = sanitizeAntiDpiParam(antiDpiPackets, DEFAULT_ANTI_DPI_PACKETS)
-                val sanitizedLength = sanitizeAntiDpiParam(antiDpiLength, DEFAULT_ANTI_DPI_LENGTH)
-                val sanitizedInterval = sanitizeAntiDpiParam(antiDpiInterval, DEFAULT_ANTI_DPI_INTERVAL)
+            if (usesFragmenter) {
+                val packets = if (antiDpiEnabled) sanitizeAntiDpiParam(antiDpiPackets, DEFAULT_ANTI_DPI_PACKETS) else DEFAULT_ANTI_DPI_PACKETS
+                val length = if (antiDpiEnabled) sanitizeAntiDpiParam(antiDpiLength, DEFAULT_ANTI_DPI_LENGTH) else DEFAULT_ANTI_DPI_LENGTH
+                val interval = if (antiDpiEnabled) sanitizeAntiDpiParam(antiDpiInterval, DEFAULT_ANTI_DPI_INTERVAL) else DEFAULT_ANTI_DPI_INTERVAL
 
                 add(buildJsonObject {
                     put("tag", FRAGMENT_TAG)
@@ -225,9 +228,9 @@ internal class XrayConfigBuilder(
                     put("settings", buildJsonObject {
                         put("domainStrategy", "UseIPv4")
                         put("fragment", buildJsonObject {
-                            put("packets", sanitizedPackets)
-                            put("length", sanitizedLength)
-                            put("interval", sanitizedInterval)
+                            put("packets", packets)
+                            put("length", length)
+                            put("interval", interval)
                         })
                     })
                     put("streamSettings", buildJsonObject {
