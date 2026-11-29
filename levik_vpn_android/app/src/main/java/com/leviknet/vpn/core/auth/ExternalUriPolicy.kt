@@ -8,7 +8,8 @@ internal object ExternalUriPolicy {
     private const val TELEGRAM_HOST = "t.me"
     private const val TELEGRAM_PROXY_PREFIX = "tg://proxy?"
     private const val LEGACY_FREE_PROXY_SERVER = "mt.leviknet.com"
-    const val FREE_PROXY_SERVER = "mt.leviknet.org"
+    private const val FREE_PROXY_SERVER = "mt.leviknet.org"
+    private val PROXY_SERVER = Regex("[A-Za-z0-9.-]{1,253}")
     private val PROXY_SECRET = Regex("[A-Za-z0-9_-]{8,512}")
 
     fun isAllowedHttpsHost(host: String): Boolean {
@@ -28,17 +29,19 @@ internal object ExternalUriPolicy {
             uri.fragment == null
     }.getOrDefault(false)
 
-    fun canonicalFreeProxyUrl(rawUrl: String): String {
-        if (!rawUrl.startsWith(TELEGRAM_PROXY_PREFIX) || rawUrl.length > 2_048) return rawUrl
-        val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return rawUrl
-        if (uri.rawFragment != null) return rawUrl
-        val parts = uri.rawQuery?.split('&') ?: return rawUrl
+    fun canonicalFreeProxyUrl(rawUrl: String): String? {
+        if (!rawUrl.startsWith(TELEGRAM_PROXY_PREFIX) || rawUrl.length > 2_048) return null
+        val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return null
+        if (uri.rawFragment != null) return null
+        val parts = uri.rawQuery?.split('&') ?: return null
         val fields = parts.associate { it.substringBefore('=') to it.substringAfter('=', "") }
-        if (parts.size != 3 || fields.keys != setOf("server", "port", "secret")) return rawUrl
+        if (parts.size != 3 || fields.keys != setOf("server", "port", "secret")) return null
+        val server = fields.getValue("server")
         val port = fields.getValue("port").toIntOrNull()
-        if (!fields.getValue("server").equals(LEGACY_FREE_PROXY_SERVER, ignoreCase = true) ||
+        if (!PROXY_SERVER.matches(server) ||
             port == null || port !in 1..65_535 || !PROXY_SECRET.matches(fields.getValue("secret"))
-        ) return rawUrl
+        ) return null
+        if (!server.equals(LEGACY_FREE_PROXY_SERVER, ignoreCase = true)) return rawUrl
         return TELEGRAM_PROXY_PREFIX + parts.joinToString("&") { part ->
             if (part.startsWith("server=")) "server=$FREE_PROXY_SERVER" else part
         }

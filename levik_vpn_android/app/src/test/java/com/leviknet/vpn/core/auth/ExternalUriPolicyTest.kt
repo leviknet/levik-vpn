@@ -2,6 +2,7 @@ package com.leviknet.vpn.core.auth
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -49,17 +50,21 @@ class ExternalUriPolicyTest {
     }
 
     @Test
-    fun `leaves other proxy and Telegram links intact`() {
+    fun `leaves other valid proxy hosts intact and rejects malformed links`() {
         val params = "port=31443&secret=fictional_key-1"
-        val links = listOf(
+        val valid = listOf(
             "tg://proxy?server=mt.leviknet.org&$params",
             "tg://proxy?server=mt.leviknet.com.example&$params",
             "tg://proxy?server=other.example&$params",
+        )
+        valid.forEach { assertEquals(it, ExternalUriPolicy.canonicalFreeProxyUrl(it)) }
+
+        val invalid = listOf(
             "tg://resolve?domain=levikvpnbot&server=mt.leviknet.com&$params",
             "tg://proxy?server=mt.leviknet.com&$params&server=other.example",
             "tg://proxy?server=mt.leviknet.com&port=65536&secret=fictional_key-1",
             "tg://proxy?server=mt.leviknet.com&$params#fragment",
         )
-        links.forEach { assertEquals(it, ExternalUriPolicy.canonicalFreeProxyUrl(it)) }
+        invalid.forEach { assertNull(ExternalUriPolicy.canonicalFreeProxyUrl(it)) }
     }
 }

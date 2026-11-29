@@ -1,7 +1,8 @@
 package com.leviknet.vpn.ui
 
+import com.leviknet.vpn.core.network.ApiException
 import com.leviknet.vpn.core.network.FreeProxyResponse
-import com.leviknet.vpn.data.AppRepository
+import com.leviknet.vpn.data.fetchFreeProxyDestination
 import com.leviknet.vpn.vpn.TunnelServer
 import com.leviknet.vpn.vpn.TunnelEngineKind
 import com.leviknet.vpn.vpn.TunnelNetworkRequirement
@@ -12,11 +13,15 @@ import com.leviknet.vpn.vpn.isEligibleForAutomaticSelection
 import com.leviknet.vpn.vpn.isHomeRoadServer
 import com.leviknet.vpn.vpn.isRussianServer
 import com.leviknet.vpn.vpn.isStandardMobileServer
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -27,21 +32,53 @@ class FreeProxyAndServerCategoryTest {
         val json = """
             {
                 "ok": true,
-                "link": "tg://proxy?server=mt.leviknet.com&port=31443&secret=1cb61164c70fc4d193569b05f34e3f7d",
+                "link": "tg://proxy?server=mt.leviknet.com&port=31443&secret=0123456789abcdef0123456789abcdef",
                 "deviceLimit": 1,
                 "rateLimitMbps": 15
             }
         """.trimIndent()
         val parsed = Json.decodeFromString<FreeProxyResponse>(json)
         assertTrue(parsed.ok)
-        assertEquals("tg://proxy?server=mt.leviknet.com&port=31443&secret=1cb61164c70fc4d193569b05f34e3f7d", parsed.link)
+        assertEquals("tg://proxy?server=mt.leviknet.com&port=31443&secret=0123456789abcdef0123456789abcdef", parsed.link)
         assertEquals(1, parsed.deviceLimit)
         assertEquals(15, parsed.rateLimitMbps)
     }
 
     @Test
-    fun `default proxy link opens the org endpoint`() {
-        assertTrue(AppRepository.DEFAULT_FREE_PROXY_TG_LINK.startsWith("tg://proxy?server=mt.leviknet.org&port=31443&"))
+    fun `opens the issued proxy and normalizes only its exact legacy server`() = runBlocking {
+        val link = "tg://proxy?server=MT.LEVIKNET.COM&port=31443&secret=fixture-key"
+        var requests = 0
+        val destination = fetchFreeProxyDestination {
+            requests++
+            FreeProxyResponse(ok = true, link = link)
+        }
+        assertEquals(1, requests)
+        assertEquals(link.replace("MT.LEVIKNET.COM", "mt.leviknet.org"), destination)
+    }
+
+    @Test
+    fun `opens website issuance on missing rejected or invalid API response`() = runBlocking {
+        val responses = listOf(
+            FreeProxyResponse(ok = true),
+            FreeProxyResponse(ok = false, link = "tg://proxy?server=mt.leviknet.org&port=31443&secret=fixture-key"),
+            FreeProxyResponse(ok = true, link = "tg://resolve?domain=example"),
+            FreeProxyResponse(ok = true, link = "tg://proxy?server=mt.leviknet.org&port=31443"),
+        )
+        val destinations = responses.map { response -> fetchFreeProxyDestination { response } } + listOf(
+            fetchFreeProxyDestination { throw ApiException.Rejected("http_404", false, 404) },
+            fetchFreeProxyDestination { throw ApiException.Network(IOException()) },
+        )
+        destinations.forEach {
+            assertEquals("https://leviknet.org/#proxy", it)
+            assertFalse(it.contains("secret", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun `cancellation does not open website issuance`() {
+        assertThrows(CancellationException::class.java) {
+            runBlocking { fetchFreeProxyDestination { throw CancellationException() } }
+        }
     }
 
     @Test

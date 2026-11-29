@@ -18,6 +18,7 @@ import com.leviknet.vpn.core.network.CreatedDevicePairing
 import com.leviknet.vpn.core.network.DevicePairingRequest
 import com.leviknet.vpn.core.network.DevicePairingsRequest
 import com.leviknet.vpn.core.network.DevicePairingsResponse
+import com.leviknet.vpn.core.network.FreeProxyResponse
 import com.leviknet.vpn.core.network.DeviceTrialActivationRequest
 import com.leviknet.vpn.core.network.OrderSummary
 import com.leviknet.vpn.core.network.LoginState
@@ -702,11 +703,7 @@ class AppRepository(
         apiClient.devicePairings(requireToken(), DevicePairingsRequest(op = "cancel", id = id))
     }
 
-    suspend fun fetchFreeProxyLink(): String {
-        val response = runCatching { apiClient.freeProxy() }.getOrNull()
-        val link = response?.link?.takeIf { response.ok && it.startsWith("tg://") }
-        return link?.let(ExternalUriPolicy::canonicalFreeProxyUrl) ?: DEFAULT_FREE_PROXY_TG_LINK
-    }
+    suspend fun fetchFreeProxyLink(): String = fetchFreeProxyDestination(apiClient::freeProxy)
 
     suspend fun catalog(): CatalogResponse = apiClient.catalog(requireToken())
 
@@ -1243,9 +1240,20 @@ class AppRepository(
         private val MULTIPLE_SPACES = Regex("\\s{2,}")
         private val UUID_OR_SAFE_ID = Regex("[A-Za-z0-9._:-]{8,128}")
         private val SAFE_SERVER_ID = Regex("[A-Za-z0-9._:-]{1,128}")
-        const val DEFAULT_FREE_PROXY_TG_LINK =
-            "tg://proxy?server=${ExternalUriPolicy.FREE_PROXY_SERVER}&port=31443&secret=1cb61164c70fc4d193569b05f34e3f7d"
     }
+}
+
+internal suspend fun fetchFreeProxyDestination(issueProxy: suspend () -> FreeProxyResponse): String {
+    val response = try {
+        issueProxy()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        null
+    }
+    // The website runs its own issuance flow when the signed API cannot provide a link.
+    return response?.takeIf { it.ok }?.link?.let(ExternalUriPolicy::canonicalFreeProxyUrl)
+        ?: "https://leviknet.org/#proxy"
 }
 
 internal fun TunnelServer.hasUsableYandexAuth(now: Instant = Instant.now()): Boolean =
