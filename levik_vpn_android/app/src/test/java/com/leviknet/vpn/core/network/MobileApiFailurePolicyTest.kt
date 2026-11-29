@@ -45,4 +45,13 @@ class MobileApiFailurePolicyTest {
         assertEquals("http_401", exception.code)
         assertFalse(exception.retryable)
     }
+
+    @Test
+    fun `unstructured blocking responses invalidate origins without masquerading as account errors`() {
+        assertTrue(mobileApiExceptionForHttpFailure(403, null) is ApiException.InvalidResponse)
+        assertTrue(mobileApiExceptionForHttpFailure(451, null) is ApiException.InvalidResponse)
+        val revoked = mobileApiExceptionForHttpFailure(403, ApiFailure("device_revoked", false))
+        assertTrue(revoked is ApiException.Rejected)
+        assertEquals("device_revoked", (revoked as ApiException.Rejected).code)
+    }
 }

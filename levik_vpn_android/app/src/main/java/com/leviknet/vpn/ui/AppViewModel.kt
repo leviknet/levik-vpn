@@ -51,6 +51,9 @@ import com.leviknet.vpn.data.LoginPollResult
 import com.leviknet.vpn.data.RoutingPreset
 import com.leviknet.vpn.data.SessionStatus
 import com.leviknet.vpn.data.SplitTunnelMode
+import com.leviknet.vpn.data.AppAdBlockMode
+import com.leviknet.vpn.data.AppAdBlockSettings
+import com.leviknet.vpn.data.adBlockDomain
 import com.leviknet.vpn.data.SplitTunnelPackageList
 import com.leviknet.vpn.data.AppIcon
 import com.leviknet.vpn.data.ThemeMode
@@ -132,6 +135,8 @@ import com.leviknet.vpn.core.network.MobileApiClient
 import com.leviknet.vpn.core.telemetry.EndBy
 import com.leviknet.vpn.core.telemetry.SessionEnd
 import com.leviknet.vpn.core.update.AppUpdateManager
+import com.leviknet.vpn.core.update.InstalledReleaseNotes
+import com.leviknet.vpn.core.update.UpdateWelcomeStore
 import com.leviknet.vpn.core.update.AppUpdateDto
 import com.leviknet.vpn.core.update.UpdateState
 
@@ -147,8 +152,10 @@ class AppViewModel(
     private val appPlatform: AppPlatform? = null,
     /** The signed app catalog (Direct builds): offers to let banks bypass the VPN. */
     private val appCatalog: StateFlow<AppCatalog?>? = null,
+    private val adBlockCatalogAvailable: kotlinx.coroutines.flow.Flow<Boolean>? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(AppUiState(yandexSupported = repository.supportsYandex()))
+    private val updateWelcome = appContext?.let(::UpdateWelcomeStore)
     private val effectChannel = Channel<AppEffect>(Channel.BUFFERED)
 
     /** Referral, family and gift links; kept apart from the rest of the app state. */
@@ -230,6 +237,16 @@ class AppViewModel(
     val effects = effectChannel.receiveAsFlow()
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            val notes = updateWelcome?.pendingAfterUpgrade(BuildConfig.VERSION_CODE)
+            mutableState.update { it.copy(installedReleaseNotes = notes) }
+        }
+        viewModelScope.launch {
+            settings.appAdBlock.collect { value -> mutableState.update { it.copy(appAdBlock = value) } }
+        }
+        adBlockCatalogAvailable?.let { available ->
+            viewModelScope.launch { available.collect { value -> mutableState.update { it.copy(adBlockCatalogAvailable = value) } } }
+        }
         viewModelScope.launch {
             repository.session.collect { session ->
                 if (session == SessionStatus.SignedOut) yandexSetupJob?.cancel()
@@ -256,8 +273,14 @@ class AppViewModel(
             }
         }
         viewModelScope.launch {
+            var previousProfile: PreparedTunnelProfile? = null
             repository.tunnelProfile.collect { profile ->
                 val active = vpnController.state.value
+                val removed = previousProfile?.takeIf { profile == null }
+                previousProfile = profile
+                if (removed != null) {
+                    cancelPendingConnection()
+                }
                 val externalActive = active.serverId?.let {
                     it == com.leviknet.vpn.vpn.EXTERNAL_AUTO_ID || it.startsWith("external:")
                 } == true
@@ -280,6 +303,7 @@ class AppViewModel(
                     vpn.state == VpnConnectionState.CONNECTED
                 ) {
                     capturePerAppTrafficBaseline()
+                    refreshConnectedProfile(vpn)
                 }
                 previousState = vpn.state
                 mutableState.update { current ->
@@ -584,7 +608,7 @@ class AppViewModel(
         refreshWhitelistStatus()
         viewModelScope.launch { refreshLevikStatus() }
         viewModelScope.launch {
-            val hadCachedProfile = repository.cachedTunnel() != null
+            val hadCachedProfile = syncCachedProfile() != null
             repository.initialize()
             val account = repository.account.value
             if (account != null) {
@@ -593,6 +617,7 @@ class AppViewModel(
                         account = account,
                         hadCachedProfile = hadCachedProfile,
                         forceProfileRefresh = false,
+                        deferCurrentProfileRefresh = true,
                     )
                     if (profile != null &&
                         settings.automaticServer.value &&
@@ -780,7 +805,8 @@ class AppViewModel(
         loginStartJob = viewModelScope.launch {
             try {
                 if (!repository.hasAppDataDisclosureConsent()) {
-                    mutableState.update { it.copy(showAppDataDisclosure = true) }
+                    val offerVpnDisclosure = !vpnController.hasDisclosureConsent()
+                    mutableState.update { it.copy(showAppDataDisclosure = true, offerVpnDisclosureWithData = offerVpnDisclosure) }
                     return@launch
                 }
                 startOnboardingAction(action)
@@ -914,12 +940,15 @@ class AppViewModel(
         }
     }
 
-    fun acceptAppDataDisclosure() {
+    fun acceptAppDataDisclosure(allowVpn: Boolean) {
+        val state = mutableState.value
+        if (!state.showAppDataDisclosure) return
         loginStartJob?.cancel()
         loginStartJob = viewModelScope.launch {
             try {
                 repository.acceptAppDataDisclosure()
-                mutableState.update { it.copy(showAppDataDisclosure = false) }
+                if (allowVpn && state.offerVpnDisclosureWithData) vpnController.acceptDisclosure()
+                mutableState.update { it.copy(showAppDataDisclosure = false, offerVpnDisclosureWithData = false) }
                 startOnboardingAction(
                     pendingOnboardingAction ?: OnboardingAction.TELEGRAM_LOGIN,
                 )
@@ -928,6 +957,7 @@ class AppViewModel(
                 mutableState.update {
                     it.copy(
                         showAppDataDisclosure = false,
+                        offerVpnDisclosureWithData = false,
                         problem = error.toAppProblem(ProblemOperation.LOGIN),
                     )
                 }
@@ -938,7 +968,7 @@ class AppViewModel(
     fun declineAppDataDisclosure() {
         pendingOnboardingAction = null
         pendingPairing = null
-        mutableState.update { it.copy(showAppDataDisclosure = false) }
+        mutableState.update { it.copy(showAppDataDisclosure = false, offerVpnDisclosureWithData = false) }
     }
 
     fun openLoginUriAgain() {
@@ -1511,7 +1541,6 @@ class AppViewModel(
         attemptAllowlistConnection: Boolean = false,
         subscriptionId: String? = null,
     ) {
-        if (mutableState.value.refreshing) return
         invalidateAutomaticSelection()
         manualSelectionJob?.cancel()
         connectionPreparationJob = viewModelScope.launch {
@@ -1540,6 +1569,12 @@ class AppViewModel(
                 mutableState.update { it.copy(message = UiMessage.SUBSCRIPTION_REQUIRED) }
                 return@launch
             }
+            val reusableCached = cached?.takeIf { profile ->
+                subscription == null || profile.subscriptionId == subscription.uuid &&
+                    equivalentSubscriptionExpiry(profile.subscriptionExpiresAt, subscription.expireAt)
+            }
+            val ownsLoading = !mutableState.value.refreshing
+            if (!ownsLoading && reusableCached == null) return@launch
             mutableState.update { it.copy(refreshing = true, message = null) }
             try {
                 val yandexSelected = !settings.automaticServer.value &&
@@ -1573,44 +1608,25 @@ class AppViewModel(
                     refreshedYandex = prepareYandexWithRetry(subscription.uuid, document, auth)
                     }
                 }
-                val profile = if (requestedRelay != null) {
+                val profile = if (requestedRelay != null && reusableCached != null &&
+                    repository.admitsCachedRelay(reusableCached)
+                ) {
+                    reusableCached
+                } else if (requestedRelay != null) {
                     prepareRelayWithRetry(requireNotNull(storedProfile).subscriptionId).also { refreshed ->
                         requireRelayServer(refreshed, requestedRelay.id)
                     }
                 } else if (yandexSelected || subscription == null) {
                     refreshedYandex ?: requireNotNull(cached)
+                } else if (reusableCached != null) {
+                    reusableCached
                 } else {
-                    val reusableCached = cached?.takeIf { profile ->
-                        profile.subscriptionId == subscription.uuid &&
-                            equivalentSubscriptionExpiry(
-                                profile.subscriptionExpiresAt,
-                                subscription.expireAt,
-                            )
-                    }
-                    val refreshRequested = reusableCached != null &&
-                        (
-                            profileRefreshPending ||
-                                profileRefreshDue(reusableCached.issuedAt, Instant.now()) ||
-                                reusableCached.servers.any { it.engine == TunnelEngineKind.LEVIK_RELAY } &&
-                                    relayProfileRefreshDue(reusableCached, Instant.now())
-                            )
-                    if (reusableCached != null && !refreshRequested) {
-                        reusableCached
-                    } else {
-                        try {
-                            prepareTunnelWithRetry(subscription.uuid).also {
-                                profileRefreshPending = false
-                            }
-                        } catch (error: Throwable) {
-                            if (error is CancellationException) throw error
-                            if (reusableCached == null || !com.leviknet.vpn.data.canUseCachedProfileAfter(error)) throw error
-                            profileRefreshPending = true
-                            reusableCached
-                        }
+                    prepareTunnelWithRetry(subscription.uuid).also {
+                        profileRefreshPending = false
                     }
                 }
                 ensureSelectedSubscription(profile.subscriptionId)
-                val selected = selectServerForProfile(profile)
+                val selected = selectServerForProfile(profile, allowNetworkProbe = reusableCached == null)
                 ensureActive()
                 mutableState.update {
                     it.copy(profile = profile, selectedServerId = selected)
@@ -1627,7 +1643,7 @@ class AppViewModel(
                     selectedServer?.isAllowlistMobileServer() == true
                 ) {
                     var currentMode = mutableState.value.whitelistMode
-                    if (currentMode != WhitelistMode.ACTIVE && whitelistDetector != null) {
+                    if (currentMode != WhitelistMode.ACTIVE && whitelistDetector != null && reusableCached == null) {
                         currentMode = try {
                             whitelistDetector.detect(forceRefresh = false)
                         } catch (error: Throwable) {
@@ -1665,7 +1681,7 @@ class AppViewModel(
                 val failedSubscriptionId = if (requestedRelay != null) storedProfile.subscriptionId else subscription?.uuid
                 mutableState.update { it.copy(problem = error.toAppProblem(ProblemOperation.CONNECT, failedSubscriptionId)) }
             } finally {
-                mutableState.update { it.copy(refreshing = false) }
+                if (ownsLoading) mutableState.update { it.copy(refreshing = false) }
             }
         }
     }
@@ -1723,14 +1739,6 @@ class AppViewModel(
             mutableState.update { it.copy(message = UiMessage.VPN_PERMISSION_DENIED) }
             return
         }
-        viewModelScope.launch {
-            if (connectionPending) effectChannel.send(AppEffect.RequestNotificationPermission)
-        }
-    }
-
-    @Suppress("UNUSED_PARAMETER") // Notification permission is optional and must not gate VPN startup.
-    fun onNotificationPermissionResult(granted: Boolean) {
-        if (!connectionPending) return
         connectionPending = false
         val sharingInvitation = pendingSharingInvitation
         pendingSharingInvitation = null
@@ -1741,8 +1749,14 @@ class AppViewModel(
                 if (sharingInvitation != null && appContext != null) {
                     com.leviknet.vpn.core.sharing.SharingController.connectGuest(appContext, sharingInvitation)
                 } else vpnController.connect()
-                // Keep OFF available after dispatch, until the service acknowledges this ON.
-                vpnController.state.first { it != beforeStart }
+                // Start protection immediately. An optional system prompt may follow success.
+                val acknowledged = vpnController.state.first { it != beforeStart }
+                val result = if (acknowledged.state in STARTING_TUNNEL_STATES) {
+                    vpnController.state.first { it.state !in STARTING_TUNNEL_STATES }
+                } else acknowledged
+                if (result.state == VpnConnectionState.CONNECTED && !settings.notificationPermissionPrompted) {
+                    effectChannel.send(AppEffect.RequestNotificationPermission)
+                }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 mutableState.update { it.copy(problem = error.toAppProblem()) }
@@ -1790,6 +1804,10 @@ class AppViewModel(
     private fun selectServer(serverId: String, showIntroduction: Boolean) {
         val profile = mutableState.value.profile ?: return
         val server = profile.servers.firstOrNull { it.id == serverId } ?: return
+        if (appPlatform?.isProtocolDisabled(server) == true) {
+            mutableState.update { it.copy(problem = AppProblem(ProblemReason.SERVICE, ProblemOperation.CONNECT, profile.subscriptionId)) }
+            return
+        }
         if (showIntroduction && server.engine == TunnelEngineKind.LEVIK_RELAY && !storedVkSession()) {
             pendingRelayIntroduction = PendingRelayIntroduction.SelectServer(serverId)
             mutableState.update { it.copy(showRelayIntroduction = true) }
@@ -1835,8 +1853,12 @@ class AppViewModel(
         manualSelectionJob = viewModelScope.launch {
             try {
                 val profile = mutableState.value.profile
+                val server = profile?.servers?.firstOrNull { it.id == serverId }
+                if (server != null && appPlatform?.isProtocolDisabled(server) == true) {
+                    throw ApiException.Rejected("protocol_disabled", false, 503)
+                }
                 if (mutableState.value.vpn.state in ACTIVE_TUNNEL_STATES &&
-                    profile?.servers?.firstOrNull { it.id == serverId }?.engine == TunnelEngineKind.LEVIK_RELAY
+                    server?.engine == TunnelEngineKind.LEVIK_RELAY
                 ) {
                     val refreshed = prepareRelayWithRetry(profile.subscriptionId)
                     requireRelayServer(refreshed, serverId)
@@ -2264,6 +2286,7 @@ class AppViewModel(
         account: MobileAccountResponse,
         hadCachedProfile: Boolean,
         forceProfileRefresh: Boolean,
+        deferCurrentProfileRefresh: Boolean = false,
     ): PreparedTunnelProfile? {
         val cached = repository.cachedTunnel()
         val matchingSubscription = activeSubscription(
@@ -2287,6 +2310,13 @@ class AppViewModel(
                 )
             )
         if (refreshRequired) {
+            if (deferCurrentProfileRefresh && cached != null && matchingSubscription.uuid == cached.subscriptionId &&
+                equivalentSubscriptionExpiry(cached.subscriptionExpiresAt, matchingSubscription.expireAt) &&
+                cachedProfileIsUsable(cached.subscriptionExpiresAt, Instant.now()) &&
+                vpnController.state.value.state != VpnConnectionState.CONNECTED
+            ) {
+                return syncCachedProfile()
+            }
             if (cached == null && vpnController.state.value.state in ACTIVE_TUNNEL_STATES) {
                 vpnController.disconnect(SessionEnd(EndBy.SYSTEM, null))
                 profileRefreshPending = true
@@ -2317,6 +2347,16 @@ class AppViewModel(
             vpnController.disconnect(SessionEnd(EndBy.SYSTEM, null))
         }
         return profile
+    }
+
+    private fun refreshConnectedProfile(vpn: VpnSnapshot) {
+        val profile = repository.tunnelProfile.value ?: return
+        if (profile.subscriptionId != vpn.subscriptionId || repository.session.value != SessionStatus.Authenticated) return
+        val now = Instant.now()
+        if (!profileRefreshPending && !profileRefreshDue(profile.issuedAt, now) &&
+            (profile.servers.none { it.engine == TunnelEngineKind.LEVIK_RELAY } || !relayProfileRefreshDue(profile, now))
+        ) return
+        viewModelScope.launch { refreshSubscriptionNow(showErrors = false) }
     }
 
     private suspend fun prepareTunnelWithRetry(
@@ -2387,11 +2427,15 @@ class AppViewModel(
         }
     }
 
-    private suspend fun selectServerForProfile(profile: PreparedTunnelProfile): String {
-        if (settings.automaticServer.value) return selectBestServer(profile)
-        val selected = repository.selectedServerId()
-            ?.takeIf { id -> profile.servers.any { it.id == id } }
-            ?: profile.servers.firstOrNull(TunnelServer::isEligibleForAutomaticSelection)?.id
+    private suspend fun selectServerForProfile(profile: PreparedTunnelProfile, allowNetworkProbe: Boolean = true): String {
+        if (settings.automaticServer.value) return selectBestServer(profile, allowNetworkProbe)
+        val preferredId = repository.selectedServerId()
+        val preferred = profile.servers.firstOrNull { it.id == preferredId }
+        if (preferred != null && appPlatform?.isProtocolDisabled(preferred) == true) {
+            throw ApiException.Rejected("protocol_disabled", false, 503)
+        }
+        val selected = preferred?.id
+            ?: profile.servers.firstOrNull { it.isEligibleForAutomaticSelection() && appPlatform?.isProtocolDisabled(it) != true }?.id
             ?: error("No server is eligible for automatic selection")
         persistServerSelection(selected)
         viewModelScope.launch {
@@ -2411,13 +2455,13 @@ class AppViewModel(
         return selected
     }
 
-    private suspend fun selectBestServer(profile: PreparedTunnelProfile): String {
+    private suspend fun selectBestServer(profile: PreparedTunnelProfile, allowNetworkProbe: Boolean = true): String {
         val epoch = automaticSelectionEpoch
         mutableState.update { it.copy(selectingAutomatic = true) }
         try {
             // The API and full catalog pings are advisory, never prerequisites for starting the VPN.
             appPlatform?.refreshNodeLoad(waitMs = 0L)
-            val allowlistNetwork = allowlistMobileNetwork()
+            val allowlistNetwork = allowlistMobileNetwork(allowNetworkProbe)
             val measured = cachedServerPings(profile.servers)
             currentCoroutineContext().ensureActive()
             if (epoch != automaticSelectionEpoch || !settings.automaticServer.value) {
@@ -2445,6 +2489,9 @@ class AppViewModel(
 
     private fun quickAutomaticServer(profile: PreparedTunnelProfile, measured: Map<String, Long?>): String {
         val ids = automaticServerIds(profile)
+        if (ids.isEmpty() && profile.servers.any { appPlatform?.isProtocolDisabled(it) == true }) {
+            throw ApiException.Rejected("protocol_disabled", false, 503)
+        }
         require(ids.isNotEmpty()) { "No server is eligible for automatic selection" }
         val servers = profile.servers.filter { it.id in ids }
         return appPlatform?.smartAuto?.startupWinner(servers)
@@ -2469,11 +2516,11 @@ class AppViewModel(
     }
 
     /** The physical mobile network when it has allowlists on; null on Wi-Fi or when unknown. */
-    private suspend fun allowlistMobileNetwork(): Network? {
+    private suspend fun allowlistMobileNetwork(allowNetworkProbe: Boolean = true): Network? {
         val detector = whitelistDetector ?: return null
         val network = detector.directNetwork()?.takeIf(detector::isCellular) ?: return null
         val mode = try {
-            detector.detect(network, forceRefresh = false)
+            if (allowNetworkProbe) detector.detect(network, forceRefresh = false) else detector.cachedMode(network)
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             WhitelistMode.UNKNOWN
@@ -2543,7 +2590,7 @@ class AppViewModel(
     /** Servers going into maintenance are left out while others remain. */
     private fun withoutMaintenance(profile: PreparedTunnelProfile, serverIds: Set<String>): Set<String> {
         val platform = appPlatform ?: return serverIds
-        return platform.avoidMaintenance(profile.servers.filter { it.id in serverIds })
+        return platform.avoidMaintenance(profile.servers.filter { it.id in serverIds && !platform.isProtocolDisabled(it) })
             .mapTo(mutableSetOf(), TunnelServer::id)
     }
 
@@ -2616,6 +2663,44 @@ class AppViewModel(
         if (mutableState.value.vpn.state == VpnConnectionState.CONNECTED) {
             vpnController.reconfigure()
         }
+    }
+
+    fun setAppAdBlockMode(mode: AppAdBlockMode) {
+        if (!settings.hasInstalledAppsConsent() || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return
+        settings.setAppAdBlock(settings.appAdBlock.value.copy(mode = mode))
+    }
+
+    fun toggleAppAdBlockPackage(packageName: String) {
+        val current = settings.appAdBlock.value
+        if (current.mode == AppAdBlockMode.OFF || packageName == BuildConfig.APPLICATION_ID ||
+            !AppAdBlockSettings.PACKAGE_NAME.matches(packageName)
+        ) return
+        val packages = if (packageName in current.packages) current.packages - packageName else current.packages + packageName
+        settings.setAppAdBlock(current.withPackages(packages))
+    }
+
+    fun importAppAdBlockPackages(text: String): Int {
+        val current = settings.appAdBlock.value
+        if (current.mode == AppAdBlockMode.OFF) return 0
+        val additions = (SplitTunnelPackageList.parse(text) - current.packages - BuildConfig.APPLICATION_ID)
+            .take(AppAdBlockSettings.MAX_PACKAGES - current.packages.size)
+        if (additions.isNotEmpty()) settings.setAppAdBlock(current.withPackages(current.packages + additions))
+        return additions.size
+    }
+
+    fun setCustomAdBlockDomains(packageName: String, input: String): Boolean {
+        val current = settings.appAdBlock.value
+        if (!current.includes(packageName) || !AppAdBlockSettings.PACKAGE_NAME.matches(packageName)) return false
+        val lines = input.lineSequence().map(String::trim).filter(String::isNotEmpty)
+            .take(AppAdBlockSettings.MAX_CUSTOM_DOMAINS + 1).toList()
+        if (lines.size > AppAdBlockSettings.MAX_CUSTOM_DOMAINS) return false
+        val domains = lines.map { adBlockDomain(it) ?: return false }.toSet()
+        if (
+            domains.isNotEmpty() && packageName !in current.customDomains && current.customDomains.size >= AppAdBlockSettings.MAX_CUSTOM_APPS
+        ) return false
+        val custom = if (domains.isEmpty()) current.customDomains - packageName else current.customDomains + (packageName to domains)
+        settings.setAppAdBlock(current.copy(customDomains = custom))
+        return true
     }
 
     /** A changed game list or exit applies on the next Levik Game connection, like split tunneling. */
@@ -3169,6 +3254,11 @@ class AppViewModel(
         updateManager.dismiss()
     }
 
+    fun dismissInstalledReleaseNotes() {
+        updateWelcome?.markSeen(BuildConfig.VERSION_CODE)
+        mutableState.update { it.copy(installedReleaseNotes = null) }
+    }
+
     fun setWhitelistMapEnabled(enabled: Boolean) {
         if (BuildConfig.IS_PLAY_DISTRIBUTION && enabled) {
             mutableState.update { it.copy(optionalDataDisclosure = OptionalDataDisclosure.MAP) }
@@ -3374,6 +3464,7 @@ class AppViewModel(
             VpnConnectionState.CONNECTING,
             VpnConnectionState.RECONNECTING,
         )
+        private val STARTING_TUNNEL_STATES = setOf(VpnConnectionState.CONNECTING, VpnConnectionState.RECONNECTING)
         private val LTE_TRAFFIC_STATES = setOf(
             VpnConnectionState.CONNECTED,
             VpnConnectionState.RECONNECTING,
@@ -3396,6 +3487,7 @@ class AppViewModel(
                         whitelistDetector = container.whitelistDetector,
                         appPlatform = container.appPlatform,
                         appCatalog = container.appCatalog.catalog.takeIf { AppContainer.APP_CATALOG_ENABLED },
+                        adBlockCatalogAvailable = container.appAdBlockCatalog.catalog.map { it != null },
                     ) as T
                 }
             }
@@ -3533,6 +3625,7 @@ data class AppUiState(
     val tab: AppTab = AppTab.HOME,
     val refreshing: Boolean = false,
     val showAppDataDisclosure: Boolean = false,
+    val offerVpnDisclosureWithData: Boolean = false,
     val showVpnDisclosure: Boolean = false,
     val optionalDataDisclosure: OptionalDataDisclosure? = null,
     val showLogoutConfirmation: Boolean = false,
@@ -3561,6 +3654,8 @@ data class AppUiState(
     val selectingAutomatic: Boolean = false,
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.OFF,
     val splitTunnelPackages: Set<String> = emptySet(),
+    val appAdBlock: AppAdBlockSettings = AppAdBlockSettings(),
+    val adBlockCatalogAvailable: Boolean = false,
     val gamePackages: Set<String> = emptySet(),
     val gameExitId: String? = null,
     val gameStatus: GameRuntimeStatus? = null,
@@ -3592,6 +3687,7 @@ data class AppUiState(
     val diagnosisVerdict: com.leviknet.vpn.core.platform.DiagnosisVerdict? = null,
     val runningDiagnostics: Boolean = false,
     val updateState: UpdateState = UpdateState.Idle,
+    val installedReleaseNotes: InstalledReleaseNotes? = null,
     val supportNoteUrl: String? = null,
     val levikStatus: LevikStatusSnapshot? = null,
     val purchaseCatalog: CatalogResponse? = null,

@@ -138,10 +138,18 @@ class WhitelistDetector(
         context.applicationContext.getSystemService(ConnectivityManager::class.java)
     private val detectionMutex = Mutex()
     private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var cachedNetwork: Network? = null
-    private var cachedAtElapsedMs = 0L
-    private var cachedMode = WhitelistMode.UNKNOWN
-    private var cachedSet: String? = null
+    private data class CachedObservation(val network: Network, val set: String, val timeMs: Long, val mode: WhitelistMode)
+
+    @Volatile
+    private var cachedObservation: CachedObservation? = null
+
+    internal fun cachedMode(network: Network): WhitelistMode {
+        val probeCatalog = catalog()
+        val set = "${probeCatalog.sequence}:${probeCatalog.setNameFor(scopeOf(network))}"
+        return cachedObservation?.takeIf {
+            it.network == network && it.set == set && SystemClock.elapsedRealtime() - it.timeMs < CACHE_TTL_MS
+        }?.mode ?: WhitelistMode.UNKNOWN
+    }
 
     suspend fun detect(forceRefresh: Boolean = false): WhitelistMode {
         val network = directNetwork() ?: return WhitelistMode.UNKNOWN
@@ -174,10 +182,9 @@ class WhitelistDetector(
         val now = SystemClock.elapsedRealtime()
         val probeCatalog = catalog()
         val set = "${probeCatalog.sequence}:${probeCatalog.setNameFor(scope)}"
-        if (!forceRefresh && network == cachedNetwork && set == cachedSet && cachedMode != WhitelistMode.UNKNOWN &&
-            now - cachedAtElapsedMs < CACHE_TTL_MS
-        ) {
-            return@withLock WhitelistDetectionDiagnostic(cachedMode, 0L, emptyList())
+        if (!forceRefresh) {
+            cachedObservation?.takeIf { it.network == network && it.set == set && now - it.timeMs < CACHE_TTL_MS }
+                ?.let { return@withLock WhitelistDetectionDiagnostic(it.mode, 0L, emptyList()) }
         }
         val decisive = probeCatalog.probesFor(scope)
         val extra = probeCatalog.candidatesFor(scope, minOf(MAX_CANDIDATES, candidates - decisive.size))
@@ -192,15 +199,7 @@ class WhitelistDetector(
         )
         currentCoroutineContext().ensureActive()
 
-        cachedSet = set
-        cachedNetwork = network
-        if (mode != WhitelistMode.UNKNOWN) {
-            cachedAtElapsedMs = now
-            cachedMode = mode
-        } else {
-            cachedAtElapsedMs = 0L
-            cachedMode = WhitelistMode.UNKNOWN
-        }
+        cachedObservation = mode.takeUnless { it == WhitelistMode.UNKNOWN }?.let { CachedObservation(network, set, now, it) }
         val diagnostic = WhitelistDetectionDiagnostic(
             mode = mode,
             elapsedMs = (SystemClock.elapsedRealtime() - now).coerceAtLeast(0L),

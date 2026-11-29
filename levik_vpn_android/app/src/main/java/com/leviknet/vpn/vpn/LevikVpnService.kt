@@ -54,6 +54,7 @@ import com.leviknet.vpn.core.telemetry.safeTelemetryCode
 import com.leviknet.vpn.core.telemetry.isBatteryUnrestricted
 import com.leviknet.vpn.core.telemetry.telemetryNetworkType
 import com.leviknet.vpn.data.DnsProvider
+import com.leviknet.vpn.data.AppAdBlockMode
 import com.leviknet.vpn.data.RoutingPreset
 import com.leviknet.vpn.data.SplitTunnelMode
 import com.leviknet.vpn.data.hasUsableYandexAuth
@@ -516,8 +517,18 @@ class LevikVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        serviceCommands.onStart(startId)
         val action = intent?.action ?: ACTION_CONNECT
+        if (action == ACTION_RECONFIGURE_SERVICE_ROUTES && intent != null) {
+            val subscriptionId = intent.getStringExtra(EXTRA_SUBSCRIPTION_ID)
+            val serverId = intent.getStringExtra(EXTRA_SERVER_ID)
+            val owner = intent.getLongExtra(EXTRA_CORE_OWNER, -1L)
+            if (subscriptionId != null && serverId != null && owner == coreOwner) {
+                reconnectWithServiceRoutes(RequiredConnectionTarget(subscriptionId, serverId))
+            }
+            if (!coreRunning && connectionJob?.isActive != true && !serviceCommands.isStopping) stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        serviceCommands.onStart(startId)
         if (action in SHARING_ACTIONS) {
             showForeground(if (coreRunning) VpnConnectionState.CONNECTED else VpnConnectionState.CONNECTING, currentServerName)
             handleSharingCommand(action, intent)
@@ -597,6 +608,9 @@ class LevikVpnService : VpnService() {
             ACTION_AUTOMATIC_SELECTION -> requestAutomaticSelection()
             ACTION_RECONFIGURE, ACTION_SWITCH_SERVER -> {
                 val requestedServer = intent?.getStringExtra(EXTRA_SERVER_ID)
+                if (requestedServer != null && container.repository.tunnelProfile.value?.servers
+                        ?.firstOrNull { it.id == requestedServer }?.let(::protocolDisabled) == true
+                ) return START_STICKY
                 val forceReconnect = intent?.getBooleanExtra(EXTRA_FORCE_RECONNECT, false) == true
                 val forceProfile = if (forceReconnect) container.repository.tunnelProfile.value else null
                 if (forceReconnect &&
@@ -847,9 +861,18 @@ class LevikVpnService : VpnService() {
 
     private var lastExternalServerId: String? = null
 
+    private fun protocolDisabled(server: TunnelServer): Boolean {
+        val candidateNetwork = currentNetwork?.takeIf {
+            server.networkRequirement != TunnelNetworkRequirement.CELLULAR_ALLOWLIST || networkMonitor.isCellular(it)
+        } ?: networkMonitor.activeNetwork(server.networkRequirement)
+        return container.appPlatform.isProtocolDisabled(server, candidateNetwork)
+    }
+
     private suspend fun checkExternalServers(profile: PreparedTunnelProfile, network: Network, generation: Long, dns: String?): TunnelServer {
         require(profile.externalPoolAllowed) { "Безлимитные серверы доступны только с LTE-подпиской" }
-        val servers = profile.externalPool?.validated()?.servers.orEmpty().sortedBy { it.id != lastExternalServerId }
+        val servers = profile.externalPool?.validated()?.servers.orEmpty()
+            .filterNot { container.appPlatform.isProtocolDisabled(it, network) }
+            .sortedBy { it.id != lastExternalServerId }
         require(servers.isNotEmpty()) { "Нет сохранённого списка безлимитных серверов. Обновите подписку при доступном интернете." }
         val checked = mutableSetOf<String>()
         fun progress() { VpnStateStore.update(coreOwner) { it.copy(externalPoolProgress = ExternalPoolProgress(checked.size, servers.size)) } }
@@ -944,11 +967,16 @@ class LevikVpnService : VpnService() {
 
         try {
             checkDisclosureConsent()
-            var profile = readPreparedProfile()
+            var profile = container.repository.cachedTunnel() ?: error("Encrypted tunnel profile is unavailable")
             val selectedId = required?.serverId ?: fallbackAttempt?.targetServerId ?: readSelectedServerId()
             attemptedServerId = selectedId
             val cachedSelected = profile.servers.firstOrNull { it.id == selectedId }
-            if (cachedSelected?.engine == TunnelEngineKind.LEVIK_RELAY) {
+            if (cachedSelected != null && protocolDisabled(cachedSelected) &&
+                (required != null || fallbackAttempt != null || !container.settings.automaticServer.value)
+            ) throw ApiException.Rejected("protocol_disabled", false, 503)
+            if (cachedSelected?.engine == TunnelEngineKind.LEVIK_RELAY && !protocolDisabled(cachedSelected) &&
+                !container.repository.admitsCachedRelay(profile)
+            ) {
                 progress.reach(AttemptStage.PROFILE, "relay_access_refresh")
                 profile = container.repository.prepareRelayConnection(profile.subscriptionId)
                 require(profile.servers.any { it.id == selectedId && it.engine == TunnelEngineKind.LEVIK_RELAY }) {
@@ -965,6 +993,9 @@ class LevikVpnService : VpnService() {
             if (required != null) require(hotSwitchReconnectTargetExists(profile, required.subscriptionId, required.serverId)) {
                 "Selected HotSwitch server is no longer available"
             }
+            val allowedServers = profile.servers.filterNot(::protocolDisabled)
+            if (allowedServers.isEmpty() && profile.servers.isNotEmpty()) throw ApiException.Rejected("protocol_disabled", false, 503)
+            if (allowedServers.size != profile.servers.size) profile = profile.copy(servers = allowedServers)
             var selected = if (fallbackAttempt != null || required != null) {
                 profile.servers.firstOrNull { it.id == selectedId }
                     ?: error("Auto-failover server is no longer present in the tunnel profile")
@@ -1019,6 +1050,7 @@ class LevikVpnService : VpnService() {
                     throw NetworkSetupException("No usable underlying network")
                 }
             currentNetwork = network
+            if (container.appPlatform.isProtocolDisabled(selected, network)) throw ApiException.Rejected("protocol_disabled", false, 503)
             enforceNetworkRequirement(selected, network)
             underlyingNetwork.set(network)
             prepareTelemetryNetwork(network)
@@ -1047,6 +1079,8 @@ class LevikVpnService : VpnService() {
 
             val routingPreset = container.settings.routingPreset.value
             val routingProfile = selected.effectiveRoutingProfile(routingPreset)
+            // Keep all lists from one verified snapshot when building the native request.
+            val signedRouting = container.signedRoutingCatalog.current()
             val antiDpi = container.settings.antiDpiEnabled.value
             val useDoh = container.settings.useDoh.value
             val dohUrl = if (useDoh) {
@@ -1061,8 +1095,7 @@ class LevikVpnService : VpnService() {
             // and measures every route afterwards through the running core, see SmartAutoLiveRuntime.
             // Load endpoint-specific routing only after the actual complete route has been chosen.
             if (!selected.id.startsWith("external:")) {
-                profile = container.repository.prepareServiceRoutes(profile, selected, container.appPlatform.flagEnabled("service_routes"),
-                    reuseExisting = handoverTun.get() != null || attemptCause == AttemptCause.NETWORK_CHANGE)
+                profile = container.repository.prepareCachedServiceRoutes(profile, selected, container.appPlatform.flagEnabled("service_routes"))
             }
             val routes = ServiceRouteConfig.prepare(profile, selected, filesDir, container.settings.autoFallbackServer.value)
             serviceRouteConfig = routes
@@ -1108,6 +1141,12 @@ class LevikVpnService : VpnService() {
                 }
             }
             val live = smartAutoLiveConfig
+            val gamePackages = gamePackagesFor(selected)
+            val configBuilder = XrayConfigBuilder(
+                container.json,
+                geminiAppRouting = geminiAppRouting(this@LevikVpnService),
+                appAdBlock = appAdBlockRouting(profile, gamePackages),
+            )
 
             // Regular servers and the TUIC sidecar share one Xray configuration path.
             fun regularXrayConfig(
@@ -1115,13 +1154,13 @@ class LevikVpnService : VpnService() {
                 tunFileDescriptor: Int,
                 antiDpiEnabled: Boolean,
             ): String {
-                val base = XrayConfigBuilder(container.json, geminiAppRouting = geminiAppRouting(this@LevikVpnService)).build(
+                val base = configBuilder.build(
                 profile = buildProfile,
                 selectedServerId = selected.id,
                 tunFileDescriptor = tunFileDescriptor,
                 routingPreset = routingPreset,
                 bypassRussianTraffic = container.settings.bypassRussianTraffic.value,
-                russianDirectCidrs = container.russianRoutingData.cidrs,
+                russianDirectCidrs = signedRouting?.russianCidrs ?: container.russianRoutingData.cidrs,
                 primaryDnsIp = primaryDns,
                 secondaryDnsIp = secondaryDns,
                 dohEndpoint = dohUrl,
@@ -1133,12 +1172,12 @@ class LevikVpnService : VpnService() {
                 customProxyDomains = container.settings.customProxyDomains.value,
                 effectiveRoutingProfile = routingProfile,
                 lteDirectCidrs = if (routingProfile == EffectiveRoutingProfile.LTE) {
-                    container.lteRoutingData.cidrs
+                    signedRouting?.lteIpv4 ?: container.lteRoutingData.cidrs
                 } else {
                     emptyList()
                 },
                 lteDirectDomains = if (routingProfile == EffectiveRoutingProfile.LTE) {
-                    container.lteRoutingData.domains
+                    signedRouting?.lteDomains ?: container.lteRoutingData.domains
                 } else {
                     emptyList()
                 },
@@ -1172,7 +1211,7 @@ class LevikVpnService : VpnService() {
                     configFactory = RelayXrayConfigFactory { tunFileDescriptor, proxy ->
                         // TLS fragmentation applies to TCP; the QUIC sidecar hop never uses it.
                         regularXrayConfig(
-                            XrayConfigBuilder(container.json, geminiAppRouting = geminiAppRouting(this@LevikVpnService)).withTuicProxy(profile, selected.id, proxy),
+                            configBuilder.withTuicProxy(profile, selected.id, proxy),
                             tunFileDescriptor,
                             antiDpiEnabled = false,
                         )
@@ -1186,7 +1225,7 @@ class LevikVpnService : VpnService() {
                     config = requireNotNull(selected.trustTunnelConfig) { "TrustTunnel server has no configuration" },
                     configFactory = RelayXrayConfigFactory { fd, proxy ->
                         regularXrayConfig(
-                            XrayConfigBuilder(container.json, geminiAppRouting = geminiAppRouting(this@LevikVpnService)).withSocksProxy(profile, selected.id, selected.engine, proxy),
+                            configBuilder.withSocksProxy(profile, selected.id, selected.engine, proxy),
                             fd,
                             antiDpiEnabled = false,
                         )
@@ -1206,14 +1245,14 @@ class LevikVpnService : VpnService() {
                     config = gameConfig,
                     preferredExitId = container.settings.gameExitId.value,
                     configFactory = GameXrayConfigFactory { tunFileDescriptor, endpoint ->
-                        XrayConfigBuilder(container.json, geminiAppRouting = geminiAppRouting(this@LevikVpnService)).buildGame(
+                        configBuilder.buildGame(
                             config = gameConfig,
                             tunFileDescriptor = tunFileDescriptor,
                             endpoint = endpoint,
                             primaryDnsIp = primaryDns,
                             secondaryDnsIp = secondaryDns,
                             carrier = carrier,
-                            russianDirectCidrs = container.russianRoutingData.cidrs,
+                            russianDirectCidrs = signedRouting?.russianCidrs ?: container.russianRoutingData.cidrs,
                             xhttpMuxHosts = container.appPlatform.xhttpMuxHosts(),
                         )
                     },
@@ -1229,7 +1268,7 @@ class LevikVpnService : VpnService() {
                     },
                     allowInteractiveVkAuth = manualConnection,
                     configFactory = RelayXrayConfigFactory { tunFileDescriptor, proxy ->
-                        XrayConfigBuilder(container.json, geminiAppRouting = geminiAppRouting(this@LevikVpnService)).buildRelayProxy(
+                        configBuilder.buildRelayProxy(
                             profile = profile,
                             tunFileDescriptor = tunFileDescriptor,
                             proxy = proxy,
@@ -1239,10 +1278,10 @@ class LevikVpnService : VpnService() {
                             customDirectDomains = container.settings.customDirectDomains.value,
                             customProxyDomains = container.settings.customProxyDomains.value,
                             lteDirectCidrs = if (routingPreset == RoutingPreset.BYPASS_RU) {
-                                container.lteRoutingData.cidrs
+                                signedRouting?.lteIpv4 ?: container.lteRoutingData.cidrs
                             } else emptyList(),
                             lteDirectDomains = if (routingPreset == RoutingPreset.BYPASS_RU) {
-                                container.lteRoutingData.domains
+                                signedRouting?.lteDomains ?: container.lteRoutingData.domains
                             } else emptyList(),
                         )
                     },
@@ -1256,7 +1295,7 @@ class LevikVpnService : VpnService() {
                         "Yandex server has no bootstrap configuration"
                     },
                     configFactory = RelayXrayConfigFactory { tunFileDescriptor, proxy ->
-                        XrayConfigBuilder(container.json, geminiAppRouting = geminiAppRouting(this@LevikVpnService)).buildRelayProxy(
+                        configBuilder.buildRelayProxy(
                             profile = profile,
                             resolveTargets = true,
                             tunFileDescriptor = tunFileDescriptor,
@@ -1267,10 +1306,10 @@ class LevikVpnService : VpnService() {
                             customDirectDomains = container.settings.customDirectDomains.value,
                             customProxyDomains = container.settings.customProxyDomains.value,
                             lteDirectCidrs = if (routingPreset == RoutingPreset.BYPASS_RU) {
-                                container.lteRoutingData.cidrs
+                                signedRouting?.lteIpv4 ?: container.lteRoutingData.cidrs
                             } else emptyList(),
                             lteDirectDomains = if (routingPreset == RoutingPreset.BYPASS_RU) {
-                                container.lteRoutingData.domains
+                                signedRouting?.lteDomains ?: container.lteRoutingData.domains
                             } else emptyList(),
                         )
                     },
@@ -1319,7 +1358,7 @@ class LevikVpnService : VpnService() {
             checkConnectionDeadline(connectionExpiryDeadline)
             progress.reach(AttemptStage.TUN, "tun_failed")
             val tun = try {
-                establishTun(selected.name, prepared.tunPlan, gamePackagesFor(selected))
+                establishTun(selected.name, prepared.tunPlan, gamePackages)
             } catch (error: SecurityException) {
                 throw error
             } catch (error: RuntimeException) {
@@ -1343,6 +1382,7 @@ class LevikVpnService : VpnService() {
                 )
             }
             progress.reach(startStage(selected), "core_start_failed")
+            if (container.appPlatform.isProtocolDisabled(selected, network)) throw ApiException.Rejected("protocol_disabled", false, 503)
             coreLease = engine.start(
                 owner = coreOwner,
                 prepared = prepared,
@@ -1412,6 +1452,7 @@ class LevikVpnService : VpnService() {
                         serverCountryCode = selected.countryCode,
                         effectiveRoutingProfile = routingProfile,
                         hotSwitchServerIds = availableHotSwitchIds(),
+                        serviceRouteFingerprint = profile.serviceRoutes?.fingerprint,
                     ),
                 )
                 showForeground(VpnConnectionState.CONNECTED, selected.name)
@@ -1539,7 +1580,7 @@ class LevikVpnService : VpnService() {
                 is NetworkSetupException -> VpnFailure.NETWORK
                 is ApiException.Network -> VpnFailure.NETWORK
                 is java.io.IOException -> VpnFailure.NETWORK
-                is ApiException.Rejected -> if (error.retryable) VpnFailure.NETWORK else VpnFailure.INVALID_PROFILE
+                is ApiException.Rejected -> if (error.retryable || error.code == "protocol_disabled") VpnFailure.NETWORK else VpnFailure.INVALID_PROFILE
                 is SecurityException -> VpnFailure.PERMISSION_REVOKED
                 else -> VpnFailure.INVALID_PROFILE
             }
@@ -1703,7 +1744,7 @@ class LevikVpnService : VpnService() {
         val service = serviceRouteConfig
         if (service != null && container.repository.activeServiceRoutes.value?.fingerprint != service.policy.fingerprint) return emptySet()
         return hotSwitchEligibleServers(live.originals, installed, latest).filter { source ->
-            !container.appPlatform.underMaintenance(source) &&
+            !protocolDisabled(source) && !container.appPlatform.underMaintenance(source) &&
                 hotSwitchContexts[source.id] == container.appPlatform.smartAuto.measurementContext(source) &&
                 (service == null || service.policy.exitFor(source)?.state == "enabled")
         }.mapTo(linkedSetOf()) { it.id }
@@ -1777,7 +1818,7 @@ class LevikVpnService : VpnService() {
         return canReuseInstalledHotSwitchProfile(installed, latest) &&
             latest.servers.firstOrNull { it.id == source.id } == source &&
             hotSwitchContexts[source.id] == container.appPlatform.smartAuto.measurementContext(source) &&
-            !container.appPlatform.underMaintenance(source)
+            !protocolDisabled(source) && !container.appPlatform.underMaintenance(source)
     }
 
     private fun requestManualHotSwitch(serverId: String) {
@@ -1844,9 +1885,36 @@ class LevikVpnService : VpnService() {
         val config = serviceRouteConfig ?: return
         val reporter = serviceRouteReporter ?: return
         val lease = coreLease
-        serviceRouteRuntime = ServiceRouteRuntime(config, serviceScope, smartAutoLiveConfig) { report ->
+        val serversByTag = container.repository.tunnelProfile.value?.servers.orEmpty().associateBy { it.tag }
+        serviceRouteRuntime = ServiceRouteRuntime(config, serviceScope, smartAutoLiveConfig, candidateAllowed = { candidate ->
+            serversByTag[candidate.outboundTag]?.let(::protocolDisabled) != true
+        }) { report ->
             if (coreRunning && coreLease == lease && serviceRouteConfig === config) reporter(report)
         }.also { it.start() }
+    }
+
+    private fun reconnectWithServiceRoutes(target: RequiredConnectionTarget) {
+        val generation = serviceCommands.connectionGeneration ?: return
+        val reconnect = serviceScope.launch(start = CoroutineStart.LAZY) {
+            connectionMutex.withLock {
+                if (!coreRunning || !serviceCommands.permitsConnection(generation) ||
+                    sharingHost != null || sharingGuest != null ||
+                    VpnStateStore.state.value.state != VpnConnectionState.CONNECTED ||
+                    currentSubscriptionId != target.subscriptionId || currentServer?.id != target.serverId ||
+                    currentServer?.let(::protocolDisabled) == true
+                ) return@launch
+                val tun = tunInterface ?: return@launch
+                if (!hotSwitchReconnectTargetExists(container.repository.tunnelProfile.value, target.subscriptionId, target.serverId)) return@launch
+                // Keep the previous TUN as a traffic barrier while the new Xray policy starts.
+                handoverTun.getAndSet(tun)?.takeIf { it !== tun }?.let { runCatching { it.close() } }
+                tunInterface = null
+            }
+            stopConnection(stopService = false, preserveNetworkMonitoring = true)
+            coroutineContext.ensureActive()
+            if (serviceCommands.permitsConnection(generation)) connect(required = target)
+        }
+        serviceCommands.trackReconnect(generation, reconnect)
+        reconnect.start()
     }
 
     /** [initialRound]: a fresh connection, which went up without measuring, measures every route first. */
@@ -1896,7 +1964,8 @@ class LevikVpnService : VpnService() {
                     val intent = hotSwitchIntent.get()
                     VpnStateStore.update(coreOwner) { it.copy(hotSwitch = HotSwitchSnapshot(HotSwitchPhase.PREPARING, source.id, source.name)) }
                     val result = owner.select(candidate.id, canCommit = {
-                        enabled() && !container.appPlatform.underMaintenance(source) && canSwitch()
+                        enabled() && !container.appPlatform.isProtocolDisabled(source, network) &&
+                            !container.appPlatform.underMaintenance(source) && canSwitch()
                     }, proven = true)
                     if (!enabled() || intent != hotSwitchIntent.get() || hotSwitchOwner !== owner) return@install false
                     if (result.outcome == HotSwitchMainOwner.Outcome.APPLIED) {
@@ -1924,6 +1993,23 @@ class LevikVpnService : VpnService() {
         val packages = GameApps.eligible(packageManager, container.settings.gamePackages.value, packageName)
         if (packages.isEmpty()) throw TunnelEngineFailureException("game_no_apps")
         return packages
+    }
+
+    private fun appAdBlockRouting(profile: PreparedTunnelProfile, gamePackages: Set<String>?): AppAdBlockRouting {
+        val settings = container.settings
+        val filter = settings.appAdBlock.value
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || filter.mode == AppAdBlockMode.OFF ||
+            !settings.hasInstalledAppsConsent()
+        ) return AppAdBlockRouting.OFF
+        val (mode, packages) = if (gamePackages != null) SplitTunnelMode.ALLOWED to gamePackages else withAccountDirectApps(
+            settings.splitTunnelMode.value,
+            settings.splitTunnelPackages.value,
+            if (BuildConfig.IS_PLAY_DISTRIBUTION) emptyList() else profile.directApps,
+        )
+        container.appAdBlockCatalog.load()
+        return AppAdBlockRouting.install(
+            packageManager, filter, container.appAdBlockCatalog.current()?.domains.orEmpty(), mode, packages, packageName,
+        )
     }
 
     private fun establishTun(
@@ -2275,6 +2361,7 @@ class LevikVpnService : VpnService() {
     private fun isAllowlistCandidate(server: TunnelServer, nowMs: Long): Boolean =
         server.isMobileServer() &&
             !server.isHomeRoadServer() &&
+            !protocolDisabled(server) &&
             !container.appPlatform.underMaintenance(server) &&
             tunnelHealthPolicy.isCandidateEligible(server.id, nowMs) &&
             // Yandex needs the user's own sign-in; without it the server cannot start.
@@ -2291,9 +2378,9 @@ class LevikVpnService : VpnService() {
     ): TunnelServer? {
         val saved = (returnServerId ?: readSecureString(SecureFileStore.LAST_REGULAR_SERVER))
             ?.let { id -> profile.servers.firstOrNull { it.id == id } }
-            ?.takeIf { !it.isMobileServer() && !container.appPlatform.underMaintenance(it) }
+            ?.takeIf { !it.isMobileServer() && !protocolDisabled(it) && !container.appPlatform.underMaintenance(it) }
         if (saved != null) return saved
-        val pool = profile.servers.filter { it.isSmartAutoCandidate() && !container.appPlatform.underMaintenance(it) }
+        val pool = profile.servers.filter { it.isSmartAutoCandidate() && !protocolDisabled(it) && !container.appPlatform.underMaintenance(it) }
         if (pool.isEmpty()) return null
         val measured = measureLatencies(pool)
         return container.appPlatform.smartAuto.rank(pool, measured, network).firstNotNullOfOrNull { item ->
@@ -2483,7 +2570,7 @@ class LevikVpnService : VpnService() {
                     if (currentSubscriptionId == null || currentSubscriptionId == profile.subscriptionId) {
                         val policy = serviceRouteConfig?.policy ?: container.repository.activeServiceRoutes.value ?: profile.serviceRoutes
                         val pool = networkHandoverCandidates(profile.servers, policy)
-                            .filterNot { container.appPlatform.underMaintenance(it) }
+                            .filterNot { container.appPlatform.isProtocolDisabled(it, physical) || container.appPlatform.underMaintenance(it) }
                         container.appPlatform.smartAuto.handoverWinner(pool, physical)?.let { id ->
                             target = RequiredConnectionTarget(profile.subscriptionId, id)
                             pool.firstOrNull { it.id == id }?.let { chosen ->
@@ -2590,7 +2677,7 @@ class LevikVpnService : VpnService() {
         val winnerId = smartAuto.lastWinner(network)?.takeIf { it != current.id } ?: return false
         val profile = runCatching { readPreparedProfile() }.getOrNull() ?: return false
         val winner = profile.servers.firstOrNull { it.id == winnerId }
-            ?.takeIf { it.isSmartAutoCandidate() && !container.appPlatform.underMaintenance(it) }
+            ?.takeIf { it.isSmartAutoCandidate() && !container.appPlatform.isProtocolDisabled(it, network) && !container.appPlatform.underMaintenance(it) }
             ?: return false
         pendingAutoFallback = null
         container.secureStore.put(SecureFileStore.SELECTED_SERVER, winner.id.encodeToByteArray())
@@ -2633,6 +2720,7 @@ class LevikVpnService : VpnService() {
                 val originalRequest = currentEngineRequest ?: return@withLock
                 val engine = currentEngine ?: return@withLock
                 val originalServer = currentServer ?: return@withLock
+                if (protocolDisabled(originalServer)) return@withLock
                 val previousPrepared = currentPreparedSession
                 val previousExpiryJob = profileExpiryJob
                 val previousProfileDeadline = activeProfileDeadline
@@ -3501,6 +3589,7 @@ class LevikVpnService : VpnService() {
         val pool = profile.servers.filter { server ->
             server.id != failed.id &&
                 server.isSmartAutoCandidate() &&
+                !container.appPlatform.isProtocolDisabled(server, network) &&
                 !container.appPlatform.underMaintenance(server) &&
                 tunnelHealthPolicy.isCandidateEligible(server.id, nowMs)
         }
@@ -3536,7 +3625,8 @@ class LevikVpnService : VpnService() {
     /** The fastest working ordinary Xray server for Levik Game's other traffic; null when there is none. */
     private suspend fun gameCarrier(profile: PreparedTunnelProfile, network: Network?): TunnelServer? {
         val pool = profile.servers.filter {
-            it.engine == TunnelEngineKind.XRAY && it.isSmartAutoCandidate() && !container.appPlatform.underMaintenance(it) &&
+            it.engine == TunnelEngineKind.XRAY && it.isSmartAutoCandidate() &&
+                !container.appPlatform.isProtocolDisabled(it, network) && !container.appPlatform.underMaintenance(it) &&
                 // The Game configuration holds this one outbound: it cannot dial through another.
                 "dialerProxy" !in it.outbound.toString()
         }
@@ -3584,6 +3674,7 @@ class LevikVpnService : VpnService() {
             server.id != currentId &&
                 server.isEligibleForAutomaticSelection() &&
                 !server.isMobileServer() &&
+                !protocolDisabled(server) &&
                 !container.appPlatform.underMaintenance(server) &&
                 tunnelHealthPolicy.isCandidateEligible(server.id, nowMs)
         }
@@ -4122,6 +4213,7 @@ class LevikVpnService : VpnService() {
         const val ACTION_DISCONNECT = "com.leviknet.vpn.action.DISCONNECT"
         const val ACTION_RECONNECT = "com.leviknet.vpn.action.RECONNECT"
         const val ACTION_RECONFIGURE = "com.leviknet.vpn.action.RECONFIGURE"
+        internal const val ACTION_RECONFIGURE_SERVICE_ROUTES = "com.leviknet.vpn.action.RECONFIGURE_SERVICE_ROUTES"
         const val ACTION_SWITCH_SERVER = "com.leviknet.vpn.action.SWITCH_SERVER"
         const val ACTION_AUTOMATIC_SELECTION = "com.leviknet.vpn.action.AUTOMATIC_SELECTION"
         const val EXTRA_HOT_SWITCH = "hot_switch"
@@ -4129,6 +4221,8 @@ class LevikVpnService : VpnService() {
         const val ACTION_PAUSE = "com.leviknet.vpn.action.PAUSE"
         const val ACTION_RESUME = "com.leviknet.vpn.action.RESUME"
         const val EXTRA_SERVER_ID = "com.leviknet.vpn.extra.SERVER_ID"
+        internal const val EXTRA_SUBSCRIPTION_ID = "com.leviknet.vpn.extra.SUBSCRIPTION_ID"
+        internal const val EXTRA_CORE_OWNER = "com.leviknet.vpn.extra.CORE_OWNER"
         const val EXTRA_PAUSE_MINUTES = "com.leviknet.vpn.extra.PAUSE_MINUTES"
         const val EXTRA_PAUSE_HOME = "com.leviknet.vpn.extra.PAUSE_HOME"
 

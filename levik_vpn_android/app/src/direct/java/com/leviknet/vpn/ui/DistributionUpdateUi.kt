@@ -17,22 +17,39 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import com.leviknet.vpn.BuildConfig
 import com.leviknet.vpn.R
 import com.leviknet.vpn.core.update.AppUpdateDto
+import com.leviknet.vpn.core.update.AppUpdateWorker
+import com.leviknet.vpn.core.update.DirectUpdatePreferences
 import com.leviknet.vpn.core.update.UpdateState
 import com.leviknet.vpn.ui.theme.LevikDimensions
+import com.leviknet.vpn.ui.theme.LevikSwitchDefaults
 
 @Composable
 internal fun DistributionUpdateSettingsItem(onCheckForUpdates: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val choices = remember(context) { DirectUpdatePreferences(context) }
+    var predownload by remember(choices) { mutableStateOf(choices.predownload) }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -67,6 +84,32 @@ internal fun DistributionUpdateSettingsItem(onCheckForUpdates: () -> Unit) {
             )
         }
     }
+    val predownloadTitle = stringResource(R.string.update_predownload_title)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(predownloadTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.update_predownload_desc), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = predownload,
+                onCheckedChange = { enabled ->
+                    predownload = enabled
+                    choices.predownload = enabled
+                    AppUpdateWorker.schedulePredownload(context, enabled)
+                },
+                modifier = Modifier.semantics { contentDescription = predownloadTitle },
+                colors = LevikSwitchDefaults.colors(),
+            )
+        }
+    }
 }
 
 @Composable
@@ -76,9 +119,18 @@ internal fun DistributionUpdateDialog(
     onDismiss: () -> Unit,
 ) {
     if (updateState is UpdateState.Idle) return
+    val activeUpdate = when (updateState) {
+        is UpdateState.Available -> updateState.info
+        is UpdateState.ReadyToInstall -> updateState.info
+        is UpdateState.Error -> updateState.retryUpdate
+        else -> null
+    }
+    val canDismiss = updateState !is UpdateState.Downloading &&
+        activeUpdate?.isRequired(BuildConfig.VERSION_CODE) != true
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (canDismiss) onDismiss() },
+        properties = DialogProperties(dismissOnBackPress = canDismiss, dismissOnClickOutside = canDismiss),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
         title = {
             Text(
@@ -102,7 +154,7 @@ internal fun DistributionUpdateDialog(
             ) {
                 when (updateState) {
                     is UpdateState.Available -> {
-                        val changelog = updateState.info.changelogRu ?: updateState.info.changelogEn
+                        val changelog = updateState.info.changelog(LocalConfiguration.current.locales[0].language)
                         Text(
                             text = stringResource(
                                 R.string.update_version_label,
@@ -132,10 +184,11 @@ internal fun DistributionUpdateDialog(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    is UpdateState.ReadyToInstall -> Text(
-                        text = stringResource(R.string.update_ready_desc),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    is UpdateState.ReadyToInstall -> {
+                        Text(stringResource(R.string.update_ready_desc), style = MaterialTheme.typography.bodyMedium)
+                        val changelog = updateState.info.changelog(LocalConfiguration.current.locales[0].language)
+                        if (!changelog.isNullOrBlank()) Text(changelog, style = MaterialTheme.typography.bodyMedium)
+                    }
                     is UpdateState.UpToDate -> Text(
                         text = stringResource(R.string.update_uptodate_desc),
                         style = MaterialTheme.typography.bodyMedium,
@@ -159,14 +212,19 @@ internal fun DistributionUpdateDialog(
                     text = stringResource(R.string.update_install_btn),
                     onClick = { onDownload(updateState.info) },
                 )
-                else -> UpdateActionButton(
-                    text = stringResource(R.string.close),
-                    onClick = onDismiss,
-                )
+                is UpdateState.Error -> {
+                    val retry = updateState.retryUpdate
+                    if (retry != null) {
+                        UpdateActionButton(stringResource(R.string.login_retry)) { onDownload(retry) }
+                    } else {
+                        UpdateActionButton(stringResource(R.string.close), onDismiss)
+                    }
+                }
+                else -> if (canDismiss) UpdateActionButton(stringResource(R.string.close), onDismiss)
             }
         },
         dismissButton = {
-            if (updateState is UpdateState.Available || updateState is UpdateState.ReadyToInstall) {
+            if (canDismiss && (updateState is UpdateState.Available || updateState is UpdateState.ReadyToInstall)) {
                 TextButton(
                     onClick = onDismiss,
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),

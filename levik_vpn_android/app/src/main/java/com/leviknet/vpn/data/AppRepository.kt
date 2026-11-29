@@ -50,9 +50,11 @@ import java.time.Instant
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -80,6 +82,7 @@ class AppRepository(
     private val _session = MutableStateFlow<SessionStatus>(SessionStatus.Loading)
     private val _account = MutableStateFlow<MobileAccountResponse?>(null)
     private val _tunnelProfile = MutableStateFlow<PreparedTunnelProfile?>(null)
+    private val _revokedTunnelAccess = MutableSharedFlow<String>(extraBufferCapacity = 1)
     private val _serviceRouteState = MutableStateFlow("disabled")
     private val _activeServiceRoutes = MutableStateFlow<ServiceRouteProfile?>(null)
     private val _serviceRouteExclusions = MutableStateFlow(false)
@@ -91,6 +94,7 @@ class AppRepository(
     val session: StateFlow<SessionStatus> = _session.asStateFlow()
     val account: StateFlow<MobileAccountResponse?> = _account.asStateFlow()
     val tunnelProfile: StateFlow<PreparedTunnelProfile?> = _tunnelProfile.asStateFlow()
+    internal val revokedTunnelAccess = _revokedTunnelAccess.asSharedFlow()
     val serviceRouteState: StateFlow<String> = _serviceRouteState.asStateFlow()
     val activeServiceRoutes: StateFlow<ServiceRouteProfile?> = _activeServiceRoutes.asStateFlow()
     val serviceRouteExclusions: StateFlow<Boolean> = _serviceRouteExclusions.asStateFlow()
@@ -226,19 +230,19 @@ class AppRepository(
     }
 
     suspend fun initialize() {
-        retryPendingRevocation()
         val token = readToken()
+        _session.value = if (token == null) SessionStatus.SignedOut else SessionStatus.Authenticated
+        retryPendingRevocation()
         if (token == null) {
-            _session.value = SessionStatus.SignedOut
             return
         }
-        _session.value = SessionStatus.Authenticated
-        runCatching { refreshAccount() }
-            .onFailure { error ->
-                if (error is ApiException.Unauthorized) {
-                    clearAuthentication(expectedToken = token)
-                }
-            }
+        try {
+            refreshAccount()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // The cache and local session are already available during a control-plane outage.
+        }
     }
 
     suspend fun hasAppDataDisclosureConsent(): Boolean = withContext(Dispatchers.IO) {
@@ -383,8 +387,10 @@ class AppRepository(
                     }
                 }
             }
-        } catch (error: ApiException.Unauthorized) {
-            clearAuthentication(expectedToken = token)
+        } catch (error: ApiException) {
+            if (error is ApiException.Unauthorized || error is ApiException.Rejected && error.code == "device_revoked") {
+                invalidateTunnelAuthorization(token)
+            }
             throw error
         }
     }
@@ -403,8 +409,10 @@ class AppRepository(
                     expectedDeviceId = expectedDeviceId,
                     engine = null,
                 )
-            } catch (error: ApiException.Unauthorized) {
-                clearAuthentication(expectedToken = token)
+            } catch (error: ApiException) {
+                if (isCachedProfileAccessDenied(error)) {
+                    invalidateTunnelAuthorization(token, subscriptionId.takeUnless { error is ApiException.Unauthorized })
+                }
                 throw error
             }
             val relayCapabilityEnabled =
@@ -431,7 +439,7 @@ class AppRepository(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: ApiException.Unauthorized) {
-                    clearAuthentication(expectedToken = token)
+                    invalidateTunnelAuthorization(token)
                     throw error
                 } catch (error: Throwable) {
                     AppLogger.w(
@@ -465,6 +473,9 @@ class AppRepository(
                 prepared
             }
         }
+
+    internal suspend fun admitsCachedRelay(profile: PreparedTunnelProfile): Boolean =
+        readToken() != null && canReuseRelayCache(profile, _account.value?.subscriptions, Instant.now())
 
     /** Refreshes the short-lived relay access without depending on a regular-server profile fetch. */
     suspend fun prepareRelayConnection(
@@ -500,7 +511,7 @@ class AppRepository(
                     engine = RELAY_ENGINE_WIRE_NAME,
                 )
             } catch (error: ApiException.Unauthorized) {
-                clearAuthentication(expectedToken = token)
+                invalidateTunnelAuthorization(token)
                 throw error
             } catch (error: CancellationException) {
                 throw error
@@ -800,17 +811,23 @@ class AppRepository(
     suspend fun accountRules(): com.leviknet.vpn.core.network.RulesResponse =
         apiClient.accountRules(requireToken())
 
-    /** Called only after the selected endpoint is known. Never fetches or applies on relay/LTE/Game. */
-    suspend fun prepareServiceRoutes(
+    /** Tunnel startup admits only local policy for the current account and exact endpoint. */
+    suspend fun prepareCachedServiceRoutes(
         profile: PreparedTunnelProfile,
         selected: TunnelServer,
         enabled: Boolean,
-        reuseExisting: Boolean = false,
     ): PreparedTunnelProfile {
-        val preparationStarted = System.nanoTime()
-        val token = requireToken()
+        val base = profile.copy(serviceRoutes = null, serviceRouteOwner = null)
+        val token = readToken() ?: return base
         val owner = serviceRouteOwner(token)
-        sessionCacheMutex.withLock {
+        val stored = try {
+            withContext(Dispatchers.IO) { readServiceRoutes(profile.subscriptionId, owner) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        return sessionCacheMutex.withLock {
             requireCurrentSession(token)
             _serviceRouteDetail.value = null
             if (serviceRouteSubscriptionId != profile.subscriptionId) {
@@ -818,97 +835,81 @@ class AppRepository(
                 pendingServiceRoutes = null
                 lastServiceRouteReport = null
                 _activeServiceRoutes.value = null
-                _serviceRouteState.value = "disabled"
                 _serviceRouteExclusions.value = false
             }
-        }
-        if (profile.gameOnly || selected.engine !in setOf(TunnelEngineKind.XRAY, TunnelEngineKind.LEVIK_TUIC) || selected.isMobileServer() || selected.isHomeRoadServer()) {
-            sessionCacheMutex.withLock {
-                requireCurrentServiceRouteScope(token, profile.subscriptionId)
+            if (serviceRouteEndpoint(profile, selected) == null) {
                 _serviceRouteState.value = "suspended"
+                return@withLock base
             }
-            return profile.copy(serviceRoutes = null)
-        }
-        val host = selected.syncHost() ?: return profile.copy(serviceRoutes = null)
-        val port = selected.syncPort() ?: return profile.copy(serviceRoutes = null)
-        val protocol = if (selected.engine == TunnelEngineKind.LEVIK_TUIC) "tuic" else
-            (selected.outbound["protocol"] as? JsonPrimitive)?.content ?: return profile.copy(serviceRoutes = null)
-        // During handover the previous TUN remains a traffic barrier but its core is stopped.
-        // This app intentionally enters that TUN too; a control-plane fetch here would wait on
-        // the very VPN it is preventing from starting. Keep the already admitted account policy.
-        val existing = if (reuseExisting) sessionCacheMutex.withLock {
-            requireCurrentServiceRouteScope(token, profile.subscriptionId)
-            pendingServiceRoutes?.takeIf { it.belongsTo(profile.subscriptionId, owner) }
-        } else null
-        val stored = withContext(Dispatchers.IO) { readServiceRoutes(profile.subscriptionId, owner) }
-        val cached = existing?.policy?.takeIf { stored == null || it.revision >= stored.revision } ?: stored
-        if (!enabled && cached == null) return profile.copy(serviceRoutes = null)
-        sessionCacheMutex.withLock {
-            requireCurrentServiceRouteScope(token, profile.subscriptionId)
-            pendingServiceRoutes = cached?.let { CachedServiceRoutes(profile.subscriptionId, owner, it) }
+            val existing = pendingServiceRoutes?.takeIf { it.belongsTo(profile.subscriptionId, owner) }?.policy
+            val cached = existing?.takeIf { stored == null || it.revision >= stored.revision } ?: stored
+            val applicable = cached?.let {
+                CachedServiceRoutes(profile.subscriptionId, owner, it).forEndpoint(profile.subscriptionId, owner, selected)
+            }
+            if (applicable == null || (selected.engine == TunnelEngineKind.LEVIK_TUIC && applicable.rules.isNotEmpty())) {
+                // A registry for a different endpoint cannot configure this transport.
+                _activeServiceRoutes.value = null
+                _serviceRouteExclusions.value = false
+                _serviceRouteState.value = when {
+                    applicable != null -> "unsupported"
+                    enabled -> "pending"
+                    else -> "disabled"
+                }
+                return@withLock base
+            }
+            pendingServiceRoutes = CachedServiceRoutes(profile.subscriptionId, owner, applicable)
             _serviceRouteState.value = "pending"
+            base.copy(serviceRoutes = applicable, serviceRouteOwner = owner)
         }
-        if (reuseExisting) {
-            requireCurrentServiceRouteScope(token, profile.subscriptionId)
-            if (selected.engine == TunnelEngineKind.LEVIK_TUIC && cached?.rules?.isNotEmpty() == true) {
-                sessionCacheMutex.withLock {
-                    requireCurrentServiceRouteScope(token, profile.subscriptionId)
-                    _serviceRouteState.value = "unsupported"
-                }
-                return profile.copy(serviceRoutes = null)
+    }
+
+    /** Control-plane policy is refreshed only once the selected transport is running. */
+    suspend fun refreshServiceRoutes(
+        profile: PreparedTunnelProfile,
+        selected: TunnelServer,
+        enabled: Boolean,
+        isCurrent: () -> Boolean,
+    ): ServiceRouteProfile? {
+        val endpoint = serviceRouteEndpoint(profile, selected) ?: return null
+        val token = readToken() ?: return null
+        val owner = serviceRouteOwner(token)
+        if (!enabled && !sessionCacheMutex.withLock {
+                pendingServiceRoutes?.belongsTo(profile.subscriptionId, owner) == true
             }
-            val reused = cached?.let {
-                CachedServiceRoutes(profile.subscriptionId, owner, it)
-                    .forReconnect(profile.subscriptionId, owner, selected)
-            }
-            if (reused == null) sessionCacheMutex.withLock {
-                requireCurrentServiceRouteScope(token, profile.subscriptionId)
-                _serviceRouteState.value = "disabled"
-            }
-            AppLogger.i("AppRepository", "Service routes reconnect: reused=${reused != null}, elapsedMs=${(System.nanoTime() - preparationStarted) / 1_000_000}")
-            return profile.copy(serviceRoutes = reused, serviceRouteOwner = owner.takeIf { reused != null })
-        }
-        val response = try {
-            apiClient.serviceRouteProfile(token, com.leviknet.vpn.core.network.ServiceRouteProfileRequest(
-                profile.subscriptionId, ServiceRouteEndpoint(host, port, protocol),
-            ))
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            requireCurrentServiceRouteScope(token, profile.subscriptionId)
-            if (cached != null) {
-                if (selected.engine == TunnelEngineKind.LEVIK_TUIC) {
-                    sessionCacheMutex.withLock { requireCurrentServiceRouteScope(token, profile.subscriptionId); _serviceRouteState.value = "unsupported" }
-                    return profile.copy(serviceRoutes = null)
-                }
-                require(cached.exitFor(selected) != null) { "Service route registry is unavailable for this endpoint" }
-                return profile.copy(serviceRoutes = cached, serviceRouteOwner = owner)
-            }
-            // Older servers cannot store the new policy. Compatibility is explicit and cacheless only.
+        ) return null
+        val response = apiClient.serviceRouteProfile(token, com.leviknet.vpn.core.network.ServiceRouteProfileRequest(
+            profile.subscriptionId, endpoint,
+        ))
+        val policy = response.profile ?: return null
+        require(policy.exitFor(selected) != null) { "Service route registry does not include the selected endpoint" }
+        if (selected.engine == TunnelEngineKind.LEVIK_TUIC && policy.rules.isNotEmpty()) {
             sessionCacheMutex.withLock {
                 requireCurrentServiceRouteScope(token, profile.subscriptionId)
-                _serviceRouteState.value = if (error is ApiException.Rejected && error.status == 404) "unsupported" else "error"
+                if (!isCurrent()) return null
+                _serviceRouteState.value = "unsupported"
             }
-            return profile.copy(serviceRoutes = null)
+            apiClient.reportServiceRoutes(token, ServiceRouteReport(policy.revision, policy.fingerprint, "unsupported", emptyList(), "tuic_not_supported"))
+            return null
         }
-        requireCurrentServiceRouteScope(token, profile.subscriptionId)
-        if (!response.applicable) {
-            sessionCacheMutex.withLock { requireCurrentServiceRouteScope(token, profile.subscriptionId); _serviceRouteState.value = "suspended" }
-            return profile.copy(serviceRoutes = null)
-        }
-        val policy = requireNotNull(response.profile)
-        if (selected.engine == TunnelEngineKind.LEVIK_TUIC && policy.rules.isNotEmpty()) {
-            sessionCacheMutex.withLock { requireCurrentServiceRouteScope(token, profile.subscriptionId); _serviceRouteState.value = "unsupported" }
-            try {
-                apiClient.reportServiceRoutes(token, ServiceRouteReport(policy.revision, policy.fingerprint, "unsupported", emptyList(), "tuic_not_supported"))
-            } catch (error: CancellationException) { throw error } catch (_: Exception) { /* Receipt retries when connecting again. */ }
-            return profile.copy(serviceRoutes = null)
-        }
-        sessionCacheMutex.withLock {
+        return sessionCacheMutex.withLock {
             requireCurrentServiceRouteScope(token, profile.subscriptionId)
+            if (!isCurrent()) return@withLock null
+            val previous = pendingServiceRoutes?.takeIf { it.belongsTo(profile.subscriptionId, owner) }?.policy
+            if (previous != null && policy.revision < previous.revision) return@withLock null
             pendingServiceRoutes = CachedServiceRoutes(profile.subscriptionId, owner, policy)
+            policy
         }
-        return profile.copy(serviceRoutes = policy, serviceRouteOwner = owner)
+    }
+
+    private fun serviceRouteEndpoint(profile: PreparedTunnelProfile, selected: TunnelServer): ServiceRouteEndpoint? {
+        if (profile.gameOnly || selected.engine !in setOf(TunnelEngineKind.XRAY, TunnelEngineKind.LEVIK_TUIC) ||
+            selected.isMobileServer() || selected.isHomeRoadServer() || selected.id.startsWith("external:")
+        ) return null
+        val host = selected.syncHost() ?: return null
+        val port = selected.syncPort() ?: return null
+        val protocol = if (selected.engine == TunnelEngineKind.LEVIK_TUIC) "tuic" else
+            (selected.outbound["protocol"] as? JsonPrimitive)?.content ?: return null
+        return ServiceRouteEndpoint(host, port, protocol)
     }
 
     /** Launched after connection; this optional receipt must never delay a protected transport. */
@@ -997,13 +998,13 @@ class AppRepository(
     internal data class CachedServiceRoutes(val subscriptionId: String, val owner: String, val policy: ServiceRouteProfile) {
         fun belongsTo(subscription: String, sessionOwner: String): Boolean = subscriptionId == subscription && owner == sessionOwner
 
-        /** Never silently discard an existing policy because its endpoint registry changed. */
-        fun forReconnect(subscription: String, sessionOwner: String, selected: TunnelServer): ServiceRouteProfile? {
-            if (!belongsTo(subscription, sessionOwner)) return null
-            policy.validate()
-            require(policy.exitFor(selected) != null) { "Service route registry is unavailable for this endpoint" }
-            return policy
-        }
+        fun forEndpoint(subscription: String, sessionOwner: String, selected: TunnelServer): ServiceRouteProfile? =
+            policy.takeIf {
+                belongsTo(subscription, sessionOwner) && runCatching {
+                    it.validate()
+                    it.exitFor(selected) != null
+                }.getOrDefault(false)
+            }
     }
 
     @Serializable
@@ -1106,6 +1107,21 @@ class AppRepository(
         if (readToken() != expectedToken) throw ApiException.Unauthorized()
     }
 
+    private suspend fun invalidateTunnelAuthorization(token: String, subscriptionId: String? = null) =
+        sessionCacheMutex.withLock {
+            withContext(Dispatchers.IO) {
+                if (readTokenBlocking() != token) return@withContext
+                val revoked = cachedTunnelBlocking()?.subscriptionId
+                if (subscriptionId == null) {
+                    clearAuthenticationBlocking(keepPendingRevocation = false)
+                } else if (revoked != subscriptionId) {
+                    return@withContext
+                }
+                clearTunnelProfile()
+                if (revoked != null) _revokedTunnelAccess.tryEmit(revoked)
+            }
+        }
+
     private suspend fun readToken(): String? = withContext(Dispatchers.IO) {
         readTokenBlocking()
     }
@@ -1171,6 +1187,7 @@ class AppRepository(
         if (subscription?.isActiveAt(Instant.now()) != true) {
             withContext(Dispatchers.IO) {
                 clearTunnelProfile()
+                _revokedTunnelAccess.tryEmit(cached.subscriptionId)
             }
             return
         }

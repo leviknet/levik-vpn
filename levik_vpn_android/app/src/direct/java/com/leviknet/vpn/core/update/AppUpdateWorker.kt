@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -22,6 +24,7 @@ class AppUpdateWorker(
         val app = applicationContext as? LevikVpnApplication ?: return Result.failure()
         return try {
             val notifications = UpdateNotificationManager(applicationContext)
+            val choices = DirectUpdatePreferences(applicationContext)
             notifications.clearInstalledUpdate()
             checkAndNotifyUpdate(
                 updateManager = app.container.updateManager,
@@ -29,6 +32,7 @@ class AppUpdateWorker(
                 lastNotifiedVersion = notifications.lastNotifiedVersion,
                 notify = notifications::notify,
                 recordNotifiedVersion = notifications::recordNotifiedVersion,
+                predownload = { update -> app.container.updateManager.predownloadInBackground(update, choices::allowPredownload) },
             )
             // The release client already applies persisted backoff. Retry on the next daily run.
             Result.success()
@@ -42,6 +46,20 @@ class AppUpdateWorker(
 
     companion object {
         internal const val WORK_NAME = "levik_app_update_periodic"
+        private const val PREDOWNLOAD_WORK = "levik_app_update_predownload"
+
+        internal fun schedulePredownload(context: Context, enabled: Boolean) {
+            val manager = WorkManager.getInstance(context)
+            if (!enabled) {
+                manager.cancelUniqueWork(PREDOWNLOAD_WORK)
+                return
+            }
+            val request = OneTimeWorkRequestBuilder<AppUpdateWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED)
+                    .setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build())
+                .build()
+            manager.enqueueUniqueWork(PREDOWNLOAD_WORK, ExistingWorkPolicy.KEEP, request)
+        }
 
         fun enqueuePeriodic(context: Context) {
             val request = PeriodicWorkRequestBuilder<AppUpdateWorker>(24, TimeUnit.HOURS)
@@ -68,8 +86,10 @@ internal suspend fun checkAndNotifyUpdate(
     lastNotifiedVersion: Int,
     notify: (AppUpdateDto) -> Boolean,
     recordNotifiedVersion: (Int) -> Unit,
+    predownload: suspend (AppUpdateDto) -> Unit = {},
 ) {
     val update = updateManager.checkForUpdatesInBackground() ?: return
-    if (update.latestVersionCode <= installedVersion || update.latestVersionCode <= lastNotifiedVersion) return
-    if (notify(update)) recordNotifiedVersion(update.latestVersionCode)
+    if (update.latestVersionCode <= installedVersion) return
+    if (update.latestVersionCode > lastNotifiedVersion && notify(update)) recordNotifiedVersion(update.latestVersionCode)
+    predownload(update)
 }

@@ -7,6 +7,7 @@ import com.leviknet.vpn.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.Json
 
 enum class SplitTunnelMode {
     OFF,
@@ -185,6 +186,10 @@ class AppSettings(context: Context) {
     }
 
     private val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+
+    var notificationPermissionPrompted: Boolean
+        get() = preferences.getBoolean("notification_permission_prompted", false)
+        set(value) = preferences.edit { putBoolean("notification_permission_prompted", value) }
     // Play requires a new affirmative choice; do not inherit the old default-on setting.
     private val whitelistMapPreferenceKey = if (BuildConfig.IS_PLAY_DISTRIBUTION) {
         "play_whitelist_map_consent_v1"
@@ -288,6 +293,12 @@ class AppSettings(context: Context) {
     private val mutableSplitTunnelPackages = MutableStateFlow(
         preferences.getStringSet(SPLIT_TUNNEL_PACKAGES, emptySet()) ?: emptySet(),
     )
+    private val mutableAppAdBlock = MutableStateFlow(
+        runCatching {
+            preferences.getString(APP_AD_BLOCK, null)?.takeIf { it.length <= 256 * 1024 }
+                ?.let { Json.decodeFromString<AppAdBlockSettings>(it).sanitized() }
+        }.getOrNull() ?: AppAdBlockSettings(),
+    )
     private val mutableGamePackages = MutableStateFlow(
         preferences.getStringSet(GAME_PACKAGES, emptySet())?.toSet() ?: emptySet(),
     )
@@ -370,6 +381,7 @@ class AppSettings(context: Context) {
     val automaticServer: StateFlow<Boolean> = mutableAutomaticServer.asStateFlow()
     val splitTunnelMode: StateFlow<SplitTunnelMode> = mutableSplitTunnelMode.asStateFlow()
     val splitTunnelPackages: StateFlow<Set<String>> = mutableSplitTunnelPackages.asStateFlow()
+    val appAdBlock: StateFlow<AppAdBlockSettings> = mutableAppAdBlock.asStateFlow()
     /** Apps Levik Game carries (Direct only); the VPN of Levik Game contains only these. */
     val gamePackages: StateFlow<Set<String>> = mutableGamePackages.asStateFlow()
     /** The Game node the user chose as exit; null means the fastest. */
@@ -607,11 +619,26 @@ class AppSettings(context: Context) {
         mutableSplitTunnelPackages.value = packages
     }
 
+    fun setAppAdBlock(value: AppAdBlockSettings) {
+        val safe = value.sanitized()
+        preferences.edit(commit = true) { putString(APP_AD_BLOCK, Json.encodeToString(AppAdBlockSettings.serializer(), safe)) }
+        mutableAppAdBlock.value = safe
+    }
+
+    @Synchronized
     fun setDnsProvider(provider: DnsProvider) {
         preferences.edit(commit = true) {
             putString(DNS_PROVIDER, provider.name)
         }
         mutableDnsProvider.value = provider
+    }
+
+    @Synchronized
+    internal fun applySyncedDnsProvider(provider: DnsProvider): Boolean {
+        val current = mutableDnsProvider.value
+        if (current == provider || current in setOf(DnsProvider.CUSTOM, DnsProvider.QUAD9)) return false
+        setDnsProvider(provider)
+        return true
     }
 
     fun setCustomDnsIpv4(ip: String) {
@@ -757,6 +784,7 @@ class AppSettings(context: Context) {
 
     companion object {
         private const val PREFERENCES_NAME = "levik_settings_v1"
+        private const val APP_AD_BLOCK = "app_ad_block_v1"
         private const val ROUTING_PRESET = "routing_preset"
         private const val BYPASS_RUSSIAN_TRAFFIC = "bypass_russian_traffic"
         private const val ANTI_DPI_ENABLED = "anti_dpi_enabled"

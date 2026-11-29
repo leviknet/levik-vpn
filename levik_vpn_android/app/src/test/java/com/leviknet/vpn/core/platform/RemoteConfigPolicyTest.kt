@@ -49,6 +49,23 @@ class RemoteConfigPolicyTest {
     }
 
     @Test
+    fun `strict protocol restrictions use recognized wire codes and expire independently of advice`() {
+        val raw = Json.parseToJsonElement("""{
+            "ok": true,
+            "disabled_protocols": {"global": ["vless-xhttp", "invalid-protocol", 1], "operator": ["tuic"]},
+            "protocols": {"preferred": ["vless-reality"], "avoid": ["vless-ws"]}
+        }""")
+        val config = RemoteConfigPolicy.parse(raw)!!
+        val stored = RemoteConfigPolicy.merge(null, raw, config, start, direct = false)
+        assertEquals(DisabledProtocols(setOf("vless-xhttp"), setOf("tuic")), config.disabledProtocols)
+        assertTrue(RemoteConfigPolicy.isProtocolDisabled("vless-xhttp", stored, emptySet(), start))
+        assertFalse(RemoteConfigPolicy.isProtocolDisabled("tuic", stored, emptySet(), start))
+        assertTrue(RemoteConfigPolicy.isProtocolDisabled("tuic", stored, config.disabledProtocols.operator, start))
+        assertFalse(RemoteConfigPolicy.isProtocolDisabled("vless-ws", stored, emptySet(), start))
+        assertFalse(RemoteConfigPolicy.isProtocolDisabled("vless-xhttp", stored, emptySet(), start + 86_400_000L))
+    }
+
+    @Test
     fun `reads server load by node id and drops invalid entries`() {
         val node = "n1" + "a".repeat(20)
         val config = RemoteConfigPolicy.parse(

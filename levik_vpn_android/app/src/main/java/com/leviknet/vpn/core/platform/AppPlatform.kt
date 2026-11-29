@@ -5,7 +5,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.edit
@@ -30,6 +32,7 @@ import com.leviknet.vpn.vpn.ProtocolHistoryStore
 import com.leviknet.vpn.vpn.ServerPinger
 import com.leviknet.vpn.vpn.SmartAuto
 import com.leviknet.vpn.vpn.SmartServerRanking
+import com.leviknet.vpn.vpn.TunnelNetworkRequirement
 import com.leviknet.vpn.vpn.TunnelServer
 import com.leviknet.vpn.vpn.relayHosts
 import com.leviknet.vpn.vpn.VpnConnectionState
@@ -111,6 +114,13 @@ class AppPlatform(
 
     @Volatile
     private var stored: StoredRemoteConfig? = null
+    @Volatile
+    private var dnsProviderSyncRejectedAtMs: Long? = null
+
+    private data class OperatorProtocolRestrictions(val network: Network, val fetchedAtMs: Long, val protocols: Set<String>)
+
+    @Volatile
+    private var operatorProtocolRestrictions: OperatorProtocolRestrictions? = null
 
     @Volatile
     private var lastSyncAtMs = 0L
@@ -233,6 +243,23 @@ class AppPlatform(
                 }
             }
         }
+        scope.launch {
+            repository.revokedTunnelAccess.collect { subscriptionId ->
+                val snapshot = vpnController.state.value
+                if (snapshot.state in setOf(VpnConnectionState.CONNECTED, VpnConnectionState.CONNECTING, VpnConnectionState.RECONNECTING) &&
+                    (snapshot.subscriptionId == subscriptionId || snapshot.subscriptionId == null && snapshot.state == VpnConnectionState.CONNECTING)
+                ) {
+                    vpnController.disconnect(com.leviknet.vpn.core.telemetry.SessionEnd(com.leviknet.vpn.core.telemetry.EndBy.SYSTEM, null))
+                }
+            }
+        }
+        scope.launch {
+            vpnController.state.map { snapshot ->
+                snapshot.serverId.takeIf { snapshot.state == VpnConnectionState.CONNECTED }
+            }.distinctUntilChanged().collectLatest { connectedServer ->
+                if (connectedServer != null) applyServiceRoutes()
+            }
+        }
         if (SHARE_FAVORITES) {
             scope.launch {
                 // Starring a server here, a new server list or the account's list: bring both sides together.
@@ -316,7 +343,7 @@ class AppPlatform(
                     settings.routingPreset, settings.automaticServer, settings.autoHealingEnabled,
                     settings.killSwitchEnabled, settings.useDoh, settings.antiDpiEnabled,
                     settings.antiDpiPackets, settings.antiDpiLength, settings.antiDpiInterval,
-                    settings.favoriteNodes, settings.sharePresence,
+                    settings.favoriteNodes, settings.sharePresence, settings.dnsProvider,
                 ),
             ) { localValues() }
                 .distinctUntilChanged()
@@ -362,6 +389,20 @@ class AppPlatform(
     fun flagEnabled(key: String): Boolean = RemoteConfigPolicy.flagEnabled(stored?.config, key, salt)
 
     fun protocolAdvice(): ProtocolAdvice? = RemoteConfigPolicy.currentAdvice(stored, System.currentTimeMillis())
+
+    fun isProtocolDisabled(server: TunnelServer): Boolean =
+        isProtocolDisabled(server, operatorProtocolRestrictions?.let { directNetwork() })
+
+    fun isProtocolDisabled(server: TunnelServer, network: Network?): Boolean {
+        val now = System.currentTimeMillis()
+        val operator = operatorProtocolRestrictions?.takeIf {
+            it.network == network && now - it.fetchedAtMs in 0 until RemoteConfigPolicy.OPERATOR_PROTOCOL_RESTRICTIONS_TTL_MS &&
+                (server.networkRequirement != TunnelNetworkRequirement.CELLULAR_ALLOWLIST ||
+                    context.getSystemService(ConnectivityManager::class.java)?.getNetworkCapabilities(network)
+                        ?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true)
+        }?.protocols.orEmpty()
+        return RemoteConfigPolicy.isProtocolDisabled(server.telemetryProtocol().wire, stored, operator, now)
+    }
 
     /** Server load by node id for the list: full nodes as 1, nothing once the reading is too old. */
     fun nodeLoad(): Map<String, Double> = LiveLoadPolicy.shown(nodeLoadView())
@@ -484,12 +525,19 @@ class AppPlatform(
     }
 
     private suspend fun refreshConfig() = configMutex.withLock {
-        val physical = directNetwork()?.let { configClient.fetch(it) }
+        val syncedDnsBefore = canSyncDnsProvider()
+        val network = directNetwork()
+        val physical = network?.let { configClient.fetch(it) }
         val fetched = physical ?: configClient.fetch(null) ?: return@withLock
         // Without the physical network the request may have gone through the tunnel.
         val direct = physical != null || vpnController.state.value.state in INACTIVE_TUNNEL
-        val next = RemoteConfigPolicy.merge(stored, fetched.first, fetched.second, System.currentTimeMillis(), direct)
+        val now = System.currentTimeMillis()
+        val next = RemoteConfigPolicy.merge(stored, fetched.first, fetched.second, now, direct)
+        if (network != null && physical != null && network == directNetwork()) {
+            operatorProtocolRestrictions = OperatorProtocolRestrictions(network, now, fetched.second.disabledProtocols.operator)
+        }
         stored = next
+        if (!syncedDnsBefore && canSyncDnsProvider()) scope.launch { syncSettings() }
         runCatching {
             withContext(Dispatchers.IO) {
                 val temporary = File(configFile.path + ".tmp")
@@ -590,7 +638,7 @@ class AppPlatform(
         }
         // Everything but the comparison first: pings cost something.
         if (!due(1.0, 0.0)) return
-        val pool = servers.filter { it.isSmartAutoCandidate() && !underMaintenance(it, now) }
+        val pool = servers.filter { it.isSmartAutoCandidate() && !isProtocolDisabled(it) && !underMaintenance(it, now) }
         val measured = supervisorScope {
             pool.map { server -> async(Dispatchers.IO) { server.id to runCatching { ServerPinger.measure(server) }.getOrNull() } }
                 .awaitAll()
@@ -668,7 +716,7 @@ class AppPlatform(
         val mobile = current.isMobileServer()
         val pool = servers.filter {
             (includeCurrent || it.id != current.id) && it.isEligibleForAutomaticSelection() &&
-                it.isMobileServer() == mobile && !underMaintenance(it, nowMs)
+                it.isMobileServer() == mobile && !isProtocolDisabled(it) && !underMaintenance(it, nowMs)
         }
         if (pool.isEmpty()) return null
         val loadRefresh = scope.async { if (!mobile) refreshNodeLoad() }
@@ -772,16 +820,15 @@ class AppPlatform(
             // Edits made since the last exchange; a first exchange takes the account's values.
             val baseline = loadSettings(BASELINE)
             var pending = loadSettings(PENDING).orEmpty()
+            if (SettingsSyncPolicy.DNS_PROVIDER !in current) pending = pending - SettingsSyncPolicy.DNS_PROVIDER
             if (baseline != null) pending = pending + SettingsSyncPolicy.changes(baseline, current)
             saveSettings(PENDING, pending)
             val sent = pending
-            var document = SettingsSyncPolicy.parseDocument(
-                if (sent.isEmpty()) repository.syncedSettings() else repository.updateSyncedSettings(sent),
-            )
+            var document = SettingsSyncPolicy.parseDocument(writeSyncedSettings(sent))
             if (document?.revision == 0L) {
                 // Nothing saved for this account yet: this phone's settings become the shared ones.
                 document = SettingsSyncPolicy.parseDocument(
-                    repository.updateSyncedSettings(SettingsSyncPolicy.portable(current)),
+                    writeSyncedSettings(SettingsSyncPolicy.portable(current)),
                 )
             }
             checkNotNull(document) { "Invalid settings document" }
@@ -804,6 +851,23 @@ class AppPlatform(
         }
     }
 
+    private fun canSyncDnsProvider(): Boolean =
+        flagEnabled(SettingsSyncPolicy.DNS_PROVIDER_FLAG) && stored?.fetchedAtMs != dnsProviderSyncRejectedAtMs
+
+    private suspend fun writeSyncedSettings(changes: SyncedSettings): JsonElement {
+        val allowed = if (canSyncDnsProvider()) changes else changes - SettingsSyncPolicy.DNS_PROVIDER
+        if (allowed.isEmpty()) return repository.syncedSettings()
+        return try {
+            repository.updateSyncedSettings(allowed)
+        } catch (error: ApiException.Rejected) {
+            if (error.code != "invalid_request_body" || error.status != 400 || SettingsSyncPolicy.DNS_PROVIDER !in allowed) throw error
+            // The settings API may have been rolled back before the configuration cache expires.
+            dnsProviderSyncRejectedAtMs = stored?.fetchedAtMs
+            val compatible = allowed - SettingsSyncPolicy.DNS_PROVIDER
+            if (compatible.isEmpty()) repository.syncedSettings() else repository.updateSyncedSettings(compatible)
+        }
+    }
+
     private fun applyRemote(patch: SyncedSettings) {
         if (patch.isEmpty()) return
         var reconfigure = false
@@ -819,6 +883,9 @@ class AppPlatform(
         patch[SettingsSyncPolicy.USE_DOH]?.booleanOrNull?.let {
             settings.setUseDoh(it)
             reconfigure = true
+        }
+        SettingsSyncPolicy.dnsProvider(patch[SettingsSyncPolicy.DNS_PROVIDER])?.let {
+            if (canSyncDnsProvider() && settings.applySyncedDnsProvider(it)) reconfigure = true
         }
         if (patch.keys.any(SettingsSyncPolicy.ANTI_DPI_KEYS::contains)) {
             val merged = localValues() + patch
@@ -904,8 +971,7 @@ class AppPlatform(
             } catch (error: CancellationException) {
                 throw error
             } catch (_: ApiException.Unauthorized) {
-                // A regular request decides whether the session is gone and signs out.
-                runCatching { repository.refreshAccount() }
+                refreshAccountQuietly()
                 if (repository.session.value != SessionStatus.Authenticated) return
             } catch (error: Exception) {
                 AppLogger.d(TAG, "Event stream ended: ${error.javaClass.simpleName}")
@@ -971,18 +1037,25 @@ class AppPlatform(
 
     /** A dedicated event never reloads or reconnects an active whitelist-bypass transport. */
     private suspend fun applyServiceRoutes() = rulesMutex.withLock {
-        if (repository.session.value != SessionStatus.Authenticated) return@withLock
         val snapshot = vpnController.state.value
         if (snapshot.state != VpnConnectionState.CONNECTED) return@withLock
         val profile = repository.tunnelProfile.value ?: return@withLock
         val selected = profile.servers.firstOrNull { it.id == snapshot.serverId } ?: return@withLock
-        if (selected.engine != com.leviknet.vpn.vpn.TunnelEngineKind.XRAY || selected.isMobileServer()) return@withLock
+        if (selected.isMobileServer()) return@withLock
+        fun current(): Boolean = vpnController.state.value.let {
+            it.state == VpnConnectionState.CONNECTED && it.ownerGeneration == snapshot.ownerGeneration &&
+                it.subscriptionId == profile.subscriptionId && it.serverId == selected.id && it.mainSelectionCertain
+        }
+        if (!current()) return@withLock
         try {
-            val before = repository.activeServiceRoutes.value?.fingerprint
-            val next = repository.prepareServiceRoutes(profile, selected, flagEnabled("service_routes"))
-            val policy = next.serviceRoutes ?: return@withLock
-            if (policy.fingerprint != before && (policy.rules.isNotEmpty() || before != null)) vpnController.reconfigure()
-            else if (policy.fingerprint == before || policy.rules.isEmpty()) repository.acknowledgeUnchangedServiceRoutes(policy)
+            val before = snapshot.serviceRouteFingerprint
+            val policy = repository.refreshServiceRoutes(profile, selected, flagEnabled("service_routes"), ::current) ?: return@withLock
+            if (!current()) return@withLock
+            if (policy.fingerprint != before && (policy.rules.isNotEmpty() || before != null)) {
+                vpnController.reconfigureServiceRoutes(snapshot)
+            } else {
+                repository.acknowledgeUnchangedServiceRoutes(policy)
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -1185,6 +1258,7 @@ class AppPlatform(
             autoReconnect = settings.autoHealingEnabled.value,
             killSwitch = settings.killSwitchEnabled.value,
             useDoh = settings.useDoh.value,
+            dnsProvider = settings.dnsProvider.value.takeIf { canSyncDnsProvider() },
             antiDpiEnabled = settings.antiDpiEnabled.value,
             antiDpiPackets = settings.antiDpiPackets.value,
             antiDpiLength = settings.antiDpiLength.value,

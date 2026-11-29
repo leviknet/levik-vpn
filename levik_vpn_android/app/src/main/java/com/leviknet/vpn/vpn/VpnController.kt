@@ -61,6 +61,16 @@ class VpnController(
         )
     }
 
+    internal fun reconfigureServiceRoutes(snapshot: VpnSnapshot) {
+        context.startService(
+            Intent(context, LevikVpnService::class.java)
+                .setAction(LevikVpnService.ACTION_RECONFIGURE_SERVICE_ROUTES)
+                .putExtra(LevikVpnService.EXTRA_SERVER_ID, snapshot.serverId)
+                .putExtra(LevikVpnService.EXTRA_SUBSCRIPTION_ID, snapshot.subscriptionId)
+                .putExtra(LevikVpnService.EXTRA_CORE_OWNER, snapshot.ownerGeneration),
+        )
+    }
+
     fun switchServer(serverId: String, hotSwitch: Boolean = false, forceReconnect: Boolean = false) {
         context.startService(
             Intent(context, LevikVpnService::class.java)

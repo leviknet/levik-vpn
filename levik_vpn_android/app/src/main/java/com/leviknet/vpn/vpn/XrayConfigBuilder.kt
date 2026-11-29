@@ -16,6 +16,7 @@ internal class XrayConfigBuilder(
     private val json: Json,
     private val clock: Clock = Clock.systemUTC(),
     private val geminiAppRouting: GeminiAppRouting = GeminiAppRouting(),
+    private val appAdBlock: AppAdBlockRouting = AppAdBlockRouting.OFF,
 ) {
     fun buildRelayProxy(
         profile: PreparedTunnelProfile,
@@ -376,7 +377,7 @@ internal class XrayConfigBuilder(
             "Service route control session is unavailable"
         }
         val effective = if (servicePolicy != null) requireNotNull(serviceRouteSession).apply(config) else config
-        return json.encodeToString(JsonObject.serializer(), geminiAppRouting.apply(effective))
+        return json.encodeToString(JsonObject.serializer(), appAdBlock.apply(geminiAppRouting.apply(effective)))
     }
 
     /**
@@ -448,7 +449,17 @@ internal class XrayConfigBuilder(
                         put("mtu", TUN_MTU)
                     })
                     // Game UDP keeps its IP destination: the relay forwards to addresses only.
-                    put("sniffing", buildJsonObject { put("enabled", false) })
+                    put("sniffing", buildJsonObject {
+                        put("enabled", appAdBlock.enabled)
+                        if (appAdBlock.enabled) {
+                            put("routeOnly", true)
+                            put("destOverride", buildJsonArray {
+                                add(JsonPrimitive("http"))
+                                add(JsonPrimitive("tls"))
+                                add(JsonPrimitive("quic"))
+                            })
+                        }
+                    })
                 })
                 config.routes.forEachIndexed { position, route ->
                     add(buildJsonObject {
@@ -565,7 +576,7 @@ internal class XrayConfigBuilder(
                 })
             })
         }
-        return json.encodeToString(JsonObject.serializer(), result)
+        return json.encodeToString(JsonObject.serializer(), appAdBlock.apply(result))
     }
 
     /**

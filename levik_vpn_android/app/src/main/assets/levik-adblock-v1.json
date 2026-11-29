@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "sequence": 1,
+  "issuedAt": "2026-11-29T10:38:05Z",
+  "expiresAt": "2027-05-28T10:38:05Z",
+  "keyId": "levik-config-p256-v1",
+  "domains": [
+    "afs.googlesyndication.com",
+    "applovin.com",
+    "banners-slb.mobile.yandex.net",
+    "banners.mobile.yandex.net",
+    "googleadservices.com",
+    "pagead46.l.doubleclick.net",
+    "partnerad.l.doubleclick.net",
+    "supersonicads-a.akamaihd.net",
+    "supersonicads.com",
+    "unityads.unity3d.com",
+    "vungle.com"
+  ]
+}

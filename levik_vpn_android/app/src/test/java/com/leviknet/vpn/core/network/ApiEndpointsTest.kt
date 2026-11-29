@@ -26,7 +26,7 @@ class ApiEndpointsTest {
     fun `allow-list fallback wins while public host is blocked and cancels its socket`() {
         val blockedStarted = CountDownLatch(1)
         lateinit var blocked: FakeConnection
-        val endpoints = ApiEndpoints(DEFAULT_API_ORIGIN, probeBudgetNanos = TimeUnit.MILLISECONDS.toNanos(500), openHealthConnection = { url ->
+        val endpoints = ApiEndpoints(DEFAULT_API_ORIGIN, probeBudgetNanos = TimeUnit.SECONDS.toNanos(8), openHealthConnection = { url ->
             when (url.host) {
                 "api.cloudnote-sync.xyz" -> FakeConnection(url) {
                     blockedStarted.countDown()
@@ -47,6 +47,21 @@ class ApiEndpointsTest {
         assertEquals("/api/health", blocked.url.path)
         assertFalse(blocked.instanceFollowRedirects)
         assertEquals(mapOf("Accept" to listOf("application/json")), blocked.requestProperties)
+    }
+
+    @Test(timeout = 5_000)
+    fun `an origin with bad API responses yields to another verified mirror`() {
+        val primary = URL(DEFAULT_API_ORIGIN)
+        val fallback = URL(ServiceEndpoints.ALLOWLIST_API_ORIGIN)
+        val endpoints = ApiEndpoints(DEFAULT_API_ORIGIN, openHealthConnection = { url ->
+            FakeConnection(url, status = { if (url.host in setOf(primary.host, fallback.host)) 200 else 503 })
+        })
+
+        assertEquals(primary, endpoints.resolve())
+        endpoints.invalidate(primary)
+        assertEquals(fallback, endpoints.resolve())
+        endpoints.invalidate(primary) // A late response from an older request cannot evict the fallback.
+        assertEquals(fallback, endpoints.resolve())
     }
 
     @Test(timeout = 5_000)
@@ -98,6 +113,7 @@ class ApiEndpointsTest {
     @Test
     fun `requires a successful bounded JSON health body before trusting an origin`() {
         for ((status, type, body) in listOf(
+            Triple(302, "application/json", """{"ok":true}"""),
             Triple(503, "application/json", """{"ok":true}"""),
             Triple(200, "text/html", """{"ok":true}"""),
             Triple(200, "application/json", "not-json"),

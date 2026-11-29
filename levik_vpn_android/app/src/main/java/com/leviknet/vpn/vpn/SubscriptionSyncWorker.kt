@@ -130,7 +130,7 @@ class SubscriptionSyncWorker(
                 SubscriptionSyncFailureAction.PRESERVE_OFFLINE_PROFILE -> {
                     AppLogger.w(
                         TAG,
-                        "Account session expired during sync; preserving the cached profile and VPN",
+                        "Account sync stopped after an authorization failure",
                     )
                     Result.success()
                 }

@@ -184,7 +184,7 @@ android {
         applicationId = "com.leviknet.vpn"
         minSdk = 26
         targetSdk = 36
-        versionCode = 120
+        versionCode = 121
         versionName = rootProject.version.toString()
 
         buildConfigField("String", "CABINET_BASE_URL", "\"${cabinetBaseUrl.trimEnd('/')}\"")
@@ -759,6 +759,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     add("playImplementation", "org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
     add("playImplementation", "com.google.android.play:integrity:1.6.0")
+    add("playImplementation", "com.google.android.play:app-update:2.1.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

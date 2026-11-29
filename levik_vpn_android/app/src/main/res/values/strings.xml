@@ -10,8 +10,11 @@
     <string name="nav_stats">Stats</string>
     <string name="nav_profile">Profile</string>
     <string name="login_title">Private internet starts here</string>
-    <string name="login_description">Try the VPN for free or connect an existing subscription your preferred way.</string>
+    <string name="login_description">Try Levik VPN for free or sign in to your account.</string>
     <string name="login_try_free">Try for free</string>
+    <string name="login_sign_in">Sign in</string>
+    <string name="update_whats_new_title">What\'s new in %1$s</string>
+    <string name="update_whats_new_summary">Connect from a saved profile while the account refreshes. Block ad domains in selected apps on Android 10 and later. Choose sign-in and privacy options from simpler screens.</string>
     <string name="login_confirm_telegram">Confirm with the Telegram bot</string>
     <string name="login_telegram_privacy_note">The @levikvpnbot chat will open. You do not enter your phone number, password, or login code.</string>
     <string name="login_website">Sign in to your account</string>
@@ -37,8 +40,8 @@
     <string name="trial_mobile_description">Three days of LTE access with a 1 GB limit. One trial per Telegram account.</string>
     <string name="trial_mobile_activate">Activate trial</string>
     <string name="login_expired">The sign-in request expired. Start a new one.</string>
-    <string name="app_data_disclosure_title">Account and device protection</string>
-    <string name="app_data_disclosure_body">Before connecting an account or trial, Levik VPN sends your device label, model, OS and app versions, plus an identifier derived from a non-exportable Android Keystore key. This binds the VPN profile to the device and prevents repeated trial claims. The official Play build also asks Google Play Integrity to verify the app, license, and device integrity; Levik VPN receives those technical verdicts. This does not include your files, messages, or browsing content.</string>
+    <string name="app_data_disclosure_title">Set up Levik VPN</string>
+    <string name="app_data_disclosure_body">To sign in or activate a trial, Levik VPN sends your device name, model, Android and app versions, and an ID derived from an Android Keystore key that stays on your device. This links the VPN profile to your device and prevents repeat trial claims. The Google Play build also receives the results of app, license and device checks from Play Integrity. Your files, messages and browsing content are excluded.</string>
     <string name="app_data_disclosure_accept">Accept and continue</string>
     <string name="app_data_disclosure_decline">Not now</string>
     <string name="status_disconnected">Disconnected</string>
@@ -248,12 +251,13 @@
     <string name="vpn_kill_switch_session">Levik VPN Kill Switch</string>
     <string name="vpn_session_name">Levik VPN — %1$s</string>
     <string name="vpn_disclosure_title">Create a VPN connection</string>
-    <string name="vpn_disclosure_body">Levik VPN will create an encrypted, device-wide VPN tunnel and route non-local network traffic through the selected Levik VPN server while connected. Local, link-local and multicast networks always bypass the tunnel. If direct access to Russian sites is enabled in Settings, matching domains and IP addresses also bypass the VPN. Android will show a persistent VPN notification. The app calculates connection duration and traffic counters locally for status and does not inspect or collect your browsing content.</string>
+    <string name="vpn_disclosure_body">Levik VPN creates an encrypted connection through your selected server. Local, link-local and multicast traffic stays direct, along with sites and apps you exclude in Settings. Android can show the VPN status in notifications. Levik VPN counts connection time and traffic on your device without reading or collecting browsing content.</string>
     <string name="vpn_disclosure_accept">Create VPN</string>
     <string name="vpn_disclosure_decline">Decline</string>
+    <string name="vpn_disclosure_allow_alongside">Allow Levik VPN to set up VPN connections</string>
     <string name="login_denied">The sign-in request was declined.</string>
     <string name="vpn_permission_denied">VPN permission was not granted.</string>
-    <string name="notification_permission_denied">Notification permission is required to keep the VPN active in the background.</string>
+    <string name="notification_permission_denied">Allow notifications to see VPN status and updates.</string>
     <string name="location_permission_denied">Location permission is required to detect the Wi-Fi network name.</string>
     <string name="attestation_unavailable">Device integrity verification is unavailable. Install the official Play build and try again.</string>
     <string name="subscription_updated">Subscription updated.</string>
@@ -274,11 +278,40 @@
 
     <string name="settings_section_general">General</string>
     <string name="settings_section_security">Security &amp; Censorship</string>
-    <string name="settings_section_network">Network &amp; Routing</string>
+    <string name="settings_section_network">VPN mode</string>
+    <string name="settings_advanced_network">Advanced connection settings</string>
+    <string name="settings_section_privacy">Privacy</string>
+    <string name="settings_sites_and_apps">My sites and apps</string>
+    <string name="ad_block_title">Ad blocking by app</string>
+    <string name="ad_block_scope">Stops connections to known ad domains on Android 10 or later. Only traffic through this VPN can be filtered. In Game mode, this means the games you added. Ads on the same domain as app content may still appear.</string>
+    <string name="ad_block_app_bypasses">This app bypasses the current VPN route</string>
+    <string name="ad_block_catalog_unavailable">The verified list is unavailable. Your custom domains still work.</string>
+    <string name="ad_block_off">Off</string>
+    <string name="ad_block_selected">Only in selected apps</string>
+    <string name="ad_block_all_except">In all apps except selected ones</string>
+    <string name="ad_block_choose_apps">Choose apps (%1$d)</string>
+    <string name="ad_block_exclusions">Apps to exclude</string>
+    <string name="ad_block_applications">Apps with ad blocking</string>
+    <string name="ad_block_next_connection">Changes take effect when you reconnect.</string>
+    <string name="ad_block_custom_domains">Custom domains</string>
+    <string name="ad_block_custom_title">Custom domains for %1$s</string>
+    <string name="ad_block_custom_hint">Enter up to 24 domains, one per line.</string>
+    <string name="ad_block_custom_invalid">Check the domains and the limit. You can add lists for up to 32 apps.</string>
+    <string name="settings_apps_routing">App routing</string>
+    <string name="settings_sites_routing">Site routing</string>
+    <string name="settings_sites_counts">%1$d direct · %2$d via VPN</string>
+    <string name="settings_options_expanded">Expanded</string>
+    <string name="settings_options_collapsed">Collapsed</string>
     <string name="settings_section_appearance">Appearance</string>
 
     <string name="routing_preset_title">Routing Mode</string>
     <string name="routing_preset_desc">Choose traffic routing strategy</string>
+    <string name="routing_preset_bypass_short">Smart</string>
+    <string name="routing_preset_global_short">All traffic</string>
+    <string name="routing_preset_mobile_short">Mobile</string>
+    <string name="routing_preset_blocked_short">Blocked sites only</string>
+    <string name="routing_preset_lte_title">LTE (%1$s)</string>
+    <string name="routing_preset_lte_description">Russian mobile carrier allowlists (LTE)</string>
 
     <string name="anti_dpi_title">Anti-DPI / TLS Fragmentation</string>
     <string name="anti_dpi_desc">Fragment packets to bypass DPI censorship firewalls</string>
@@ -336,6 +369,12 @@
     <string name="dns_settings_desc">Configure DNS resolver, DoH encrypted DNS and ad blocking</string>
     <string name="dns_custom_ip_label">Custom Primary DNS IPv4</string>
     <string name="dns_custom_ip_hint">e.g. 1.1.1.1</string>
+    <string name="dns_custom_provider">Custom DNS</string>
+    <string name="dns_cloudflare_description">Fast, private DNS with DoH support</string>
+    <string name="dns_google_description">Global DNS from Google with DoH support</string>
+    <string name="dns_adguard_description">Blocks ads, trackers and phishing through DoH</string>
+    <string name="dns_quad9_description">Protects against malicious websites through DoH</string>
+    <string name="dns_custom_description">Use your own DNS server addresses</string>
     <string name="doh_enable_toggle">Use DNS over HTTPS (DoH)</string>
     <string name="doh_enable_toggle_desc">Encrypt DNS requests to prevent ISP interception</string>
     <string name="doh_custom_url_label">Custom DoH URL</string>
@@ -386,7 +425,8 @@
     <string name="server_badge_regular">Unlimited</string>
     <string name="selected_server_mobile_allowlist">Allow-list bypass</string>
     <string name="selected_server_regular">Regular server</string>
-    <string name="favorite_toggle">Toggle Favorite</string>
+    <string name="favorite_toggle">Add to favorites</string>
+    <string name="favorite_remove">Remove from favorites</string>
     <string name="no_favorite_servers">No favorite servers marked yet</string>
 
     <string name="speedtest_title">Speed Test</string>
@@ -416,6 +456,9 @@
 
     <string name="diagnostics_title">Network Diagnostics</string>
     <string name="diagnostics_btn">Run Diagnostics</string>
+    <string name="diagnostics_description">Check your connection and access to online services.</string>
+    <string name="diagnostics_ip_protected">Protected by LevikVPN</string>
+    <string name="diagnostics_ip_direct">Direct connection without VPN</string>
     <string name="diagnostics_running">Running connectivity tests…</string>
     <string name="diagnostics_report_title">Diagnostic Results</string>
     <string name="diagnostics_share">Share Report</string>
@@ -509,7 +552,7 @@
     <string name="connection_telemetry_decline">Don\'t send</string>
 
     <string name="battery_optimization_title">Background Battery Settings</string>
-    <string name="battery_optimization_desc">Disable battery optimization to keep VPN connected with screen off.</string>
+    <string name="battery_optimization_desc">If Android disconnects the VPN when the screen is off, review its battery settings.</string>
 
     <string name="referral_title">Invite Friends</string>
     <string name="referral_subtitle">Friend gets 20% off first purchase</string>

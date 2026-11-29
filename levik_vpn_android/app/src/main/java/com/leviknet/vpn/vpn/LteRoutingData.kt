@@ -2,7 +2,7 @@ package com.leviknet.vpn.vpn
 
 import android.content.Context
 
-/** Immutable, release-pinned allow-list used only by the system LTE routing profile. */
+/** Bundled fallback for the system LTE routing profile. */
 class LteRoutingData(private val context: Context) {
     val cidrs: List<String> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         readAsset(CIDR_ASSET, ::isValidIpv4Cidr).also { routes ->

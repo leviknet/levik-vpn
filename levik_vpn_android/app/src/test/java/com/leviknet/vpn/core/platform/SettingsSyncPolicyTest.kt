@@ -1,6 +1,7 @@
 package com.leviknet.vpn.core.platform
 
 import com.leviknet.vpn.data.AntiDpiPreset
+import com.leviknet.vpn.data.DnsProvider
 import com.leviknet.vpn.data.RoutingPreset
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -23,6 +24,7 @@ class SettingsSyncPolicyTest {
         antiDpiInterval = "10-20",
         favoriteNodes = "n1142bf5571df2373ffb23",
         sharePresence = true,
+        dnsProvider = DnsProvider.GOOGLE,
     )
 
     @Test
@@ -31,6 +33,22 @@ class SettingsSyncPolicyTest {
         assertEquals(SettingsSyncPolicy.KEYS.toSet(), encoded.keys)
         assertEquals(JsonPrimitive("bypassRu"), encoded[SettingsSyncPolicy.ROUTING_MODE])
         assertEquals(JsonPrimitive(false), encoded[SettingsSyncPolicy.KILL_SWITCH])
+    }
+
+    @Test
+    fun `sync shares supported DNS presets and preserves local-only choices`() {
+        val key = SettingsSyncPolicy.DNS_PROVIDER
+        val google = SettingsSyncPolicy.encode(local)
+        val adguard = SettingsSyncPolicy.encode(local.copy(dnsProvider = DnsProvider.ADGUARD))
+        assertEquals(JsonPrimitive("google"), google[key])
+        assertEquals(DnsProvider.CLOUDFLARE, SettingsSyncPolicy.dnsProvider(JsonPrimitive("cloudflare")))
+        assertEquals(mapOf(key to JsonPrimitive("adguard")), SettingsSyncPolicy.changes(google, adguard))
+        assertFalse(SettingsSyncPolicy.isPortable(key, JsonPrimitive("dns.example")))
+        for (localOnly in listOf(DnsProvider.CUSTOM, DnsProvider.QUAD9, null)) {
+            val values = SettingsSyncPolicy.encode(local.copy(dnsProvider = localOnly))
+            assertFalse(key in values)
+            assertTrue(SettingsSyncPolicy.remotePatch(values, google, emptyMap()).isEmpty())
+        }
     }
 
     @Test

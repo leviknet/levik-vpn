@@ -202,6 +202,7 @@ python3 - \
   "${CHANGELOG_RU_PATH}" \
   "${CHANGELOG_EN_PATH}" <<'PY'
 import json
+import os
 import pathlib
 import sys
 
@@ -230,6 +231,14 @@ payload = {
     "changelogRu": pathlib.Path(changelog_ru_path).read_text(encoding="utf-8").strip(),
     "changelogEn": pathlib.Path(changelog_en_path).read_text(encoding="utf-8").strip(),
 }
+force_update = os.environ.get("LEVIK_DIRECT_FORCE_UPDATE", "false")
+if force_update not in ("true", "false"):
+    raise SystemExit("LEVIK_DIRECT_FORCE_UPDATE must be true or false")
+payload["forceUpdate"] = force_update == "true"
+# Installed Direct releases reject unknown keys in this manifest version.
+# An optional version floor belongs in the separately signed service config.
+if os.environ.get("LEVIK_DIRECT_MIN_SUPPORTED_VERSION_CODE"):
+    raise SystemExit("Set androidUpdateMinVersionCode in the signed service config instead")
 with open(output_path, "w", encoding="utf-8", newline="\n") as output:
     json.dump(payload, output, ensure_ascii=False, indent=2)
     output.write("\n")

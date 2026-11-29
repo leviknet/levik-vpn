@@ -47,6 +47,7 @@ internal class ServiceRouteRuntime(
     private val automatic: SmartAutoLiveConfig? = null,
     effects: ServiceRouteRuntimeEffects? = null,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val candidateAllowed: (ServiceRouteConfig.Candidate) -> Boolean = { true },
     private val report: suspend (ServiceRouteReport) -> Unit,
 ) : AutoCloseable {
     private val effects = effects ?: ServiceRouteControl(config, automatic?.candidates?.map { it.tag }?.toSet().orEmpty()).let { wire ->
@@ -187,7 +188,10 @@ internal class ServiceRouteRuntime(
         }
         val observations = kotlinx.coroutines.coroutineScope {
             val limiter = Semaphore(4)
-            candidates.filter { candidate -> config.policy.exits.any { it.exitId == candidate.exitId && it.state == "enabled" } }.map { candidate -> async {
+            candidates.filter { candidate ->
+                (candidate.exitId == currentMainExitId || candidateAllowed(candidate)) &&
+                    config.policy.exits.any { it.exitId == candidate.exitId && it.state == "enabled" }
+            }.map { candidate -> async {
                 limiter.withPermit {
                     if (!valid(generation, guard)) return@withPermit null
                     val transport = try { effects.probe(candidate) } catch (error: CancellationException) { throw error } catch (_: Exception) { false }
@@ -207,7 +211,8 @@ internal class ServiceRouteRuntime(
 
     private suspend fun updateTargets(indices: List<Int>, generation: Long, guard: () -> Boolean): Boolean {
         val main = automaticMain
-        val alive = health.filterValues { it.alive }.keys
+        val disabled = config.candidates.filter { it.exitId != currentMainExitId && !candidateAllowed(it) }.map { it.exitId }.toSet()
+        val alive = health.filterValues { it.alive }.keys - disabled
         val dnsAlive = alive.filter { dnsHealth[it]?.alive == true }.toMutableSet()
         if (main != null && !automaticHealthy) dnsAlive.remove(main.first)
         if (main != null) currentMainExitId = main.first

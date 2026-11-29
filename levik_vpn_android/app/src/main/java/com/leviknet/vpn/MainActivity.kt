@@ -14,6 +14,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
@@ -28,6 +30,7 @@ import com.leviknet.vpn.core.auth.DeepLinkRouter
 import com.leviknet.vpn.core.drop.DropNotifications
 import com.leviknet.vpn.core.platform.AccountNotices
 import com.leviknet.vpn.core.update.consumeUpdateNotificationIntent
+import com.leviknet.vpn.core.update.DistributionUpdateLauncher
 import com.leviknet.vpn.core.logger.AppLogger
 import com.leviknet.vpn.core.notification.AppIconArtwork
 import com.leviknet.vpn.data.AppIcon
@@ -57,9 +60,7 @@ class MainActivity : ComponentActivity() {
     }
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        viewModel.onNotificationPermissionResult(granted)
-    }
+    ) { _ -> }
     private val locationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -69,6 +70,14 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
         viewModel.onLocationPermissionResult(grants[Manifest.permission.ACCESS_FINE_LOCATION] == true)
+    }
+    private val playUpdateResult: ActivityResultLauncher<IntentSenderRequest> = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result -> playUpdates.onResult(result.resultCode) }
+    private val playUpdates: DistributionUpdateLauncher by lazy { DistributionUpdateLauncher(this, playUpdateResult) }
+
+    internal fun checkForPlayUpdates() {
+        if (BuildConfig.IS_PLAY_DISTRIBUTION) playUpdates.check(manual = true)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -136,6 +145,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.onAppForegrounded()
+        if (BuildConfig.IS_PLAY_DISTRIBUTION) playUpdates.check(manual = false)
     }
 
     override fun onStop() {
@@ -186,14 +196,15 @@ class MainActivity : ComponentActivity() {
             }
             AppEffect.RequestNotificationPermission -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    container.vpnController.state.value.state == com.leviknet.vpn.vpn.VpnConnectionState.CONNECTED &&
+                    !container.settings.notificationPermissionPrompted &&
                     ContextCompat.checkSelfPermission(
                         this,
                         Manifest.permission.POST_NOTIFICATIONS,
                     ) != PackageManager.PERMISSION_GRANTED
                 ) {
+                    container.settings.notificationPermissionPrompted = true
                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                    viewModel.onNotificationPermissionResult(granted = true)
                 }
             }
             AppEffect.RequestLocationPermission -> {

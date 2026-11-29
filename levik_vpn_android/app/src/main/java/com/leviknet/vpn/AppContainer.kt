@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.telephony.TelephonyManager
 import com.leviknet.vpn.core.drop.AndroidDropFolders
 import com.leviknet.vpn.core.drop.ContentDropSources
@@ -22,8 +23,13 @@ import com.leviknet.vpn.core.network.WhitelistMapReporter
 import com.leviknet.vpn.core.network.WhitelistMapWorker
 import com.leviknet.vpn.core.network.WhitelistDetector
 import com.leviknet.vpn.core.platform.AppCatalogPolicy
+import com.leviknet.vpn.core.platform.AppAdBlockCatalogPolicy
+import com.leviknet.vpn.core.platform.AppAdBlockCatalog
 import com.leviknet.vpn.core.platform.AppCatalogStore
 import com.leviknet.vpn.core.platform.SignedCatalog
+import com.leviknet.vpn.core.platform.SignedMirroredAssetStore
+import com.leviknet.vpn.core.platform.SignedRoutingCatalog
+import com.leviknet.vpn.core.platform.SignedRoutingCatalogPolicy
 import com.leviknet.vpn.core.network.createAppAttestationProvider
 import com.leviknet.vpn.core.security.DeviceIdentity
 import com.leviknet.vpn.core.security.HybridProfileDecryptor
@@ -37,6 +43,7 @@ import com.leviknet.vpn.core.telemetry.androidTelemetryClient
 import com.leviknet.vpn.core.telemetry.processExitResolver
 import com.leviknet.vpn.core.update.createAppUpdateManager
 import com.leviknet.vpn.data.AppRepository
+import com.leviknet.vpn.data.AppAdBlockMode
 import com.leviknet.vpn.data.AppSettings
 import com.leviknet.vpn.data.SessionStatus
 import com.leviknet.vpn.data.TrafficHistoryStore
@@ -57,6 +64,7 @@ import com.leviknet.vpn.core.network.NetworkDiagnostics
 import com.leviknet.vpn.core.network.SupportNoteClient
 import com.leviknet.vpn.core.network.supportNoteText
 import java.io.File
+import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +72,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
@@ -141,6 +152,33 @@ class AppContainer(application: Application) {
                 )
             }.getOrNull()
         },
+    )
+
+    internal val appAdBlockCatalog = SignedMirroredAssetStore(
+        file = File(application.noBackupFilesDir, "app-ad-block.json"),
+        name = AppAdBlockCatalogPolicy.FILE_NAME,
+        maxBytes = AppAdBlockCatalogPolicy.MAX_BYTES,
+        verify = { AppAdBlockCatalogPolicy.verify(it.body, it.signature) },
+        sequenceOf = AppAdBlockCatalog::sequence,
+        usableAt = AppAdBlockCatalog::usableAt,
+        builtIn = {
+            runCatching {
+                val name = AppAdBlockCatalogPolicy.FILE_NAME
+                SignedCatalog(
+                    application.assets.open(name).use { it.readBytes() },
+                    application.assets.open("$name.sig").use { it.readBytes() }.decodeToString(),
+                )
+            }.getOrNull()
+        },
+    )
+
+    internal val signedRoutingCatalog = SignedMirroredAssetStore(
+        file = File(application.noBackupFilesDir, "signed-routing.json"),
+        name = SignedRoutingCatalogPolicy.FILE_NAME,
+        maxBytes = SignedRoutingCatalogPolicy.MAX_BYTES,
+        verify = { SignedRoutingCatalogPolicy.verify(it.body, it.signature) },
+        sequenceOf = SignedRoutingCatalog::sequence,
+        usableAt = SignedRoutingCatalog::usableAt,
     )
 
     private val requestSigner = RequestSigner(deviceIdentity)
@@ -234,6 +272,23 @@ class AppContainer(application: Application) {
     )
 
     init {
+        nativeCleanupScope.launch {
+            signedRoutingCatalog.load()
+            val refresh = Duration.ofHours(6)
+            while (true) {
+                signedRoutingCatalog.refreshIfDue(refresh)
+                delay(refresh.toMillis())
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) nativeCleanupScope.launch {
+            appAdBlockCatalog.load()
+            settings.appAdBlock.map { it.mode != AppAdBlockMode.OFF }.distinctUntilChanged().collectLatest { enabled ->
+                if (enabled) while (true) {
+                    appAdBlockCatalog.refreshIfDue(Duration.ofHours(1))
+                    delay(Duration.ofHours(1).toMillis())
+                }
+            }
+        }
         nativeCleanupScope.launch {
             allowlistProbes.load()
             if (APP_CATALOG_ENABLED) appCatalog.load()

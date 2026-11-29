@@ -2,6 +2,8 @@
 <resources>
     <string name="update_title">Обновление приложения</string>
     <string name="update_check_btn">Проверить обновления</string>
+    <string name="update_predownload_title">Скачивать обновления в фоне</string>
+    <string name="update_predownload_desc">Только через сеть без тарификации трафика. Когда обновление будет готово, вы сможете подтвердить установку.</string>
     <string name="update_available_title">Доступно обновление</string>
     <string name="update_downloading_title">Загрузка обновления…</string>
     <string name="update_ready_title">Обновление готово</string>

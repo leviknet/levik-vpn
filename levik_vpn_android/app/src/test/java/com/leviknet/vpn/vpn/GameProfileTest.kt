@@ -1,5 +1,9 @@
 package com.leviknet.vpn.vpn
 
+import com.leviknet.vpn.data.AppAdBlockMode
+import com.leviknet.vpn.data.AppAdBlockSettings
+import com.leviknet.vpn.data.SplitTunnelMode
+
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -19,6 +23,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GameProfileTest {
+    @Test
+    fun `Game filters only selected games and preserves original destinations`() {
+        val config = GameProfile.split(listOf(gameDe, gameFi), access(), includeGame = true).game!!.gameConfig!!
+        val endpoint = GameSidecarEndpoint(40000, "01234567-89ab-cdef-0123-456789abcdef", listOf(40001, 40002), "p".repeat(36))
+        val installed = mapOf(10101 to setOf("app.game"), 10102 to setOf("app.browser"))
+        val policy = AppAdBlockRouting.forOwners(
+            AppAdBlockSettings(mode = AppAdBlockMode.ALL_EXCEPT), setOf("ad.example.com"), installed,
+            SplitTunnelMode.ALLOWED, setOf("app.game"), "app.vpn",
+        )
+        val result = Json.parseToJsonElement(XrayConfigBuilder(Json, appAdBlock = policy).buildGame(config, 42, endpoint)).jsonObject
+        val rule = result.getValue("routing").jsonObject.getValue("rules").jsonArray.first().jsonObject
+        assertEquals("10101", rule.getValue("process").jsonArray.single().jsonPrimitive.content)
+        assertEquals("levik-tun-in", rule.getValue("inboundTag").jsonArray.single().jsonPrimitive.content)
+        val sniffing = result.getValue("inbounds").jsonArray.first().jsonObject.getValue("sniffing").jsonObject
+        assertEquals("true", sniffing.getValue("routeOnly").jsonPrimitive.content)
+        assertEquals("true", sniffing.getValue("enabled").jsonPrimitive.content)
+    }
     private val ordinary = server("ordinary", "198.51.100.1", 443)
     private val gameDe = server("game-de", "203.0.113.10", 8443)
     private val gameFi = server("game-fi", "203.0.113.20", 8443)

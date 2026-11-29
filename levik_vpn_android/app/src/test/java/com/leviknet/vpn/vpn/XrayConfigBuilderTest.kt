@@ -1,6 +1,9 @@
 package com.leviknet.vpn.vpn
 
 import com.leviknet.vpn.data.RoutingPreset
+import com.leviknet.vpn.data.AppAdBlockMode
+import com.leviknet.vpn.data.AppAdBlockSettings
+import com.leviknet.vpn.data.SplitTunnelMode
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -19,6 +22,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class XrayConfigBuilderTest {
+    @Test fun `ad blocking combines exact Android owners with DNS names and preserves unrelated traffic`() {
+        val selected = server("a".repeat(64), "server-a")
+        val profile = PreparedTunnelProfile(1, "profile", "subscription", "2026-07-29T11:59:00Z", servers = listOf(selected))
+        val adBlock = AppAdBlockRouting.forOwners(
+            settings = AppAdBlockSettings(
+                mode = AppAdBlockMode.ALL_EXCEPT,
+                excludedPackages = setOf("app.excluded"),
+                customDomains = mapOf("app.filtered" to setOf("custom.example.com"), "app.shared" to setOf("shared.example.com")),
+            ),
+            domains = setOf("ad.example.com"),
+            owners = mapOf(10101 to setOf("app.filtered"), 10102 to setOf("app.direct"),
+                10103 to setOf("app.shared", "app.excluded"), 10104 to setOf("app.vpn"), 10105 to emptySet()),
+            splitMode = SplitTunnelMode.DISALLOWED,
+            splitPackages = setOf("app.direct"), vpnPackage = "app.vpn",
+        )
+        val plain = json.parseToJsonElement(builder.build(profile, selected.id, 42)).jsonObject
+        val filtered = json.parseToJsonElement(XrayConfigBuilder(json, appAdBlock = adBlock).build(profile, selected.id, 42)).jsonObject
+        val rules = filtered.getValue("routing").jsonObject.getValue("rules").jsonArray
+        val adRules = rules.take(2).map { it.jsonObject }
+        assertEquals(listOf("domain:ad.example.com", "domain:custom.example.com"), adRules.map { it.getValue("domain").jsonArray.single().jsonPrimitive.content })
+        for (rule in adRules) {
+            assertEquals("10101", rule.getValue("process").jsonArray.single().jsonPrimitive.content)
+            assertEquals("levik-tun-in", rule.getValue("inboundTag").jsonArray.single().jsonPrimitive.content)
+            assertEquals("levik-block", rule.getValue("outboundTag").jsonPrimitive.content)
+        }
+        assertEquals(plain.getValue("routing").jsonObject.getValue("rules").jsonArray.toList(), rules.drop(2))
+        assertEquals(plain.getValue("outbounds"), filtered.getValue("outbounds"))
+    }
+
     @Test fun `external TCP-only routes intercept device DNS and use HTTPS through the chosen proxy`() {
         val selected = server("external:" + "a".repeat(64), "external-node-fixture")
         val profile = PreparedTunnelProfile(1, "profile", "subscription", "2026-07-29T11:59:00Z", servers = listOf(selected))

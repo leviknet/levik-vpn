@@ -2,6 +2,8 @@
 <resources>
     <string name="update_title">App Update</string>
     <string name="update_check_btn">Check for updates</string>
+    <string name="update_predownload_title">Download updates in the background</string>
+    <string name="update_predownload_desc">Uses unmetered connections only. You confirm installation when the update is ready.</string>
     <string name="update_available_title">Update Available</string>
     <string name="update_downloading_title">Downloading Update…</string>
     <string name="update_ready_title">Update Ready</string>

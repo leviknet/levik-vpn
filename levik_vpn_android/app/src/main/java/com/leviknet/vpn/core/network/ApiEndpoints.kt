@@ -28,6 +28,7 @@ internal class ApiEndpoints(
     /** Null in production: the hosts come from the signed endpoints document. */
     private val fixed: URL?
     private var selected: URL? = null
+    private var rejectedOrigin: String? = null
     private var verifiedUntilNanos = 0L
 
     init {
@@ -44,7 +45,9 @@ internal class ApiEndpoints(
     }
 
     @Synchronized
-    fun invalidate() {
+    fun invalidate(origin: URL? = null) {
+        if (origin != null && selected?.toString() != origin.toString()) return
+        rejectedOrigin = origin?.toString()
         selected = null
         verifiedUntilNanos = 0L
     }
@@ -74,6 +77,7 @@ internal class ApiEndpoints(
         val futures = mutableListOf<Future<URL?>>()
         val deadline = System.nanoTime() + probeBudgetNanos
         var healthyFallback: URL? = null
+        var preferenceDeadline = deadline
         try {
             candidates.forEach { origin ->
                 val connection = try {
@@ -93,7 +97,7 @@ internal class ApiEndpoints(
                 })
             }
             for (index in futures.indices) {
-                val remaining = deadline - System.nanoTime()
+                val remaining = preferenceDeadline - System.nanoTime()
                 if (remaining <= 0L) break
                 val finished = completion.poll(remaining, TimeUnit.NANOSECONDS) ?: break
                 val origin = try {
@@ -102,10 +106,14 @@ internal class ApiEndpoints(
                     null
                 }
                 if (origin != null) {
-                    if (origin.toString() == ServiceEndpoints.ALLOWLIST_API_ORIGIN) {
+                    val value = origin.toString()
+                    if (value == ServiceEndpoints.ALLOWLIST_API_ORIGIN || value == rejectedOrigin) {
                         // The allow-list ingress shares a forwarding IP. Prefer a reachable
-                        // ordinary origin so normal sign-ins keep their individual IP limits.
-                        healthyFallback = origin
+                        // ordinary origin, and give another mirror a chance after a bad API response.
+                        if (healthyFallback == null || healthyFallback.toString() == rejectedOrigin) {
+                            healthyFallback = origin
+                        }
+                        preferenceDeadline = minOf(preferenceDeadline, System.nanoTime() + FALLBACK_GRACE_NANOS)
                     } else {
                         return rememberVerified(origin)
                     }
@@ -125,6 +133,7 @@ internal class ApiEndpoints(
 
     private fun rememberVerified(origin: URL): URL {
         selected = origin
+        rejectedOrigin = null
         verifiedUntilNanos = nanoTime() + VERIFIED_ORIGIN_TTL_NANOS
         return origin
     }
@@ -160,6 +169,7 @@ internal class ApiEndpoints(
         const val MAX_CONCURRENT_PROBES = 4
         const val MAX_HEALTH_BYTES = 1_024
         const val PROBE_BUDGET_NANOS = 10_000_000_000L
+        const val FALLBACK_GRACE_NANOS = 1_500_000_000L
         const val VERIFIED_ORIGIN_TTL_NANOS = 60_000_000_000L
     }
 }

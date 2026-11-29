@@ -4,10 +4,37 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackgroundUpdateCheckTest {
+    @Test
+    fun `predownload can prepare a previously announced version but not an installed version`() = runTest {
+        val manager = FakeUpdateManager(update(12))
+        val staged = mutableListOf<Int>()
+        suspend fun check() = checkAndNotifyUpdate(
+            manager, 10, 12,
+            notify = { error("Version was already announced") },
+            recordNotifiedVersion = { error("No notification was posted") },
+            predownload = { staged += it.latestVersionCode },
+        )
+        check()
+        manager.update = update(10)
+        check()
+        assertEquals(listOf(12), staged)
+        assertEquals(UpdateState.Idle, manager.state.value)
+    }
+
+    @Test
+    fun `a VPN cannot make an unknown or metered physical connection eligible`() {
+        assertTrue(canPredownloadOnNetwork(true, null))
+        assertTrue(canPredownloadOnNetwork(true, listOf(true)))
+        assertFalse(canPredownloadOnNetwork(false, null))
+        assertFalse(canPredownloadOnNetwork(true, emptyList()))
+        assertFalse(canPredownloadOnNetwork(true, listOf(true, false)))
+    }
+
     @Test
     fun `new verified release notifies once and later release notifies again`() = runTest {
         val manager = FakeUpdateManager(update(12))

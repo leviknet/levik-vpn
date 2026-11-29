@@ -1,6 +1,7 @@
 package com.leviknet.vpn.core.update
 
 import android.content.Context
+import com.leviknet.vpn.core.network.ServiceEndpoints
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.OutputStream
@@ -8,6 +9,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import kotlin.math.min
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -178,6 +180,7 @@ internal class DirectReleaseClient(
 ) {
     private val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
     private val signatureVerifier = DetachedSignatureVerifier(publicKeyBase64)
+    @Volatile private var preferredReleaseOrigin: String? = null
 
     fun lookupLatestStableRelease(silent: Boolean): ReleaseLookupResult {
         val now = nowMillis()
@@ -191,90 +194,79 @@ internal class DirectReleaseClient(
         }
 
         return try {
-            val response = request(
-                url = RELEASE_FEED_URL,
-                headers = mapOf("Accept" to JSON_ACCEPT),
-                maxBytes = MAX_RELEASE_RESPONSE_BYTES,
-                allowedHosts = RELEASE_HOSTS,
-                allowRedirects = false,
-            )
-            if (response.statusCode != HttpURLConnection.HTTP_OK) {
-                throw ReleaseHttpException(
-                    statusCode = response.statusCode,
-                    retryAfterSeconds = response.retryAfterSeconds,
-                    rateLimitResetEpochSeconds = response.rateLimitResetEpochSeconds,
+            val release = withReleaseMirror { origin ->
+                val body = request(
+                    url = releaseMirrorUri(RELEASE_FEED_URL, origin),
+                    accept = JSON_ACCEPT,
+                    maxBytes = MAX_RELEASE_RESPONSE_BYTES,
+                )
+                val signature = request(
+                    url = releaseMirrorUri(RELEASE_FEED_SIGNATURE_URL, origin),
+                    accept = "application/octet-stream",
+                    maxBytes = UpdateManifestVerifier.MAX_SIGNATURE_FILE_BYTES,
+                )
+                signatureVerifier.verify(body, signature, "Direct release feed")
+                DirectReleaseParser.parseLatestStableRelease(
+                    body = body,
+                    json = json,
+                    nowEpochSeconds = now / 1000,
+                    minimumVersionCode = preferences.getInt(KEY_HIGHEST_VERIFIED_VERSION_CODE, 0),
                 )
             }
-            val body = requireNotNull(response.body)
-            val signatureResponse = request(
-                url = RELEASE_FEED_SIGNATURE_URL,
-                headers = mapOf("Accept" to "application/octet-stream"),
-                maxBytes = UpdateManifestVerifier.MAX_SIGNATURE_FILE_BYTES,
-                allowedHosts = RELEASE_HOSTS,
-                allowRedirects = false,
-            )
-            if (signatureResponse.statusCode != HttpURLConnection.HTTP_OK) {
-                throw ReleaseHttpException(
-                    statusCode = signatureResponse.statusCode,
-                    retryAfterSeconds = signatureResponse.retryAfterSeconds,
-                    rateLimitResetEpochSeconds = signatureResponse.rateLimitResetEpochSeconds,
-                )
-            }
-            signatureVerifier.verify(
-                body,
-                requireNotNull(signatureResponse.body),
-                "Direct release feed",
-            )
-
-            val release = DirectReleaseParser.parseLatestStableRelease(
-                body = body,
-                json = json,
-                nowEpochSeconds = now / 1000,
-                minimumVersionCode = preferences.getInt(KEY_HIGHEST_VERIFIED_VERSION_CODE, 0),
-            )
             recordSuccess(now)
             release?.let(ReleaseLookupResult::Found) ?: ReleaseLookupResult.NoStableRelease
         } catch (error: ReleaseHttpException) {
             recordHttpFailure(error, now)
             ReleaseLookupResult.Unavailable(httpFailureMessage(error.statusCode), error)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             recordTransientFailure(now)
             ReleaseLookupResult.Unavailable("Unable to check for updates. Check your connection and try again.", error)
         }
     }
 
-    fun fetchReleaseAsset(url: String, maxBytes: Int): ByteArray {
+    fun <T> withReleaseMirror(load: (String) -> T): T {
+        val origins = releaseOrigins(ServiceEndpoints.current().updateOrigins, preferredReleaseOrigin)
+        var firstFailure: Exception? = null
+        for (origin in origins) {
+            try {
+                return load(origin).also { preferredReleaseOrigin = origin }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: UpdateNotNewerException) {
+                throw error
+            } catch (error: Exception) {
+                if (firstFailure == null) firstFailure = error
+            }
+        }
+        throw firstFailure ?: IOException("No trusted update mirror is configured")
+    }
+
+    fun fetchReleaseAsset(url: String, maxBytes: Int, origin: String): ByteArray {
         UpdateManifestVerifier.requireDirectReleaseAssetUrl(
             value = url,
             expectedSuffix = if (url.endsWith(SIGNATURE_ASSET_NAME)) SIGNATURE_ASSET_NAME else MANIFEST_ASSET_NAME,
         )
-        val response = request(
-            url = url,
-            headers = mapOf("Accept" to "application/octet-stream"),
+        return request(
+            url = releaseMirrorUri(url, origin),
+            accept = "application/octet-stream",
             maxBytes = maxBytes,
-            allowedHosts = RELEASE_HOSTS,
-            allowRedirects = false,
         )
-        if (response.statusCode !in 200..299) {
-            throw ReleaseHttpException(
-                statusCode = response.statusCode,
-                retryAfterSeconds = response.retryAfterSeconds,
-                rateLimitResetEpochSeconds = response.rateLimitResetEpochSeconds,
-            )
-        }
-        return requireNotNull(response.body)
     }
 
     fun downloadReleaseAsset(
         url: String,
         expectedSize: Long,
         output: OutputStream,
+        origin: String,
         onProgress: (downloadedBytes: Long) -> Unit,
     ) {
         UpdateManifestVerifier.requireDirectReleaseAssetUrl(url, expectedSuffix = ".apk")
-        var current = mirrorUri(URI(url))
+        var current = releaseMirrorUri(url, origin)
+        val mirrorHost = current.host
         repeat(MAX_REDIRECTS + 1) { redirectCount ->
-            if (!isAllowedApkDownloadUri(current)) {
+            if (!isAllowedApkDownloadUri(current, mirrorHost)) {
                 throw IOException("APK download origin is not allowed")
             }
             val connection = (URL(current.toASCIIString()).openConnection() as HttpURLConnection).apply {
@@ -349,68 +341,32 @@ internal class DirectReleaseClient(
         }
     }
 
-    private fun request(
-        url: String,
-        headers: Map<String, String>,
-        maxBytes: Int,
-        allowedHosts: Set<String>,
-        allowRedirects: Boolean,
-    ): HttpResponse {
-        var current = mirrorUri(URI(url))
-        repeat(MAX_REDIRECTS + 1) { redirectCount ->
-            validateHttpsOrigin(current, allowedHosts)
-            val connection = (URL(current.toASCIIString()).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                instanceFollowRedirects = false
-                useCaches = false
-                setRequestProperty("User-Agent", USER_AGENT)
-                headers.forEach { (name, value) -> setRequestProperty(name, value) }
-            }
-            try {
-                val status = connection.responseCode
-                if (status in REDIRECT_STATUS_CODES) {
-                    if (!allowRedirects || redirectCount == MAX_REDIRECTS) {
-                        throw IOException("Unexpected or excessive HTTPS redirect")
-                    }
-                    val location = connection.getHeaderField("Location")
-                        ?: throw IOException("HTTPS redirect is missing Location")
-                    current = current.resolve(location)
-                    return@repeat
-                }
-                val contentLength = connection.contentLengthLong
-                if (contentLength > maxBytes) {
-                    throw IOException("HTTP response exceeds the allowed size")
-                }
-                val body = if (status == HttpURLConnection.HTTP_NOT_MODIFIED) {
-                    null
-                } else if (status in 200..299) {
-                    connection.inputStream.use { input -> readBounded(input, maxBytes) }
-                } else {
-                    null
-                }
-                return HttpResponse(
+    private fun request(url: URI, accept: String, maxBytes: Int): ByteArray {
+        val connection = (URL(url.toASCIIString()).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = METADATA_CONNECT_TIMEOUT_MS
+            readTimeout = METADATA_READ_TIMEOUT_MS
+            instanceFollowRedirects = false
+            useCaches = false
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Accept", accept)
+        }
+        try {
+            val status = connection.responseCode
+            if (status != HttpURLConnection.HTTP_OK) {
+                throw ReleaseHttpException(
                     statusCode = status,
-                    body = body,
                     retryAfterSeconds = connection.getHeaderField("Retry-After")?.toLongOrNull(),
                     rateLimitResetEpochSeconds = connection.getHeaderField("X-RateLimit-Reset")?.toLongOrNull(),
                 )
-            } finally {
-                connection.disconnect()
             }
+            if (connection.contentLengthLong > maxBytes) {
+                throw IOException("HTTP response exceeds the allowed size")
+            }
+            return connection.inputStream.use { input -> readBounded(input, maxBytes) }
+        } finally {
+            connection.disconnect()
         }
-        throw IOException("Too many HTTPS redirects")
-    }
-
-    private fun validateHttpsOrigin(uri: URI, allowedHosts: Set<String>) {
-        val valid = uri.scheme == "https" &&
-            uri.host in allowedHosts &&
-            uri.port in setOf(-1, 443) &&
-            uri.rawUserInfo == null &&
-            uri.rawQuery == null &&
-            uri.rawFragment == null
-        if (!valid) throw IOException("HTTPS origin is not allowed")
     }
 
     private fun readBounded(input: java.io.InputStream, maxBytes: Int): ByteArray {
@@ -468,13 +424,6 @@ internal class DirectReleaseClient(
         else -> "Update service is temporarily unavailable."
     }
 
-    private data class HttpResponse(
-        val statusCode: Int,
-        val body: ByteArray?,
-        val retryAfterSeconds: Long?,
-        val rateLimitResetEpochSeconds: Long?,
-    )
-
     companion object {
         const val RELEASE_FEED_URL =
             "https://leviknet.org/downloads/android/stable/latest.json"
@@ -484,12 +433,16 @@ internal class DirectReleaseClient(
         const val SIGNATURE_ASSET_NAME = "update.json.sig"
 
         private val RELEASE_HOSTS = setOf("leviknet.com", "leviknet.org")
-        internal fun mirrorUri(uri: URI): URI = if (uri.host == "leviknet.com" &&
-            uri.scheme == "https" && uri.port in setOf(-1, 443) && uri.rawUserInfo == null &&
-            uri.rawQuery == null && uri.rawFragment == null && uri.rawPath.startsWith("/downloads/android/stable/")) {
-            URI("https://leviknet.org${uri.rawPath}")
-        } else uri
-        internal fun isAllowedApkDownloadUri(uri: URI): Boolean {
+        private const val CANONICAL_RELEASE_ORIGIN = "https://leviknet.org"
+
+        internal fun releaseOrigins(signed: List<String>, preferred: String?): List<String> {
+            val known = (listOf(CANONICAL_RELEASE_ORIGIN) + signed).distinct()
+            return (listOfNotNull(preferred?.takeIf(known::contains)) + known).distinct()
+        }
+
+        internal fun releaseMirrorUri(url: String, origin: String): URI = URI(origin + URI(url).rawPath)
+
+        internal fun isAllowedApkDownloadUri(uri: URI, mirrorHost: String? = null): Boolean {
             val hasValidOrigin = uri.scheme == "https" &&
                 uri.port in setOf(-1, 443) &&
                 uri.rawUserInfo == null &&
@@ -497,7 +450,7 @@ internal class DirectReleaseClient(
             if (!hasValidOrigin) return false
 
             return when (uri.host) {
-                in RELEASE_HOSTS -> uri.rawQuery == null &&
+                in RELEASE_HOSTS + mirrorHost -> uri.host != null && uri.rawQuery == null &&
                     uri.rawPath.startsWith("/downloads/android/stable/") &&
                     uri.rawPath.endsWith(".apk")
                 "github.com" -> uri.rawQuery == null &&
@@ -511,8 +464,9 @@ internal class DirectReleaseClient(
         }
         private const val JSON_ACCEPT = "application/json"
         private const val USER_AGENT = "LevikVPN-Android-Direct"
+        private const val METADATA_CONNECT_TIMEOUT_MS = 4_000
+        private const val METADATA_READ_TIMEOUT_MS = 8_000
         private const val CONNECT_TIMEOUT_MS = 15_000
-        private const val READ_TIMEOUT_MS = 30_000
         private const val APK_READ_TIMEOUT_MS = 60_000
         private const val MAX_REDIRECTS = 4
         private const val MAX_RELEASE_RESPONSE_BYTES = 1024 * 1024

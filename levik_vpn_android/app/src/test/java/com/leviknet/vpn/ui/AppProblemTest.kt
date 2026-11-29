@@ -3,6 +3,7 @@ package com.leviknet.vpn.ui
 import com.leviknet.vpn.BuildConfig
 import com.leviknet.vpn.core.network.*
 import com.leviknet.vpn.data.canUseCachedProfileAfter
+import com.leviknet.vpn.data.isCachedProfileAccessDenied
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
@@ -111,7 +112,11 @@ class AppProblemTest {
         assertTrue(canUseCachedProfileAfter(ApiException.Rejected("temporarily_unavailable", true, 503)))
         assertFalse(canUseCachedProfileAfter(ApiException.Rejected("device_limit_reached", false, 409)))
         assertFalse(canUseCachedProfileAfter(ApiException.Rejected("subscription_not_found", false, 404)))
-        assertFalse(canUseCachedProfileAfter(ApiException.InvalidResponse("invalid")))
+        assertTrue(canUseCachedProfileAfter(ApiException.InvalidResponse("invalid")))
+        assertFalse(isCachedProfileAccessDenied(ApiException.InvalidResponse("invalid")))
+        assertTrue(isCachedProfileAccessDenied(ApiException.Unauthorized()))
+        assertTrue(isCachedProfileAccessDenied(ApiException.Rejected("subscription_expired", false, 403)))
+        assertTrue(isCachedProfileAccessDenied(ApiException.Rejected("device_revoked", false, 403)))
     }
 
     private fun subscription() = SubscriptionSummary(

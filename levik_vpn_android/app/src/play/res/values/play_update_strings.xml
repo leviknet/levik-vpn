@@ -1,0 +1,5 @@
+<resources>
+    <string name="play_update_check">Check for updates in Google Play</string>
+    <string name="play_update_current">Levik VPN is up to date.</string>
+    <string name="play_update_unavailable">Could not start the update. Check Google Play and try again.</string>
+</resources>

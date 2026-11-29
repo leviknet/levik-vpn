@@ -10,8 +10,11 @@
     <string name="nav_stats">Статистика</string>
     <string name="nav_profile">Профиль</string>
     <string name="login_title">Приватный интернет начинается здесь</string>
-    <string name="login_description">Попробуйте VPN бесплатно или подключите существующую подписку удобным способом.</string>
+    <string name="login_description">Попробуйте Levik VPN бесплатно или войдите в свой аккаунт.</string>
     <string name="login_try_free">Попробовать бесплатно</string>
+    <string name="login_sign_in">Войти</string>
+    <string name="update_whats_new_title">Что нового в %1$s</string>
+    <string name="update_whats_new_summary">VPN подключается по сохранённому профилю, пока данные аккаунта обновляются. На Android 10 и новее можно блокировать рекламные домены в выбранных приложениях. Вход и настройки приватности стали проще.</string>
     <string name="login_confirm_telegram">Подтвердить через Telegram-бота</string>
     <string name="login_telegram_privacy_note">Откроется бот @levikvpnbot. Номер телефона, пароль и код входа вводить не нужно.</string>
     <string name="login_website">Войти в личный кабинет</string>
@@ -37,8 +40,8 @@
     <string name="trial_mobile_description">LTE-доступ на 3 дня с лимитом 1 ГБ. Один пробный период на Telegram-аккаунт.</string>
     <string name="trial_mobile_activate">Активировать пробный период</string>
     <string name="login_expired">Запрос на вход истёк. Создайте новый.</string>
-    <string name="app_data_disclosure_title">Защита аккаунта и устройства</string>
-    <string name="app_data_disclosure_body">Перед подключением аккаунта или пробного доступа Levik VPN отправляет название и модель устройства, версии ОС и приложения, а также идентификатор, вычисленный из неэкспортируемого ключа Android Keystore. Эти данные нужны для привязки VPN-профиля к устройству и защиты от повторного получения пробного периода. Официальная версия из Google Play также запрашивает у Google Play Integrity технические результаты проверки приложения, лицензии и целостности устройства. Файлы, сообщения и содержимое посещаемых страниц не передаются.</string>
+    <string name="app_data_disclosure_title">Настройка Levik VPN</string>
+    <string name="app_data_disclosure_body">Для входа или пробного периода Levik VPN отправляет название и модель устройства, версии Android и приложения, а также идентификатор на основе ключа Android Keystore. Сам ключ остаётся на устройстве. Эти данные привязывают профиль VPN к устройству и защищают от повторной активации пробного периода. Версия из Google Play также получает от Play Integrity результаты проверки приложения, лицензии и устройства. Файлы, сообщения и содержимое страниц не передаются.</string>
     <string name="app_data_disclosure_accept">Принять и продолжить</string>
     <string name="app_data_disclosure_decline">Не сейчас</string>
     <string name="status_disconnected">Отключено</string>
@@ -248,12 +251,13 @@
     <string name="vpn_kill_switch_session">Levik VPN Kill Switch</string>
     <string name="vpn_session_name">Levik VPN — %1$s</string>
     <string name="vpn_disclosure_title">Создание VPN-подключения</string>
-    <string name="vpn_disclosure_body">Levik VPN создаст зашифрованный VPN-туннель для всего устройства и во время подключения будет направлять внешний сетевой трафик через выбранный сервер Levik VPN. Локальные, link-local и multicast-сети всегда обходят туннель. Если в настройках включён прямой доступ к российским сайтам, соответствующие домены и IP-адреса также будут обходить VPN. Android покажет постоянное уведомление о работе VPN. Длительность подключения и счётчики трафика приложение рассчитывает локально для статуса и не анализирует содержимое посещаемых страниц.</string>
+    <string name="vpn_disclosure_body">Levik VPN создаёт зашифрованное подключение через выбранный сервер. Локальные, link-local и multicast-сети идут напрямую, как и сайты и приложения, исключённые в настройках. Android может показывать статус VPN в уведомлениях. Levik VPN считает время подключения и объём трафика на устройстве без чтения или сбора содержимого страниц.</string>
     <string name="vpn_disclosure_accept">Создать VPN</string>
     <string name="vpn_disclosure_decline">Отказаться</string>
+    <string name="vpn_disclosure_allow_alongside">Разрешить Levik VPN создавать VPN-подключения</string>
     <string name="login_denied">Запрос на вход отклонён.</string>
     <string name="vpn_permission_denied">Разрешение на VPN не предоставлено.</string>
-    <string name="notification_permission_denied">Разрешите уведомления, чтобы VPN продолжал работать в фоне.</string>
+    <string name="notification_permission_denied">Разрешите уведомления, чтобы видеть статус VPN и сообщения об обновлениях.</string>
     <string name="location_permission_denied">Доступ к геолокации нужен для определения имени Wi-Fi сети.</string>
     <string name="attestation_unavailable">Проверка целостности устройства недоступна. Установите официальную версию из Google Play и повторите попытку.</string>
     <string name="subscription_updated">Подписка обновлена.</string>
@@ -274,10 +278,39 @@
 
     <string name="settings_section_general">Основные</string>
     <string name="settings_section_security">Безопасность и обход блокировок</string>
-    <string name="settings_section_network">Сеть и маршрутизация</string>
+    <string name="settings_section_network">Режим работы</string>
+    <string name="settings_advanced_network">Дополнительные настройки подключения</string>
+    <string name="settings_section_privacy">Приватность</string>
+    <string name="settings_sites_and_apps">Мои сайты и приложения</string>
+    <string name="ad_block_title">Блокировка рекламы в приложениях</string>
+    <string name="ad_block_scope">Блокирует соединения с известными рекламными доменами на Android 10 и новее. Фильтруется только трафик через этот VPN. В режиме «Игры» это добавленные вами игры. Если реклама загружается с того же домена, что и содержимое приложения, она может остаться.</string>
+    <string name="ad_block_app_bypasses">Приложение обходит VPN в текущем режиме</string>
+    <string name="ad_block_catalog_unavailable">Проверенный список пока недоступен. Ваши домены продолжат работать.</string>
+    <string name="ad_block_off">Выключено</string>
+    <string name="ad_block_selected">Только в выбранных приложениях</string>
+    <string name="ad_block_all_except">Во всех, кроме выбранных</string>
+    <string name="ad_block_choose_apps">Выбрать приложения (%1$d)</string>
+    <string name="ad_block_exclusions">Приложения без фильтрации</string>
+    <string name="ad_block_applications">Приложения с блокировкой рекламы</string>
+    <string name="ad_block_next_connection">Изменения применятся при следующем подключении.</string>
+    <string name="ad_block_custom_domains">Свои домены</string>
+    <string name="ad_block_custom_title">Свои домены для %1$s</string>
+    <string name="ad_block_custom_hint">Введите до 24 доменов, по одному в строке.</string>
+    <string name="ad_block_custom_invalid">Проверьте домены и лимит. Можно добавить списки для 32 приложений.</string>
+    <string name="settings_apps_routing">Маршруты приложений</string>
+    <string name="settings_sites_routing">Маршруты сайтов</string>
+    <string name="settings_sites_counts">%1$d напрямую · %2$d через VPN</string>
+    <string name="settings_options_expanded">Развёрнуто</string>
+    <string name="settings_options_collapsed">Свёрнуто</string>
     <string name="settings_section_appearance">Внешний вид</string>
 
     <string name="routing_preset_title">Режим маршрутизации</string>
+    <string name="routing_preset_bypass_short">Умный</string>
+    <string name="routing_preset_global_short">Весь трафик</string>
+    <string name="routing_preset_mobile_short">Мобильный</string>
+    <string name="routing_preset_blocked_short">Только заблокированные сайты</string>
+    <string name="routing_preset_lte_title">LTE (%1$s)</string>
+    <string name="routing_preset_lte_description">Белые списки мобильных операторов РФ (LTE)</string>
     <string name="routing_preset_desc">Правило распределения трафика (Global, Обход РФ, Только заблокированное)</string>
 
     <string name="anti_dpi_title">Анти-DPI / Фрагментация TLS</string>
@@ -333,6 +366,12 @@
     <string name="split_tunnel_clipboard_error">Не удалось скопировать или импортировать имена пакетов. Попробуйте ещё раз.</string>
 
     <string name="dns_settings_title">DNS-провайдер и DoH</string>
+    <string name="dns_custom_provider">Пользовательский DNS</string>
+    <string name="dns_cloudflare_description">Быстрый и приватный DNS с поддержкой DoH</string>
+    <string name="dns_google_description">Глобальный DNS от Google с поддержкой DoH</string>
+    <string name="dns_adguard_description">Блокирует рекламу, трекеры и фишинг через DoH</string>
+    <string name="dns_quad9_description">Защищает от вредоносных сайтов через DoH</string>
+    <string name="dns_custom_description">Использовать собственные адреса DNS-серверов</string>
     <string name="dns_settings_desc">Настройка DNS, шифрование DoH и блокировка рекламы</string>
     <string name="dns_custom_ip_label">Пользовательский IPv4 DNS</string>
     <string name="dns_custom_ip_hint">например, 1.1.1.1</string>
@@ -387,6 +426,7 @@
     <string name="selected_server_mobile_allowlist">Обход белых списков</string>
     <string name="selected_server_regular">Обычный сервер</string>
     <string name="favorite_toggle">В избранное</string>
+    <string name="favorite_remove">Убрать из избранного</string>
     <string name="no_favorite_servers">Нет серверов в избранном</string>
 
     <string name="speedtest_title">Тест скорости канала</string>
@@ -416,6 +456,9 @@
 
     <string name="diagnostics_title">Диагностика сети</string>
     <string name="diagnostics_btn">Проверить сеть</string>
+    <string name="diagnostics_description">Проверьте подключение и доступ к интернет-сервисам.</string>
+    <string name="diagnostics_ip_protected">Соединение защищено LevikVPN</string>
+    <string name="diagnostics_ip_direct">Прямое соединение без VPN</string>
     <string name="diagnostics_running">Выполняется проверка сервисов…</string>
     <string name="diagnostics_report_title">Результаты диагностики</string>
     <string name="diagnostics_share">Поделиться отчётом</string>
@@ -509,7 +552,7 @@
     <string name="connection_telemetry_decline">Не отправлять</string>
 
     <string name="battery_optimization_title">Работа в фоне (Батарея)</string>
-    <string name="battery_optimization_desc">Отключить оптимизацию батареи для стабильной работы VPN при выключенном экране.</string>
+    <string name="battery_optimization_desc">Проверьте настройки батареи, если Android отключает VPN при выключенном экране.</string>
 
     <string name="referral_title">Приглашай друзей</string>
     <string name="referral_subtitle">Другу — 20% скидка на всю 1-ю покупку</string>

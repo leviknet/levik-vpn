@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -54,6 +55,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -62,6 +64,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledIconButton
@@ -165,6 +168,8 @@ import com.leviknet.vpn.data.DnsProvider
 import com.leviknet.vpn.data.RoutingPreset
 import com.leviknet.vpn.data.SessionStatus
 import com.leviknet.vpn.data.SplitTunnelMode
+import com.leviknet.vpn.data.AppAdBlockMode
+import com.leviknet.vpn.data.AppAdBlockSettings
 import com.leviknet.vpn.data.SplitTunnelPackageList
 import com.leviknet.vpn.data.AppIcon
 import com.leviknet.vpn.data.ThemeMode
@@ -231,6 +236,9 @@ fun LevikVpnApp(viewModel: AppViewModel) {
     var showPauseDialog by remember { mutableStateOf(false) }
     var showAntiDpiDialog by remember { mutableStateOf(false) }
     var showSplitTunnelDialog by remember { mutableStateOf(false) }
+    var showAdBlockDialog by rememberSaveable { mutableStateOf(false) }
+    var showAdBlockApps by rememberSaveable { mutableStateOf(false) }
+    var editAdBlockPackage by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingInstalledAppsAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showAppSelectorDialog by remember { mutableStateOf(false) }
     var showGameDialog by remember { mutableStateOf(false) }
@@ -415,6 +423,13 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                             viewModel.loadInstalledApps(context.packageManager)
                             showSplitTunnelDialog = true
                         }
+                    },
+                    onOpenAdBlock = {
+                        val open = {
+                            viewModel.loadInstalledApps(context.packageManager)
+                            showAdBlockDialog = true
+                        }
+                        if (viewModel.hasInstalledAppsConsent()) open() else pendingInstalledAppsAction = open
                     },
                     onOpenGame = {
                         if (!viewModel.hasInstalledAppsConsent()) {
@@ -637,24 +652,38 @@ fun LevikVpnApp(viewModel: AppViewModel) {
     )
 
     if (state.showAppDataDisclosure) {
+        var allowVpn by rememberSaveable { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = viewModel::declineAppDataDisclosure,
             title = { Text(stringResource(R.string.app_data_disclosure_title)) },
             text = {
-                Column {
+                Column(
+                    modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Text(
                         text = stringResource(R.string.app_data_disclosure_body),
-                        modifier = Modifier
-                            .heightIn(max = 360.dp)
-                            .verticalScroll(rememberScrollState()),
                     )
+                    if (state.offerVpnDisclosureWithData) {
+                        HorizontalDivider()
+                        Text(stringResource(R.string.vpn_disclosure_body))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .toggleable(allowVpn, role = Role.Checkbox, onValueChange = { allowVpn = it }),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Checkbox(checked = allowVpn, onCheckedChange = null)
+                            Text(stringResource(R.string.vpn_disclosure_allow_alongside))
+                        }
+                    }
                     TextButton(onClick = viewModel::openPrivacyPolicy) {
                         Text(stringResource(R.string.profile_privacy_policy))
                     }
                 }
             },
             confirmButton = {
-                Button(onClick = viewModel::acceptAppDataDisclosure) {
+                Button(onClick = { viewModel.acceptAppDataDisclosure(allowVpn) }) {
                     Text(stringResource(R.string.app_data_disclosure_accept))
                 }
             },
@@ -838,6 +867,62 @@ fun LevikVpnApp(viewModel: AppViewModel) {
         )
     }
 
+    if (showAdBlockDialog) {
+        AdBlockModeDialog(
+            settings = state.appAdBlock,
+            catalogAvailable = state.adBlockCatalogAvailable,
+            onModeSelected = viewModel::setAppAdBlockMode,
+            onSelectApps = { showAdBlockApps = true },
+            onDismiss = { showAdBlockDialog = false },
+        )
+    }
+
+    if (showAdBlockApps) {
+        val game = (state.vpn.engine ?: state.profile?.servers?.firstOrNull { it.id == displayedServerId(state) }?.engine) ==
+            TunnelEngineKind.LEVIK_GAME
+        val (mode, routedPackages) = if (game) SplitTunnelMode.ALLOWED to state.gamePackages else
+            com.leviknet.vpn.vpn.withAccountDirectApps(
+                state.splitTunnelMode, state.splitTunnelPackages,
+                if (BuildConfig.IS_PLAY_DISTRIBUTION) emptyList() else state.profile?.directApps.orEmpty(),
+            )
+        AppSelectorDialog(
+            apps = state.installedApps,
+            selectedPackages = state.appAdBlock.packages,
+            onTogglePackage = viewModel::toggleAppAdBlockPackage,
+            onImportPackages = viewModel::importAppAdBlockPackages,
+            onDismiss = { showAdBlockApps = false },
+            title = stringResource(
+                if (state.appAdBlock.mode == AppAdBlockMode.ALL_EXCEPT) R.string.ad_block_exclusions else R.string.ad_block_applications,
+            ),
+            note = stringResource(R.string.ad_block_scope),
+            appDetail = { item ->
+                if (state.appAdBlock.includes(item.packageName)) {
+                    if (!com.leviknet.vpn.core.platform.AppCatalogPolicy.goesThroughVpn(mode, routedPackages, item.packageName)) {
+                        Text(
+                            stringResource(R.string.ad_block_app_bypasses),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    TextButton(onClick = { editAdBlockPackage = item.packageName }) {
+                        Text(stringResource(R.string.ad_block_custom_domains))
+                    }
+                }
+            },
+        )
+    }
+
+    editAdBlockPackage?.let { packageName ->
+        AdBlockDomainsDialog(
+            app = state.installedApps.firstOrNull { it.packageName == packageName }?.label ?: packageName,
+            stored = state.appAdBlock.customDomains[packageName].orEmpty(),
+            onSave = { input ->
+                viewModel.setCustomAdBlockDomains(packageName, input).also { if (it) editAdBlockPackage = null }
+            },
+            onDismiss = { editAdBlockPackage = null },
+        )
+    }
+
     val gameConfig = state.profile?.servers?.firstOrNull { it.engine == TunnelEngineKind.LEVIK_GAME }?.gameConfig
     if (showGameDialog && gameConfig != null) {
         val gameConnected = state.vpn.state == VpnConnectionState.CONNECTED && state.vpn.engine == TunnelEngineKind.LEVIK_GAME
@@ -996,6 +1081,26 @@ fun LevikVpnApp(viewModel: AppViewModel) {
         onDownload = viewModel::downloadAndInstallUpdate,
         onDismiss = viewModel::dismissUpdateDialog,
     )
+
+    val installedNotes = state.installedReleaseNotes
+    if (installedNotes != null && state.updateState == com.leviknet.vpn.core.update.UpdateState.Idle &&
+        state.session != SessionStatus.Loading && state.login == LoginUiState.Idle &&
+        !state.showAppDataDisclosure && !state.showVpnDisclosure && state.problem == null &&
+        state.optionalDataDisclosure == null && pendingInstalledAppsAction == null && !shouldShowConnectionTelemetryNotice(state)
+    ) {
+        val language = LocalConfiguration.current.locales[0].language
+        AlertDialog(
+            onDismissRequest = viewModel::dismissInstalledReleaseNotes,
+            title = { Text(stringResource(R.string.update_whats_new_title, BuildConfig.VERSION_NAME)) },
+            text = {
+                Text(
+                    installedNotes.localized(language) ?: stringResource(R.string.update_whats_new_summary),
+                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = { Button(onClick = viewModel::dismissInstalledReleaseNotes) { Text(stringResource(R.string.close)) } },
+        )
+    }
 
     val liveDeviceSubscription = state.account?.subscriptions
         ?.firstOrNull { it.uuid == selectedSubscriptionForDevices?.uuid }
@@ -1324,6 +1429,7 @@ private fun LoginScreen(
     onBackToOffline: (() -> Unit)? = null,
 ) {
     var showTrialChoice by remember { mutableStateOf(false) }
+    var showSignInChoice by remember { mutableStateOf(false) }
     val waitingForApproval = (login as? LoginUiState.Waiting)?.approvalRequested == true
     val waitingForWebsite =
         (login as? LoginUiState.Waiting)?.authorization is ChallengeAuthorization.AccountActivation
@@ -1414,6 +1520,56 @@ private fun LoginScreen(
                 TextButton(onClick = { showTrialChoice = false }) {
                     Text(stringResource(R.string.cancel))
                 }
+            },
+        )
+    }
+
+    if (showSignInChoice) {
+        AlertDialog(
+            onDismissRequest = { showSignInChoice = false },
+            title = { Text(stringResource(R.string.login_sign_in)) },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            showSignInChoice = false
+                            onWebsiteLogin()
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = LevikDimensions.ButtonHeight),
+                    ) {
+                        Text(stringResource(R.string.login_website))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showSignInChoice = false
+                            onTelegramLogin()
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = LevikDimensions.ButtonHeight),
+                    ) {
+                        Text(stringResource(R.string.login_confirm_telegram))
+                    }
+                    Text(
+                        stringResource(R.string.login_telegram_privacy_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            showSignInChoice = false
+                            onQrLogin()
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = LevikDimensions.ButtonHeight),
+                    ) {
+                        Text(stringResource(R.string.login_qr))
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showSignInChoice = false }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }
@@ -1623,67 +1779,14 @@ private fun LoginScreen(
                     }
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(
-                        onClick = onTelegramLogin,
+                        onClick = { showSignInChoice = true },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = LevikDimensions.ButtonHeight),
                         shape = RoundedCornerShape(14.dp),
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_telegram),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
                         Text(
-                            stringResource(R.string.login_confirm_telegram),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(R.string.login_telegram_privacy_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = onWebsiteLogin,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_web),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            stringResource(R.string.login_website),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = onQrLogin,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_qr_code),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            stringResource(R.string.login_qr),
+                            stringResource(R.string.login_sign_in),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -1692,7 +1795,7 @@ private fun LoginScreen(
             }
             Spacer(Modifier.height(10.dp))
             if (!BuildConfig.IS_PLAY_DISTRIBUTION) {
-                OutlinedButton(onClick = onReceiveInternet, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onReceiveInternet) {
                     Text(stringResource(R.string.sharing_receive))
                 }
             }
@@ -1771,6 +1874,7 @@ private fun MainContent(
     onScanActivation: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenSplitTunneling: () -> Unit,
+    onOpenAdBlock: () -> Unit,
     onOpenGame: () -> Unit,
     onOpenDns: () -> Unit,
     onOpenTheme: () -> Unit,
@@ -1840,7 +1944,6 @@ private fun MainContent(
                 onProfile = { onTabSelected(AppTab.PROFILE) },
                 onServers = { onTabSelected(AppTab.SERVERS) },
                 onOpenRoutingPreset = onOpenRoutingPreset,
-                onOpenAntiDpi = onOpenAntiDpi,
                 onAutomaticServer = onAutomaticServer,
                 onDismissAnnouncement = onDismissAnnouncement,
                 onOpenAnnouncementLink = onOpenAnnouncementLink,
@@ -1941,6 +2044,8 @@ private fun MainContent(
                 splitTunnelMode = state.splitTunnelMode,
                 splitTunnelSelectedCount = state.splitTunnelPackages.size,
                 onOpenSplitTunneling = onOpenSplitTunneling,
+                onOpenAdBlock = onOpenAdBlock,
+                adBlockMode = state.appAdBlock.mode,
                 gameAvailable = state.profile?.servers?.any { it.engine == TunnelEngineKind.LEVIK_GAME } == true,
                 gameSelectedCount = state.gamePackages.size,
                 onOpenGame = onOpenGame,
@@ -2227,7 +2332,6 @@ private fun HomeScreen(
     onProfile: () -> Unit,
     onServers: () -> Unit,
     onOpenRoutingPreset: () -> Unit,
-    onOpenAntiDpi: () -> Unit,
     onAutomaticServer: () -> Unit,
     onDismissAnnouncement: (String) -> Unit,
     onOpenAnnouncementLink: (String) -> Unit,
@@ -2361,9 +2465,7 @@ private fun HomeScreen(
             }
         }
 
-        // Quick feature badges row
         Spacer(Modifier.height(18.dp))
-        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2387,83 +2489,11 @@ private fun HomeScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (isMobileServer && state.routingPreset == RoutingPreset.BYPASS_RU) {
-                            "LTE"
-                        } else {
-                            when (state.routingPreset) {
-                                RoutingPreset.GLOBAL -> "Global"
-                                RoutingPreset.BYPASS_RU -> "Обход РФ"
-                                RoutingPreset.BLOCKED_ONLY -> "Anti-Block"
-                            }
-                        },
+                        text = stringResource(routingModeLabel(state.routingPreset, isMobileServer)),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                }
-            }
-            if (state.useDoh) {
-                Surface(
-                    onClick = onProfile,
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_servers),
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = buildAnnotatedString {
-                                append("DoH: ")
-                                withStyle(SpanStyle(color = if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A))) { append("ON") }
-                            },
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-            if (state.antiDpiEnabled) {
-                Surface(
-                    onClick = onOpenAntiDpi,
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_anti_dpi),
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                            tint = LevikBlue,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = when (state.antiDpiPreset) {
-                                AntiDpiPreset.TLS_HELLO -> "Anti-DPI: TLS Hello"
-                                AntiDpiPreset.MICRO -> "Anti-DPI: Micro"
-                                AntiDpiPreset.BALANCED -> "Anti-DPI: Balanced"
-                                AntiDpiPreset.DEEP -> "Anti-DPI: Deep"
-                                AntiDpiPreset.CUSTOM -> "Anti-DPI: Custom"
-                                AntiDpiPreset.OFF -> "Anti-DPI"
-                            },
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
                 }
             }
             sharingChip()
@@ -2546,6 +2576,7 @@ private fun HomeScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     val home = state.vpn.pausedAtHome
+                    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                     val formatted = String.format(
                         java.util.Locale.US,
                         "%02d:%02d",
@@ -2676,6 +2707,13 @@ private fun BrandTitle(isConnected: Boolean = false) {
             letterSpacing = (-0.5).sp,
         )
     }
+}
+
+@StringRes
+private fun routingModeLabel(preset: RoutingPreset, mobile: Boolean): Int = when (preset) {
+    RoutingPreset.GLOBAL -> R.string.routing_preset_global_short
+    RoutingPreset.BYPASS_RU -> if (mobile) R.string.routing_preset_mobile_short else R.string.routing_preset_bypass_short
+    RoutingPreset.BLOCKED_ONLY -> R.string.routing_preset_blocked_short
 }
 
 @Composable
@@ -3969,7 +4007,7 @@ private fun CountryServerCard(
                         if (favorite) {
                             Spacer(Modifier.width(6.dp))
                             Icon(
-                                painter = painterResource(R.drawable.ic_crown),
+                                painter = painterResource(R.drawable.ic_star_filled),
                                 contentDescription = null,
                                 tint = LevikBlue,
                                 modifier = Modifier.size(16.dp),
@@ -4220,9 +4258,9 @@ private fun ServerItemCard(
                 ) {
                     Icon(
                         painter = painterResource(
-                            if (isFav) R.drawable.ic_crown else R.drawable.ic_shield,
+                            if (isFav) R.drawable.ic_star_filled else R.drawable.ic_star_outline,
                         ),
-                        contentDescription = stringResource(R.string.favorite_toggle),
+                        contentDescription = stringResource(if (isFav) R.string.favorite_remove else R.string.favorite_toggle),
                         tint = if (isFav) LevikBlue else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                         modifier = Modifier.size(20.dp),
                     )
@@ -4615,7 +4653,7 @@ private fun StatsScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = stringResource(R.string.diagnostics_running),
+                            text = stringResource(R.string.diagnostics_description),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -4822,6 +4860,8 @@ private fun ProfileScreen(
     splitTunnelMode: SplitTunnelMode,
     splitTunnelSelectedCount: Int,
     onOpenSplitTunneling: () -> Unit,
+    onOpenAdBlock: () -> Unit,
+    adBlockMode: AppAdBlockMode,
     gameAvailable: Boolean,
     gameSelectedCount: Int,
     onOpenGame: () -> Unit,
@@ -4870,6 +4910,7 @@ private fun ProfileScreen(
     val context = LocalContext.current
     var guardBridgeEnabled by remember { mutableStateOf(com.leviknet.vpn.guard.GuardBridgeAccess.isEnabled(context)) }
     val whitelistMapTitle = stringResource(R.string.whitelist_map_title)
+    val isRussian = LocalConfiguration.current.locales[0]?.language == "ru"
 
     Column(
         modifier = modifier
@@ -5076,45 +5117,6 @@ private fun ProfileScreen(
                 modifier = Modifier.padding(top = 6.dp),
             )
 
-            // Anti-DPI / TLS Fragmentation Row
-            Surface(
-                onClick = onOpenAntiDpi,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.anti_dpi_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = if (antiDpiPreset != AntiDpiPreset.OFF) {
-                                stringResource(R.string.anti_dpi_active_preset, antiDpiPreset.titleRu)
-                            } else {
-                                stringResource(R.string.anti_dpi_desc)
-                            },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Switch(
-                        checked = antiDpiEnabled,
-                        onCheckedChange = onAntiDpiChanged,
-                        colors = LevikSwitchDefaults.colors(),
-                    )
-                }
-            }
-
             // Auto-Healing Switch
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -5149,100 +5151,30 @@ private fun ProfileScreen(
                 }
             }
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Row(modifier = Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.whitelist_map_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text(stringResource(R.string.whitelist_map_description), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton(onClick = onOpenWhitelistMap) {
-                            Icon(painterResource(R.drawable.ic_region_map), contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.whitelist_map_open))
-                        }
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Switch(
-                        checked = whitelistMapEnabled,
-                        onCheckedChange = onWhitelistMapChanged,
-                        modifier = Modifier.semantics { contentDescription = whitelistMapTitle },
-                        colors = LevikSwitchDefaults.colors(),
-                    )
+            ProfileOptions(stringResource(R.string.settings_section_privacy)) {
+                SettingsToggle(
+                    title = whitelistMapTitle,
+                    description = stringResource(R.string.whitelist_map_description),
+                    checked = whitelistMapEnabled,
+                    onCheckedChange = onWhitelistMapChanged,
+                )
+                TextButton(onClick = onOpenWhitelistMap) {
+                    Text(stringResource(R.string.whitelist_map_open))
                 }
-            }
-
-            // Anonymous Censorship Radar Switch
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.censorship_radar_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.censorship_radar_desc),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Switch(
-                        checked = anonymousTelemetryEnabled,
-                        onCheckedChange = onAnonymousTelemetryChanged,
-                        colors = LevikSwitchDefaults.colors(),
-                    )
-                }
-            }
-
-            val connectionTelemetryTitle = stringResource(R.string.connection_telemetry_title)
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = connectionTelemetryTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.connection_telemetry_desc),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Switch(
-                        checked = connectionTelemetryEnabled,
-                        onCheckedChange = onConnectionTelemetryChanged,
-                        modifier = Modifier.semantics { contentDescription = connectionTelemetryTitle },
-                        colors = LevikSwitchDefaults.colors(),
-                    )
-                }
+                HorizontalDivider()
+                SettingsToggle(
+                    title = stringResource(R.string.censorship_radar_title),
+                    description = stringResource(R.string.censorship_radar_desc),
+                    checked = anonymousTelemetryEnabled,
+                    onCheckedChange = onAnonymousTelemetryChanged,
+                )
+                HorizontalDivider()
+                SettingsToggle(
+                    title = stringResource(R.string.connection_telemetry_title),
+                    description = stringResource(R.string.connection_telemetry_desc),
+                    checked = connectionTelemetryEnabled,
+                    onCheckedChange = onConnectionTelemetryChanged,
+                )
             }
 
             if (session == SessionStatus.Authenticated) {
@@ -5431,50 +5363,17 @@ private fun ProfileScreen(
                 }
             }
 
-            // NETWORK & PROTOCOL SETTINGS SECTION
-            Text(
-                text = stringResource(R.string.settings_section_network),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-
-            // Routing Preset Selector
             Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenRoutingPreset),
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
             ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.routing_preset_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = if (isMobileServer && routingPreset == RoutingPreset.BYPASS_RU) {
-                                "LTE (${routingPreset.titleRu})"
-                            } else {
-                                routingPreset.titleRu
-                            },
-                            color = LevikBlue,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_down),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                Box(Modifier.padding(horizontal = 18.dp)) {
+                    ProfileOptionLink(
+                        title = stringResource(R.string.settings_section_network),
+                        description = stringResource(routingModeLabel(routingPreset, isMobileServer)),
+                        onClick = onOpenRoutingPreset,
                     )
                 }
             }
@@ -5483,123 +5382,79 @@ private fun ProfileScreen(
                 GameSettingsRow(selectedCount = gameSelectedCount, onClick = onOpenGame)
             }
 
-            // Split Tunneling Item
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenSplitTunneling),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.split_tunneling_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = when (splitTunnelMode) {
-                                SplitTunnelMode.OFF -> stringResource(R.string.split_tunnel_off)
-                                SplitTunnelMode.ALLOWED -> stringResource(
-                                    R.string.split_tunnel_include_count,
-                                    splitTunnelSelectedCount,
-                                )
-                                SplitTunnelMode.DISALLOWED -> stringResource(
-                                    R.string.split_tunnel_exclude_count,
-                                    splitTunnelSelectedCount,
-                                )
-                            },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_down),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            ProfileOptions(stringResource(R.string.settings_sites_and_apps)) {
+                ProfileOptionLink(
+                    title = stringResource(R.string.settings_apps_routing),
+                    description = when (splitTunnelMode) {
+                        SplitTunnelMode.OFF -> stringResource(R.string.split_tunnel_off)
+                        SplitTunnelMode.ALLOWED -> stringResource(R.string.split_tunnel_include_count, splitTunnelSelectedCount)
+                        SplitTunnelMode.DISALLOWED -> stringResource(R.string.split_tunnel_exclude_count, splitTunnelSelectedCount)
+                    },
+                    onClick = onOpenSplitTunneling,
+                )
+                HorizontalDivider()
+                ProfileOptionLink(
+                    title = stringResource(R.string.settings_sites_routing),
+                    description = stringResource(R.string.settings_sites_counts, customDirectCount, customProxyCount),
+                    onClick = onOpenCustomRouting,
+                )
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    HorizontalDivider()
+                    ProfileOptionLink(
+                        title = stringResource(R.string.ad_block_title),
+                        description = stringResource(adBlockModeLabel(adBlockMode)),
+                        onClick = onOpenAdBlock,
                     )
                 }
             }
 
-            // DNS Settings Item
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenDns),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.dns_settings_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = when (dnsProvider) {
-                                DnsProvider.CLOUDFLARE -> "Cloudflare (1.1.1.1)"
-                                DnsProvider.GOOGLE -> "Google (8.8.8.8)"
-                                DnsProvider.ADGUARD -> "AdGuard DNS (Рекламорез)"
-                                DnsProvider.QUAD9 -> "Quad9 (9.9.9.9)"
-                                DnsProvider.CUSTOM -> "Пользовательский"
-                            } + if (useDoh) " • DoH" else "",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_down),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            ProfileOptions(stringResource(R.string.settings_advanced_network)) {
+                ProfileOptionLink(
+                    title = stringResource(R.string.dns_settings_title),
+                    description = dnsProviderTitle(dnsProvider) + if (useDoh) " • DoH" else "",
+                    onClick = onOpenDns,
+                )
+                HorizontalDivider()
+                ProfileOptionLink(
+                    title = stringResource(R.string.anti_dpi_title),
+                    description = if (antiDpiPreset == AntiDpiPreset.OFF) {
+                        stringResource(R.string.anti_dpi_desc)
+                    } else {
+                        stringResource(R.string.anti_dpi_active_preset, if (isRussian) antiDpiPreset.titleRu else antiDpiPreset.titleEn)
+                    },
+                    onClick = onOpenAntiDpi,
+                )
+                SettingsToggle(
+                    title = stringResource(R.string.anti_dpi_enable_toggle),
+                    checked = antiDpiEnabled,
+                    onCheckedChange = onAntiDpiChanged,
+                )
             }
 
-            // Custom Routing Item
+            val autoConnectOnBootTitle = stringResource(R.string.auto_connect_boot)
             Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenCustomRouting),
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 shadowElevation = 1.dp,
             ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Row(modifier = Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.custom_routing_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Text(autoConnectOnBootTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "${stringResource(R.string.custom_direct_domains)}: $customDirectCount | ${stringResource(R.string.custom_proxy_domains)}: $customProxyCount",
+                            stringResource(R.string.auto_connect_boot_desc),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_down),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Spacer(Modifier.width(14.dp))
+                    Switch(
+                        checked = autoConnectOnBoot,
+                        onCheckedChange = onAutoConnectBootChanged,
+                        modifier = Modifier.semantics { contentDescription = autoConnectOnBootTitle },
+                        colors = LevikSwitchDefaults.colors(),
                     )
                 }
             }
@@ -6002,6 +5857,68 @@ internal fun referralSummaryForDisplay(account: MobileAccountResponse?): Referra
     account?.referrals
 
 @Composable
+private fun ProfileOptions(title: String, content: @Composable ColumnScope.() -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Column {
+            val summary = stringResource(if (expanded) R.string.settings_options_expanded else R.string.settings_options_collapsed)
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }
+                    .semantics { stateDescription = summary }.padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Icon(
+                    painterResource(R.drawable.ic_chevron_down),
+                    contentDescription = null,
+                    modifier = Modifier.rotate(if (expanded) 180f else 0f),
+                )
+            }
+            if (expanded) {
+                Column(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 12.dp), content = content)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggle(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, description: String? = null) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            if (description != null) {
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.semantics { contentDescription = title },
+            colors = LevikSwitchDefaults.colors(),
+        )
+    }
+}
+
+@Composable
+private fun ProfileOptionLink(title: String, description: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(painterResource(R.drawable.ic_chevron_down), contentDescription = null, modifier = Modifier.rotate(-90f))
+    }
+}
+
+@Composable
 private fun AntiDpiDialog(
     enabled: Boolean,
     currentPreset: AntiDpiPreset,
@@ -6013,6 +5930,7 @@ private fun AntiDpiDialog(
     onEnabledChanged: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isRussian = LocalConfiguration.current.locales[0]?.language == "ru"
     var isEnabled by remember(enabled) { mutableStateOf(enabled) }
     var selectedPreset by remember(currentPreset) { mutableStateOf(currentPreset) }
     var packetsText by remember(customPackets) { mutableStateOf(customPackets) }
@@ -6111,13 +6029,13 @@ private fun AntiDpiDialog(
                                 Spacer(Modifier.width(10.dp))
                                 Column {
                                     Text(
-                                        text = preset.titleRu,
+                                        text = if (isRussian) preset.titleRu else preset.titleEn,
                                         fontWeight = FontWeight.SemiBold,
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        text = preset.descriptionRu,
+                                        text = if (isRussian) preset.descriptionRu else preset.descriptionEn,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -6245,6 +6163,7 @@ private fun RoutingPresetDialog(
     onPresetSelected: (RoutingPreset) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isRussian = LocalConfiguration.current.locales[0]?.language == "ru"
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
@@ -6255,15 +6174,16 @@ private fun RoutingPresetDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 RoutingPreset.entries.forEach { preset ->
+                    val presetTitle = if (isRussian) preset.titleRu else preset.titleEn
                     val title = if (isMobileServer && preset == RoutingPreset.BYPASS_RU) {
-                        "LTE (${preset.titleRu})"
+                        stringResource(R.string.routing_preset_lte_title, presetTitle)
                     } else {
-                        preset.titleRu
+                        presetTitle
                     }
                     val description = if (isMobileServer && preset == RoutingPreset.BYPASS_RU) {
-                        "Белый список мобильных операторов РФ (LTE)"
+                        stringResource(R.string.routing_preset_lte_description)
                     } else {
-                        preset.descriptionRu
+                        if (isRussian) preset.descriptionRu else preset.descriptionEn
                     }
                     Row(
                         modifier = Modifier
@@ -6604,6 +6524,87 @@ private fun SplitTunnelModeDialog(
 }
 
 @Composable
+private fun AdBlockModeDialog(
+    settings: AppAdBlockSettings,
+    catalogAvailable: Boolean,
+    onModeSelected: (AppAdBlockMode) -> Unit,
+    onSelectApps: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.ad_block_title)) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(stringResource(R.string.ad_block_scope), style = MaterialTheme.typography.bodySmall)
+                if (!catalogAvailable && settings.mode != AppAdBlockMode.OFF) {
+                    Text(stringResource(R.string.ad_block_catalog_unavailable), color = MaterialTheme.colorScheme.error)
+                }
+                Column(Modifier.selectableGroup()) {
+                    AppAdBlockMode.entries.forEach { mode ->
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .selectable(settings.mode == mode, role = Role.RadioButton, onClick = { onModeSelected(mode) }),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = settings.mode == mode, onClick = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(adBlockModeLabel(mode)))
+                        }
+                    }
+                }
+                if (settings.mode != AppAdBlockMode.OFF) {
+                    OutlinedButton(onClick = onSelectApps, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.ad_block_choose_apps, settings.packages.size))
+                    }
+                }
+                Text(stringResource(R.string.ad_block_next_connection), style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        },
+    )
+}
+
+private fun adBlockModeLabel(mode: AppAdBlockMode): Int = when (mode) {
+    AppAdBlockMode.OFF -> R.string.ad_block_off
+    AppAdBlockMode.SELECTED -> R.string.ad_block_selected
+    AppAdBlockMode.ALL_EXCEPT -> R.string.ad_block_all_except
+}
+
+@Composable
+private fun AdBlockDomainsDialog(app: String, stored: Set<String>, onSave: (String) -> Boolean, onDismiss: () -> Unit) {
+    var input by rememberSaveable(app) { mutableStateOf(stored.sorted().joinToString("\n")) }
+    var invalid by rememberSaveable(app) { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.ad_block_custom_title, app)) },
+        text = {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { text ->
+                    if (text.length <= AppAdBlockSettings.MAX_CUSTOM_DOMAINS * 254) input = text
+                    invalid = false
+                },
+                modifier = Modifier.fillMaxWidth(),
+                supportingText = {
+                    Text(stringResource(if (invalid) R.string.ad_block_custom_invalid else R.string.ad_block_custom_hint))
+                },
+                isError = invalid,
+                minLines = 3,
+                maxLines = 5,
+            )
+        },
+        confirmButton = { Button(onClick = { invalid = !onSave(input) }) { Text(stringResource(R.string.save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+@Composable
 private fun AppSelectorDialog(
     apps: List<InstalledAppItem>,
     selectedPackages: Set<String>,
@@ -6612,6 +6613,7 @@ private fun AppSelectorDialog(
     onDismiss: () -> Unit,
     title: String = stringResource(R.string.split_tunnel_select_apps, selectedPackages.size),
     note: String? = null,
+    appDetail: (@Composable (InstalledAppItem) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -6755,6 +6757,7 @@ private fun AppSelectorDialog(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    appDetail?.invoke(app)
                                 }
                                 Switch(
                                     checked = isSelected,
@@ -6778,6 +6781,10 @@ private fun AppSelectorDialog(
         },
     )
 }
+
+@Composable
+private fun dnsProviderTitle(provider: DnsProvider): String =
+    if (provider == DnsProvider.CUSTOM) stringResource(R.string.dns_custom_provider) else provider.title
 
 @Composable
 private fun DnsProviderDialog(
@@ -6837,9 +6844,15 @@ private fun DnsProviderDialog(
                         RadioButton(selected = currentProvider == provider, onClick = null)
                         Spacer(Modifier.width(10.dp))
                         Column {
-                            Text(provider.title, fontWeight = FontWeight.SemiBold)
+                            Text(dnsProviderTitle(provider), fontWeight = FontWeight.SemiBold)
                             Text(
-                                provider.description,
+                                stringResource(when (provider) {
+                                    DnsProvider.CLOUDFLARE -> R.string.dns_cloudflare_description
+                                    DnsProvider.GOOGLE -> R.string.dns_google_description
+                                    DnsProvider.ADGUARD -> R.string.dns_adguard_description
+                                    DnsProvider.QUAD9 -> R.string.dns_quad9_description
+                                    DnsProvider.CUSTOM -> R.string.dns_custom_description
+                                }),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -7146,7 +7159,7 @@ private fun DiagnosticsDialog(
                         )
                         Text("ISP: ${report.ipInfo.provider.orEmpty()} (ASN: ${report.ipInfo.asn ?: "Unknown"})")
                         Text(
-                            text = if (report.ipInfo.isProtected) "✓ Защищен (Узел LevikVPN)" else "⚠ Прямое соединение (Без VPN)",
+                            text = stringResource(if (report.ipInfo.isProtected) R.string.diagnostics_ip_protected else R.string.diagnostics_ip_direct),
                             color = if (report.ipInfo.isProtected) LevikGreen else MaterialTheme.colorScheme.error,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -7254,11 +7267,11 @@ private fun PauseVpnDialog(
                         RadioButton(selected = selectedMinutes == minutes, onClick = null)
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = when (minutes) {
-                                5 -> "5 минут"
-                                15 -> "15 минут"
-                                else -> "1 час"
-                            },
+                            text = stringResource(when (minutes) {
+                                5 -> R.string.pause_5m
+                                15 -> R.string.pause_15m
+                                else -> R.string.pause_1h
+                            }),
                             style = MaterialTheme.typography.bodyLarge,
                         )
                     }

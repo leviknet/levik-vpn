@@ -10,6 +10,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateManifestVerifierTest {
@@ -42,6 +43,27 @@ class UpdateManifestVerifierTest {
         assertEquals(20, update.latestVersionCode)
         assertEquals(apkSize, update.apkSize)
         assertFalse(update.forceUpdate)
+    }
+
+    @Test
+    fun `verified updates honor an installable minimum and show localized notes`() {
+        val payload = manifestBytes(validManifest().copy(changelogRu = "Русский", changelogEn = "English"))
+        val update = verifier().verify(payload, sign(payload), publishedAssets)
+        assertTrue(update.withSupportFloor(20).isRequired(19))
+        assertFalse(update.withSupportFloor(20).isRequired(20))
+        assertFalse(update.withSupportFloor(21).isRequired(19))
+        assertFalse(update.withSupportFloor(null).isRequired(19))
+        assertTrue(update.copy(forceUpdate = true).isRequired(20))
+        assertEquals("Русский", update.changelog("ru"))
+        assertEquals("English", update.changelog("en"))
+        assertEquals("Русский", update.copy(changelogEn = "").changelog("en"))
+
+        val incompatibleWithInstalledClient = payload.decodeToString().replaceFirst(
+            "{", """{"minSupportedVersionCode":20,""",
+        ).encodeToByteArray()
+        assertThrows(UpdateVerificationException::class.java) {
+            verifier().verify(incompatibleWithInstalledClient, sign(incompatibleWithInstalledClient), publishedAssets)
+        }
     }
 
     @Test

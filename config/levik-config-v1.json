@@ -1,7 +1,9 @@
 {
   "schema": 1,
-  "sequence": 3,
-  "issuedAt": "2026-11-17T20:10:52Z",
+  "sequence": 4,
+  "issuedAt": "2026-11-29T10:07:32Z",
+  "keyId": "levik-config-p256-v1",
+  "expiresAt": "2027-11-29T10:07:32Z",
   "apiOrigins": [
     "https://api.cloudnote-sync.xyz",
     "https://api.leviknet.org",
@@ -18,6 +20,10 @@
     "https://api.leviknet.org/downloads/config/levik-config-v1.json",
     "https://raw.githubusercontent.com/leviknet/levik-vpn/main/config/levik-config-v1.json",
     "https://cdn.jsdelivr.net/gh/leviknet/levik-vpn@main/config/levik-config-v1.json"
+  ],
+  "updateOrigins": [
+    "https://api.cloudnote-sync.xyz",
+    "https://api.leviknet.org"
   ],
   "allowlistApiOrigin": "https://f3ehyhb7vz.a.trbcdn.net"
 }

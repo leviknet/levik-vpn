@@ -6,6 +6,13 @@
 
 ## Нативный runtime Android VPN
 
+### Домены рекламных сетей
+
+`config/levik-adblock-v1.json` содержит небольшую выборку доменов из
+[мобильного фильтра AdGuard](https://adguardteam.github.io/AdguardFilters/MobileFilter/sections/adservers.txt).
+Источник распространяется по [GPL-3.0](https://github.com/AdguardTeam/AdguardFilters/blob/master/LICENSE).
+В выборке сохранены только домены рекламных сетей. Клиент применяет их к выбранным приложениям.
+
 ### Levik WhiteList Relay / WDTT Plus v15 (только Direct)
 
 - Upstream-репозиторий: <https://github.com/Ivan4537/WDTT-Plus>

@@ -9,6 +9,7 @@ import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import com.leviknet.vpn.BuildConfig
 import com.leviknet.vpn.core.logger.AppLogger
+import com.leviknet.vpn.core.network.ServiceEndpoints
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -19,12 +20,14 @@ import java.security.DigestOutputStream
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 
 internal class DirectAppUpdateManager(
     context: Context,
@@ -58,7 +61,9 @@ internal class DirectAppUpdateManager(
     override val state: StateFlow<UpdateState> = mutableState.asStateFlow()
 
     private val checkMutex = Mutex()
-    private var lastVerifiedUpdate: AppUpdateDto? = null
+    private val downloadMutex = Mutex()
+    @Volatile private var lastVerifiedUpdate: AppUpdateDto? = null
+    @Volatile private var backgroundVerifiedUpdate: AppUpdateDto? = null
 
     init {
         cleanupStaleDownloads()
@@ -69,12 +74,14 @@ internal class DirectAppUpdateManager(
         when (val current = state.value) {
             is UpdateState.Downloading -> null
             is UpdateState.ReadyToInstall -> current.info
+            is UpdateState.Available -> if (current.info.isRequired(BuildConfig.VERSION_CODE)) current.info else lookupUpdate(silent = silent, background = false)
+            is UpdateState.Error -> current.retryUpdate ?: lookupUpdate(silent = silent, background = false)
             else -> lookupUpdate(silent = silent, background = false)
         }
     }
 
     override suspend fun checkForUpdatesInBackground(): AppUpdateDto? = checkMutex.withLock {
-        lookupUpdate(silent = true, background = true)
+        lookupUpdate(silent = true, background = true).also { backgroundVerifiedUpdate = it }
     }
 
     private suspend fun lookupUpdate(
@@ -109,36 +116,34 @@ internal class DirectAppUpdateManager(
             }
             is ReleaseLookupResult.Found -> {
                 try {
-                    val manifest = configured.releaseClient.fetchReleaseAsset(
-                        lookup.release.manifestUrl,
-                        UpdateManifestVerifier.MAX_MANIFEST_BYTES,
-                    )
-                    val signature = configured.releaseClient.fetchReleaseAsset(
-                        lookup.release.signatureUrl,
-                        UpdateManifestVerifier.MAX_SIGNATURE_FILE_BYTES,
-                    )
-                    val manifestSha256 = MessageDigest.getInstance("SHA-256")
-                        .digest(manifest)
-                        .toHex()
-                    if (manifestSha256 != lookup.release.manifestSha256) {
-                        throw UpdateVerificationException(
-                            "Update manifest digest does not match the signed release feed",
+                    val update = configured.releaseClient.withReleaseMirror { origin ->
+                        val manifest = configured.releaseClient.fetchReleaseAsset(
+                            lookup.release.manifestUrl,
+                            UpdateManifestVerifier.MAX_MANIFEST_BYTES,
+                            origin,
                         )
-                    }
-                    val update = configured.verifier.verify(
-                        manifestBytes = manifest,
-                        signatureBytes = signature,
-                        releaseAssets = lookup.release.assets,
-                    )
-                    if (update.latestVersionCode != lookup.release.versionCode) {
-                        throw UpdateVerificationException(
-                            "Update manifest version does not match the signed release feed",
+                        val signature = configured.releaseClient.fetchReleaseAsset(
+                            lookup.release.signatureUrl,
+                            UpdateManifestVerifier.MAX_SIGNATURE_FILE_BYTES,
+                            origin,
                         )
+                        val manifestSha256 = MessageDigest.getInstance("SHA-256").digest(manifest).toHex()
+                        if (manifestSha256 != lookup.release.manifestSha256) {
+                            throw UpdateVerificationException("Update manifest digest does not match the signed release feed")
+                        }
+                        val verified = configured.verifier.verify(manifest, signature, lookup.release.assets)
+                        if (verified.latestVersionCode != lookup.release.versionCode) {
+                            throw UpdateVerificationException("Update manifest version does not match the signed release feed")
+                        }
+                        verified.withSupportFloor(ServiceEndpoints.current().androidUpdateMinVersionCode)
                     }
                     configured.releaseClient.recordVerifiedRelease(update.latestVersionCode)
                     if (!background) {
                         lastVerifiedUpdate = update
-                        mutableState.value = UpdateState.Available(update)
+                        val prefetched = prefetchedApk(update)
+                        mutableState.value = if (cachedApkValid(configured, prefetched, update)) {
+                            UpdateState.ReadyToInstall(prefetched, update)
+                        } else UpdateState.Available(update)
                     }
                     AppLogger.i(
                         LOG_TAG,
@@ -161,60 +166,74 @@ internal class DirectAppUpdateManager(
         }
     }
 
-    override suspend fun downloadAndInstall(update: AppUpdateDto) = withContext(Dispatchers.IO) {
-        val configured = configuration.getOrElse { error ->
-            AppLogger.e(LOG_TAG, "Direct update verification is not configured", error)
-            mutableState.value = UpdateState.Error(CONFIGURATION_ERROR_MESSAGE)
-            return@withContext
-        }
-        val ready = mutableState.value as? UpdateState.ReadyToInstall
-        if (ready != null && ready.info == update && ready.apkFile.isFile) {
-            try {
-                if (calculateSha256(ready.apkFile) != update.sha256) {
-                    throw UpdateVerificationException("Ready APK SHA-256 does not match")
-                }
-                configured.packageValidator.validateArchive(ready.apkFile, update)
-                launchPackageInstaller(ready.apkFile)
-                lastVerifiedUpdate = null
-                mutableState.value = UpdateState.Idle
-            } catch (error: Exception) {
-                ready.apkFile.delete()
-                AppLogger.e(LOG_TAG, "Ready update APK validation failed", error)
-                mutableState.value = UpdateState.Error(VERIFICATION_ERROR_MESSAGE)
-            }
-            return@withContext
-        }
-
-        if (lastVerifiedUpdate != update) {
-            mutableState.value = UpdateState.Error(VERIFICATION_ERROR_MESSAGE)
-            return@withContext
-        }
-        if (update.packageName != context.packageName || update.latestVersionCode <= BuildConfig.VERSION_CODE) {
-            mutableState.value = UpdateState.Error(VERIFICATION_ERROR_MESSAGE)
-            return@withContext
-        }
-        UpdateManifestVerifier.requireDirectReleaseAssetUrl(update.downloadUrl, expectedSuffix = ".apk")
-
-        if (!updatesDirectory.exists() && !updatesDirectory.mkdirs()) {
-            mutableState.value = UpdateState.Error("Unable to prepare update storage.")
-            return@withContext
-        }
-        val temporary = File(updatesDirectory, "update-${update.latestVersionCode}.part.apk")
-        val finalFile = File(updatesDirectory, "update-${update.latestVersionCode}.apk")
-        temporary.delete()
-        finalFile.delete()
-
+    override suspend fun predownloadInBackground(update: AppUpdateDto, allowed: () -> Boolean): Unit = withContext(Dispatchers.IO) {
+        if (backgroundVerifiedUpdate != update || !allowed() || !downloadMutex.tryLock()) return@withContext
         try {
-            mutableState.value = UpdateState.Downloading(0, 0L, update.apkSize)
-            val digest = MessageDigest.getInstance("SHA-256")
-            FileOutputStream(temporary).use { fileOutput ->
-                val digestOutput = DigestOutputStream(fileOutput, digest)
+            if (state.value is UpdateState.ReadyToInstall || !allowed()) return@withContext
+            val configured = configuration.getOrNull() ?: return@withContext
+            if (!validTarget(update) || !prepareStorage() || updatesDirectory.usableSpace < update.apkSize * 2L) {
+                return@withContext
+            }
+            val target = prefetchedApk(update)
+            if (cachedApkValid(configured, target, update)) return@withContext
+            stageApk(configured, update, target, allowed = allowed)
+            updatesDirectory.listFiles()?.filter { it != target && prefetchedVersion(it) != null }?.forEach(File::delete)
+        } catch (_: PredownloadPaused) {
+            // A change of network or preference is not a mirror failure.
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            configuration.getOrNull()?.releaseClient?.recordAssetFailure(error)
+            AppLogger.w(LOG_TAG, "Unable to prepare Direct update in the background")
+        } finally {
+            downloadMutex.unlock()
+        }
+    }
+
+    override suspend fun downloadAndInstall(update: AppUpdateDto) = downloadMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val configured = configuration.getOrElse { error ->
+                AppLogger.e(LOG_TAG, "Direct update verification is not configured", error)
+                mutableState.value = UpdateState.Error(CONFIGURATION_ERROR_MESSAGE)
+                return@withContext
+            }
+            val ready = mutableState.value as? UpdateState.ReadyToInstall
+            if (ready != null && ready.info == update && ready.apkFile.isFile) {
+                try {
+                    validateStagedApk(configured, ready.apkFile, update)
+                    UpdateWelcomeStore(context).rememberVerifiedRelease(update)
+                    launchPackageInstaller(ready.apkFile)
+                    if (!update.isRequired(BuildConfig.VERSION_CODE)) {
+                        lastVerifiedUpdate = null
+                        mutableState.value = UpdateState.Idle
+                    }
+                } catch (error: Exception) {
+                    ready.apkFile.delete()
+                    AppLogger.e(LOG_TAG, "Ready update APK validation failed", error)
+                    mutableState.value = updateFailure(VERIFICATION_ERROR_MESSAGE, update)
+                }
+                return@withContext
+            }
+
+            if (lastVerifiedUpdate != update || !validTarget(update)) {
+                mutableState.value = UpdateState.Error(VERIFICATION_ERROR_MESSAGE)
+                return@withContext
+            }
+            if (!prepareStorage()) {
+                mutableState.value = updateFailure("Unable to prepare update storage.", update)
+                return@withContext
+            }
+
+            val prefetched = prefetchedApk(update)
+            if (cachedApkValid(configured, prefetched, update)) {
+                mutableState.value = UpdateState.ReadyToInstall(prefetched, update)
+                return@withContext
+            }
+            val finalFile = File(updatesDirectory, "update-${update.latestVersionCode}.apk")
+            try {
+                mutableState.value = UpdateState.Downloading(0, 0L, update.apkSize)
                 var lastProgressAt = 0L
-                configured.releaseClient.downloadReleaseAsset(
-                    url = update.downloadUrl,
-                    expectedSize = update.apkSize,
-                    output = digestOutput,
-                ) { downloaded ->
+                stageApk(configured, update, finalFile) { downloaded ->
                     val now = System.currentTimeMillis()
                     if (now - lastProgressAt >= PROGRESS_INTERVAL_MS || downloaded == update.apkSize) {
                         val percent = ((downloaded * 100L) / update.apkSize).toInt().coerceIn(0, 100)
@@ -222,36 +241,106 @@ internal class DirectAppUpdateManager(
                         lastProgressAt = now
                     }
                 }
-                digestOutput.flush()
-                fileOutput.fd.sync()
+                mutableState.value = UpdateState.ReadyToInstall(finalFile, update)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                configured.releaseClient.recordAssetFailure(error)
+                AppLogger.e(LOG_TAG, "Direct update download or validation failed", error)
+                mutableState.value = updateFailure(DOWNLOAD_ERROR_MESSAGE, update)
             }
-            val calculatedSha256 = digest.digest().toHex()
-            if (calculatedSha256 != update.sha256) {
-                throw IOException("Downloaded APK SHA-256 does not match the signed manifest")
+        }
+    }
+
+    /** Both download paths verify the same signed payload before making it visible to the installer. */
+    private suspend fun stageApk(
+        configured: UpdateConfiguration,
+        update: AppUpdateDto,
+        target: File,
+        allowed: (() -> Boolean)? = null,
+        onProgress: (Long) -> Unit = {},
+    ) {
+        val scope = coroutineContext
+        val temporary = File(updatesDirectory, "${target.nameWithoutExtension}.part.apk")
+        temporary.delete()
+        target.delete()
+        fun requireAllowed() {
+            scope.ensureActive()
+            if (allowed?.invoke() == false) throw PredownloadPaused()
+        }
+        try {
+            requireAllowed()
+            UpdateManifestVerifier.requireDirectReleaseAssetUrl(update.downloadUrl, expectedSuffix = ".apk")
+            configured.releaseClient.withReleaseMirror { origin ->
+                requireAllowed()
+                val digest = MessageDigest.getInstance("SHA-256")
+                FileOutputStream(temporary).use { fileOutput ->
+                    val digestOutput = DigestOutputStream(fileOutput, digest)
+                    var checkedAt = 0L
+                    configured.releaseClient.downloadReleaseAsset(
+                        url = update.downloadUrl,
+                        expectedSize = update.apkSize,
+                        output = digestOutput,
+                        origin = origin,
+                    ) { downloaded ->
+                        scope.ensureActive()
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (allowed != null && now - checkedAt >= PREDOWNLOAD_CHECK_MS) {
+                            requireAllowed()
+                            checkedAt = now
+                        }
+                        onProgress(downloaded)
+                    }
+                    digestOutput.flush()
+                    fileOutput.fd.sync()
+                }
+                if (digest.digest().toHex() != update.sha256) {
+                    throw IOException("Downloaded APK SHA-256 does not match the signed manifest")
+                }
             }
+            requireAllowed()
             configured.packageValidator.validateArchive(temporary, update)
-            moveAtomically(temporary, finalFile)
-            mutableState.value = UpdateState.ReadyToInstall(finalFile, update)
-        } catch (error: CancellationException) {
-            temporary.delete()
-            finalFile.delete()
-            throw error
-        } catch (error: Exception) {
-            temporary.delete()
-            finalFile.delete()
-            configured.releaseClient.recordAssetFailure(error)
-            AppLogger.e(LOG_TAG, "Direct update download or validation failed", error)
-            mutableState.value = UpdateState.Error(DOWNLOAD_ERROR_MESSAGE)
+            moveAtomically(temporary, target)
         } finally {
             temporary.delete()
         }
     }
 
+    private fun validTarget(update: AppUpdateDto): Boolean =
+        update.packageName == context.packageName && update.latestVersionCode > BuildConfig.VERSION_CODE
+
+    private fun prepareStorage(): Boolean = updatesDirectory.isDirectory || updatesDirectory.mkdirs()
+
+    private fun validateStagedApk(configured: UpdateConfiguration, apk: File, update: AppUpdateDto) {
+        if (apk.length() != update.apkSize || calculateSha256(apk) != update.sha256) {
+            throw UpdateVerificationException("Ready APK SHA-256 does not match")
+        }
+        configured.packageValidator.validateArchive(apk, update)
+    }
+
+    private fun cachedApkValid(configured: UpdateConfiguration, apk: File, update: AppUpdateDto): Boolean =
+        apk.isFile && runCatching { validateStagedApk(configured, apk, update) }.isSuccess
+
+    private fun prefetchedApk(update: AppUpdateDto): File =
+        File(updatesDirectory, "prefetched-${update.latestVersionCode}.apk")
+
+    private fun prefetchedVersion(file: File): Int? =
+        PREFETCHED_APK.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull()
+
+    private class PredownloadPaused : CancellationException("Background download no longer permitted")
+
     override fun dismiss() {
-        (mutableState.value as? UpdateState.ReadyToInstall)?.apkFile?.delete()
+        if (mutableState.value is UpdateState.Downloading ||
+            lastVerifiedUpdate?.isRequired(BuildConfig.VERSION_CODE) == true
+        ) return
+        (mutableState.value as? UpdateState.ReadyToInstall)?.apkFile
+            ?.takeIf { prefetchedVersion(it) == null }?.delete()
         lastVerifiedUpdate = null
         mutableState.value = UpdateState.Idle
     }
+
+    private fun updateFailure(message: String, update: AppUpdateDto): UpdateState.Error =
+        UpdateState.Error(message, update.takeIf { it.isRequired(BuildConfig.VERSION_CODE) })
 
     private fun launchPackageInstaller(apkFile: File) {
         val contentUri = FileProvider.getUriForFile(
@@ -269,7 +358,8 @@ internal class DirectAppUpdateManager(
 
     private fun cleanupStaleDownloads() {
         updatesDirectory.listFiles()?.forEach { file ->
-            if (file.isFile && (file.name.endsWith(".part.apk") || file.name.startsWith("update-"))) {
+            val obsoletePrefetch = prefetchedVersion(file)?.let { it <= BuildConfig.VERSION_CODE } == true
+            if (file.isFile && (obsoletePrefetch || file.name.endsWith(".part.apk") || file.name.startsWith("update-"))) {
                 file.delete()
             }
         }
@@ -312,6 +402,8 @@ internal class DirectAppUpdateManager(
         private const val UPDATES_DIRECTORY_NAME = "updates"
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         private const val PROGRESS_INTERVAL_MS = 150L
+        private const val PREDOWNLOAD_CHECK_MS = 750L
+        private val PREFETCHED_APK = Regex("^prefetched-([0-9]+)\\.apk$")
         private const val CONFIGURATION_ERROR_MESSAGE = "Secure Direct updates are not configured for this build."
         private const val SIGNING_ERROR_MESSAGE = "This installation cannot use the configured update channel."
         private const val VERIFICATION_ERROR_MESSAGE = "Update verification failed. No package was installed."

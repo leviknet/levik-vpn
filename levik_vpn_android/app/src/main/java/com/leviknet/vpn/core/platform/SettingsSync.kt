@@ -1,6 +1,7 @@
 package com.leviknet.vpn.core.platform
 
 import com.leviknet.vpn.data.AntiDpiPreset
+import com.leviknet.vpn.data.DnsProvider
 import com.leviknet.vpn.data.RoutingPreset
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -10,7 +11,7 @@ import kotlinx.serialization.json.longOrNull
 
 /**
  * Settings that mean the same thing in every Levik VPN app, docs/app-platform.md.
- * Split tunnelling, DNS, theme and autostart stay on this phone; favourites
+ * Split tunnelling, custom DNS, theme and autostart stay on this phone; favourites
  * travel as node ids (FavoriteNodes). Values are kept in their wire form:
  * key to JSON primitive.
  */
@@ -33,6 +34,7 @@ data class LocalSyncedValues(
     val favoriteNodes: String? = null,
     /** Null where this build does not report presence (Google Play). */
     val sharePresence: Boolean? = null,
+    val dnsProvider: DnsProvider? = null,
 )
 
 object SettingsSyncPolicy {
@@ -41,6 +43,8 @@ object SettingsSyncPolicy {
     const val AUTO_RECONNECT = "autoReconnect"
     const val KILL_SWITCH = "killSwitch"
     const val USE_DOH = "useDoh"
+    const val DNS_PROVIDER = "dnsProvider"
+    const val DNS_PROVIDER_FLAG = "sync_dns_provider"
     const val ANTI_DPI_ENABLED = "antiDpiEnabled"
     const val ANTI_DPI_PACKETS = "antiDpiPackets"
     const val ANTI_DPI_LENGTH = "antiDpiLength"
@@ -49,7 +53,7 @@ object SettingsSyncPolicy {
     const val SHARE_PRESENCE = "sharePresence"
 
     val KEYS = listOf(
-        ROUTING_MODE, AUTOMATIC_SERVER, AUTO_RECONNECT, KILL_SWITCH, USE_DOH,
+        ROUTING_MODE, AUTOMATIC_SERVER, AUTO_RECONNECT, KILL_SWITCH, USE_DOH, DNS_PROVIDER,
         ANTI_DPI_ENABLED, ANTI_DPI_PACKETS, ANTI_DPI_LENGTH, ANTI_DPI_INTERVAL, FAVORITE_NODES, SHARE_PRESENCE,
     )
     val ANTI_DPI_KEYS = setOf(ANTI_DPI_ENABLED, ANTI_DPI_PACKETS, ANTI_DPI_LENGTH, ANTI_DPI_INTERVAL)
@@ -59,6 +63,11 @@ object SettingsSyncPolicy {
         RoutingPreset.BYPASS_RU to "bypassRu",
         RoutingPreset.BLOCKED_ONLY to "blockedOnly",
     )
+    private val DNS_PROVIDERS = mapOf(
+        DnsProvider.CLOUDFLARE to "cloudflare",
+        DnsProvider.GOOGLE to "google",
+        DnsProvider.ADGUARD to "adguard",
+    )
     private val PACKETS = Regex("^(tlshello|[0-9]{1,3}(-[0-9]{1,3})?)?$")
     private val RANGE = Regex("^([0-9]{1,4}(-[0-9]{1,4})?)?$")
 
@@ -67,6 +76,7 @@ object SettingsSyncPolicy {
         if (value == null) return false
         return when (key) {
             ROUTING_MODE -> value.isString && value.content in ROUTING.values
+            DNS_PROVIDER -> dnsProvider(value) != null
             ANTI_DPI_PACKETS -> value.isString && value.content.length <= 24 && PACKETS.matches(value.content)
             ANTI_DPI_LENGTH, ANTI_DPI_INTERVAL ->
                 value.isString && value.content.length <= 16 && RANGE.matches(value.content)
@@ -82,6 +92,7 @@ object SettingsSyncPolicy {
         AUTO_RECONNECT to JsonPrimitive(values.autoReconnect),
         KILL_SWITCH to JsonPrimitive(values.killSwitch),
         USE_DOH to JsonPrimitive(values.useDoh),
+        DNS_PROVIDERS[values.dnsProvider]?.let { DNS_PROVIDER to JsonPrimitive(it) },
         ANTI_DPI_ENABLED to JsonPrimitive(values.antiDpiEnabled),
         ANTI_DPI_PACKETS to JsonPrimitive(values.antiDpiPackets),
         ANTI_DPI_LENGTH to JsonPrimitive(values.antiDpiLength),
@@ -142,6 +153,10 @@ object SettingsSyncPolicy {
 
     fun routingPreset(value: JsonPrimitive?): RoutingPreset? =
         ROUTING.entries.firstOrNull { it.value == value?.content }?.key
+
+    fun dnsProvider(value: JsonPrimitive?): DnsProvider? = value?.takeIf { it.isString }?.let { primitive ->
+        DNS_PROVIDERS.entries.firstOrNull { it.value == primitive.content }?.key
+    }
 
     /** A named preset with these parameters, otherwise the custom one. */
     fun antiDpiPreset(enabled: Boolean, packets: String, length: String, interval: String): AntiDpiPreset {

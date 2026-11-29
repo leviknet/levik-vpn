@@ -10,6 +10,7 @@ import java.security.KeyFactory
 import java.security.PublicKey
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
+import java.time.Instant
 import java.util.Base64
 import java.util.Locale
 import javax.net.ssl.HttpsURLConnection
@@ -35,6 +36,9 @@ data class ServiceEndpointsDocument(
     val subscriptionOrigins: List<String>,
     val configUrls: List<String>,
     val allowlistApiOrigin: String = ServiceEndpoints.ALLOWLIST_API_ORIGIN,
+    val updateOrigins: List<String> = emptyList(),
+    val expiresAt: Instant? = null,
+    val androidUpdateMinVersionCode: Int? = null,
 )
 
 object ServiceEndpoints {
@@ -62,6 +66,7 @@ object ServiceEndpoints {
     /** ECDSA P-256 public key (SPKI, base64). */
     private const val CONFIG_PUBLIC_KEY =
         "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBxwZK9Ledu9WcstW72cqoVTP9AjtB5dzNIhqmvTlm0lXRaqspdY1KbwCnzhjgCY10hAi9CL37PxhY/GGaIdAdQ=="
+    private const val CONFIG_KEY_ID = "levik-config-p256-v1"
     internal const val MAX_DOCUMENT_BYTES = 16 * 1024
     internal const val MAX_SIGNATURE_BYTES = 512
     private const val MAX_ITEMS = 8
@@ -79,20 +84,25 @@ object ServiceEndpoints {
     @Volatile
     private var current: ServiceEndpointsDocument = merged(BUILT_IN)
 
-    fun current(): ServiceEndpointsDocument = current
+    fun current(): ServiceEndpointsDocument {
+        val document = current
+        return if (document.expiresAt?.let { it <= Instant.now() } == true) {
+            BUILT_IN.copy(sequence = document.sequence)
+        } else document
+    }
 
     fun use(document: ServiceEndpointsDocument?) {
         current = merged(document ?: BUILT_IN)
     }
 
     /** An absolute address on the current Levik website. */
-    fun webUrl(pathAndQuery: String): String = current.webOrigin + pathAndQuery
+    fun webUrl(pathAndQuery: String): String = current().webOrigin + pathAndQuery
 
     /** Only the built-in origin or a verified signed document selects this service. */
-    fun allowlistApiOrigin(): String = current.allowlistApiOrigin
+    fun allowlistApiOrigin(): String = current().allowlistApiOrigin
 
     /** Levik website hosts: the original domains and the signed website, if it moved. */
-    fun websiteHosts(): Set<String> = LEGACY_WEB_HOSTS + URI(current.webOrigin).host
+    fun websiteHosts(): Set<String> = LEGACY_WEB_HOSTS + URI(current().webOrigin).host
 
     /** True when [signature] was made with the Levik configuration key over exactly these bytes. */
     internal fun signatureValid(body: ByteArray, signature: String, key: PublicKey? = null): Boolean {
@@ -108,13 +118,25 @@ object ServiceEndpoints {
     }
 
     /** Verifies the signature over the exact bytes, then the content. Null when anything is off. */
-    fun verify(body: ByteArray, signature: String, key: PublicKey? = null): ServiceEndpointsDocument? {
+    fun verify(
+        body: ByteArray,
+        signature: String,
+        key: PublicKey? = null,
+        allowExpired: Boolean = false,
+    ): ServiceEndpointsDocument? {
         if (body.size > MAX_DOCUMENT_BYTES || !signatureValid(body, signature, key)) return null
         return runCatching {
             val document = Json.parseToJsonElement(String(body, Charsets.UTF_8)) as? JsonObject ?: return null
             if ((document["schema"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull != 1) return null
             val sequence = (document["sequence"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
             if (sequence == null || sequence < 1) return null
+            if ("keyId" in document && text(document["keyId"]) != CONFIG_KEY_ID) return null
+            val expiresAt = if ("expiresAt" in document) {
+                val expiry = Instant.parse(text(document["expiresAt"]) ?: return null)
+                val issued = Instant.parse(text(document["issuedAt"]) ?: return null)
+                if (expiry <= issued || (!allowExpired && expiry <= Instant.now())) return null
+                expiry
+            } else null
             val apiOrigins = list(document["apiOrigins"], ::cleanOrigin)
             val webOrigin = cleanOrigin(document["webOrigin"])
             if (apiOrigins.isEmpty() || webOrigin == null) return null
@@ -123,6 +145,17 @@ object ServiceEndpoints {
             val allowlistApiOrigin = if ("allowlistApiOrigin" in document) {
                 cleanOrigin(document["allowlistApiOrigin"]) ?: return null
             } else ALLOWLIST_API_ORIGIN
+            val updateOrigins = if ("updateOrigins" in document) {
+                val raw = document["updateOrigins"] as? JsonArray ?: return null
+                if (raw.isEmpty() || raw.size > MAX_ITEMS) return null
+                raw.map { cleanOrigin(it) ?: return null }.distinct()
+            } else emptyList()
+            // A minimum version is valid only for the lifetime of an authenticated config.
+            val androidUpdateMinVersionCode = if ("androidUpdateMinVersionCode" in document) {
+                if (expiresAt == null) return null
+                (document["androidUpdateMinVersionCode"] as? JsonPrimitive)
+                    ?.takeUnless { it.isString }?.intOrNull?.takeIf { it > 0 } ?: return null
+            } else null
             ServiceEndpointsDocument(
                 sequence = sequence,
                 apiOrigins = apiOrigins,
@@ -130,6 +163,9 @@ object ServiceEndpoints {
                 subscriptionOrigins = list(document["subscriptionOrigins"], ::cleanOrigin),
                 configUrls = list(document["configUrls"], ::cleanConfigUrl),
                 allowlistApiOrigin = allowlistApiOrigin,
+                updateOrigins = updateOrigins,
+                expiresAt = expiresAt,
+                androidUpdateMinVersionCode = androidUpdateMinVersionCode,
             )
         }.getOrNull()
     }
@@ -142,6 +178,9 @@ object ServiceEndpoints {
         subscriptionOrigins = (document.subscriptionOrigins + BUILT_IN.subscriptionOrigins).distinct(),
         configUrls = (document.configUrls + BUILT_IN.configUrls).distinct(),
         allowlistApiOrigin = document.allowlistApiOrigin,
+        updateOrigins = document.updateOrigins,
+        expiresAt = document.expiresAt,
+        androidUpdateMinVersionCode = document.androidUpdateMinVersionCode,
     )
 
     private fun list(value: Any?, clean: (Any?) -> String?): List<String> =
@@ -261,7 +300,8 @@ class ServiceEndpointsStore(
         val body = (stored["body"] as? JsonPrimitive)?.content ?: return
         val signature = (stored["signature"] as? JsonPrimitive)?.content ?: return
         val bytes = runCatching { Base64.getDecoder().decode(body) }.getOrNull() ?: return
-        ServiceEndpoints.use(ServiceEndpoints.verify(bytes, signature))
+        // Keep the verified sequence floor even when the stored hosts have expired.
+        ServiceEndpoints.use(ServiceEndpoints.verify(bytes, signature, allowExpired = true))
     }
 
     /** Looks for a newer document at most once per [minIntervalMs]; true when the hosts changed. */

@@ -43,15 +43,15 @@ class ServiceRoutesTest {
     @Test
     fun `network handover reuses only the admitted owner subscription and exact endpoint`() {
         val cached = com.leviknet.vpn.data.AppRepository.CachedServiceRoutes("subscription", "owner", policy)
-        assertEquals(policy, cached.forReconnect("subscription", "owner", main))
-        assertNull(cached.forReconnect("other-subscription", "owner", main))
-        assertNull(cached.forReconnect("subscription", "new-login", main))
+        assertEquals(policy, cached.forEndpoint("subscription", "owner", main))
+        assertNull(cached.forEndpoint("other-subscription", "owner", main))
+        assertNull(cached.forEndpoint("subscription", "new-login", main))
         // A shared hostname does not allow LTE or an unissued port to inherit ordinary rules.
-        assertTrue(runCatching { cached.forReconnect("subscription", "owner", lteOnSameHost) }.isFailure)
+        assertNull(cached.forEndpoint("subscription", "owner", lteOnSameHost))
         val ambiguous = cached.copy(policy = policy.copy(exits = exits + exit("duplicate", "US", main)))
-        assertTrue(runCatching { ambiguous.forReconnect("subscription", "owner", main) }.isFailure)
+        assertNull(ambiguous.forEndpoint("subscription", "owner", main))
         val invalid = cached.copy(policy = policy.copy(revision = -1))
-        assertTrue(runCatching { invalid.forReconnect("subscription", "owner", main) }.isFailure)
+        assertNull(invalid.forEndpoint("subscription", "owner", main))
     }
 
     @Test

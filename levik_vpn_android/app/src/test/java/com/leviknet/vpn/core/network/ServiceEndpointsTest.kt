@@ -9,6 +9,7 @@ import java.nio.file.Files
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import java.time.Instant
 import java.util.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -47,6 +48,25 @@ class ServiceEndpointsTest {
     }
 
     @Test
+    fun `accepts a minimum update only from a current signed config`() {
+        val base = """{"schema":1,"sequence":7,"apiOrigins":["https://a.example"],"webOrigin":"https://site.example","androidUpdateMinVersionCode":121"""
+        val issued = Instant.now().minusSeconds(300)
+        val expires = Instant.now().plusSeconds(300)
+        val (data, signature) = signed("""$base,"issuedAt":"$issued","expiresAt":"$expires"}""")
+        val verified = ServiceEndpoints.verify(data, signature, testKeys.public)
+        assertEquals(121, verified?.androidUpdateMinVersionCode)
+        ServiceEndpoints.use(verified)
+        assertEquals(121, ServiceEndpoints.current().androidUpdateMinVersionCode)
+        val (oldData, oldSignature) = signed("""$base}""")
+        assertNull(ServiceEndpoints.verify(oldData, oldSignature, testKeys.public))
+        val (expiredData, expiredSignature) = signed("""$base,"issuedAt":"$issued","expiresAt":"${issued.plusSeconds(60)}"}""")
+        val expired = ServiceEndpoints.verify(expiredData, expiredSignature, testKeys.public, allowExpired = true)
+        assertNotNull(expired)
+        ServiceEndpoints.use(expired)
+        assertNull(ServiceEndpoints.current().androidUpdateMinVersionCode)
+    }
+
+    @Test
     fun `keeps only clean HTTPS origins and JSON mirrors`() {
         val (document, signed) = signed(
             """{"schema":1,"sequence":7,"apiOrigins":["https://api.reserve.example","https://api.reserve.example",""" +
@@ -78,6 +98,25 @@ class ServiceEndpointsTest {
         ).forEach { text ->
             val (document, signed) = signed(text)
             assertNull(text, ServiceEndpoints.verify(document, signed, testKeys.public))
+        }
+    }
+
+    @Test
+    fun `accepts only signed clean OTA origin entries from the known key`() {
+        val candidate = """{"schema":1,"sequence":7,"apiOrigins":["https://a.example"],"webOrigin":"https://site.example","issuedAt":"2026-11-29T00:00:00Z","expiresAt":"2099-01-01T00:00:00Z","keyId":"levik-config-p256-v1","updateOrigins":["https://ota.example","https://mirror.example/"]}"""
+        val (valid, signature) = signed(candidate)
+        assertEquals(
+            listOf("https://ota.example", "https://mirror.example"),
+            ServiceEndpoints.verify(valid, signature, testKeys.public)?.updateOrigins,
+        )
+        for (invalid in listOf(
+            candidate.replace("levik-config-p256-v1", "unknown"),
+            candidate.replace("https://ota.example", "https://ota.example/other"),
+            candidate.replace("https://ota.example", "https://name@ota.example"),
+            candidate.replace("2099-01-01T00:00:00Z", "2026-11-01T00:00:00Z"),
+        )) {
+            val (body, sig) = signed(invalid)
+            assertNull(ServiceEndpoints.verify(body, sig, testKeys.public))
         }
     }
 

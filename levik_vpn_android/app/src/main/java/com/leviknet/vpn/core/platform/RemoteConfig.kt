@@ -1,6 +1,7 @@
 package com.leviknet.vpn.core.platform
 
 import com.leviknet.vpn.core.auth.ExternalUriPolicy
+import com.leviknet.vpn.core.telemetry.TelemetryProtocol
 import java.net.URI
 import java.security.MessageDigest
 import java.time.Instant
@@ -43,6 +44,8 @@ data class RemoteFlag(val enabled: Boolean, val rolloutPercent: Int)
 
 data class ProtocolAdvice(val preferred: List<String>, val avoid: List<String>)
 
+data class DisabledProtocols(val global: Set<String> = emptySet(), val operator: Set<String> = emptySet())
+
 data class RemoteConfig(
     val flags: Map<String, RemoteFlag>,
     val announcements: List<AppAnnouncement>,
@@ -54,6 +57,7 @@ data class RemoteConfig(
     val maintenance: List<MaintenanceWindow> = emptyList(),
     /** How busy each server is, 0 (idle) to 1 (full), by node id. */
     val nodeLoad: Map<String, Double> = emptyMap(),
+    val disabledProtocols: DisabledProtocols = DisabledProtocols(),
 )
 
 data class StoredRemoteConfig(
@@ -69,6 +73,8 @@ data class StoredRemoteConfig(
 object RemoteConfigPolicy {
     /** Advice describes the operator at the time; an old one may be about another network. */
     const val PROTOCOL_ADVICE_TTL_MS = 6 * 60 * 60 * 1_000L
+    const val OPERATOR_PROTOCOL_RESTRICTIONS_TTL_MS = 15 * 60 * 1_000L
+    private const val GLOBAL_PROTOCOL_RESTRICTIONS_TTL_MS = 24 * 60 * 60 * 1_000L
 
     /** Load changes by the minute; an older answer no longer tells free servers from busy ones. */
     const val NODE_LOAD_TTL_MS = 10 * 60 * 1_000L
@@ -80,6 +86,7 @@ object RemoteConfigPolicy {
     private const val MAX_ANNOUNCEMENTS = 20
     private const val MAX_ADVICE = 16
     private val PROTOCOL = Regex("^[a-z0-9-]{1,24}$")
+    private val SUPPORTED_PROTOCOLS = TelemetryProtocol.entries.map { it.wire }.toSet()
     private val FLAG_KEY = Regex("^[a-z][a-z0-9_]{1,47}$")
     private val ANNOUNCEMENT_ID = Regex("^[0-9a-f-]{36}$")
     private const val MAX_HOSTS = 32
@@ -111,8 +118,28 @@ object RemoteConfigPolicy {
             xhttpMuxHosts = parseHosts((root["transport"] as? JsonObject)?.get("xhttpMuxHosts")),
             maintenance = ServerMaintenance.parse(root["maintenance"]),
             nodeLoad = parseNodeLoad(root["nodeLoad"]),
+            disabledProtocols = parseDisabledProtocols(root["disabled_protocols"]),
         )
     }
+
+    private fun parseDisabledProtocols(value: JsonElement?): DisabledProtocols {
+        val policy = value as? JsonObject ?: return DisabledProtocols()
+        fun protocols(key: String): Set<String> = (policy[key] as? JsonArray).orEmpty().asSequence()
+            .mapNotNull { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content }
+            .filter { it in SUPPORTED_PROTOCOLS }
+            .take(MAX_ADVICE)
+            .toSet()
+        return DisabledProtocols(protocols("global"), protocols("operator"))
+    }
+
+    fun isProtocolDisabled(
+        protocol: String,
+        stored: StoredRemoteConfig?,
+        operator: Set<String>,
+        nowMs: Long,
+    ): Boolean = protocol in operator || stored != null &&
+        nowMs - stored.fetchedAtMs in 0 until GLOBAL_PROTOCOL_RESTRICTIONS_TTL_MS &&
+        protocol in stored.config.disabledProtocols.global
 
     private fun parseNodeLoad(value: JsonElement?): Map<String, Double> = (value as? JsonObject).orEmpty()
         .asSequence()

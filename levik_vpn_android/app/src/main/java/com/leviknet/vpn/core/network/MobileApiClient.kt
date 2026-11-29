@@ -722,10 +722,9 @@ class MobileApiClient(
                 throw ApiException.InvalidResponse("Mobile API redirects are not allowed (HTTP $status)")
             }
 
-            val contentType = connection.contentType.orEmpty()
-            val isJson = contentType.contains("application/json", ignoreCase = true) ||
-                contentType.contains("text/json", ignoreCase = true) ||
-                contentType.contains("+json", ignoreCase = true)
+            if (!connection.contentType.orEmpty().isJsonMediaType()) {
+                throw ApiException.InvalidResponse("Mobile API returned an unexpected content type (HTTP $status)")
+            }
 
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val responseBody = readBounded(
@@ -735,19 +734,18 @@ class MobileApiClient(
             )
 
             if (status !in 200..299) {
-                val failure = if (isJson && responseBody.isNotEmpty()) {
-                    runCatching {
-                        json.decodeFromString<ApiFailureResponse>(responseBody.decodeToString())
-                    }.getOrNull()?.error
-                } else {
-                    null
+                try {
+                    val failure = if (responseBody.isNotEmpty()) {
+                        try {
+                            json.decodeFromString<ApiFailureResponse>(responseBody.decodeToString()).error
+                        } catch (error: SerializationException) {
+                            throw ApiException.InvalidResponse("Invalid mobile API error response (HTTP $status)", error)
+                        }
+                    } else null
+                    throw mobileApiExceptionForHttpFailure(status, failure)
+                } finally {
+                    responseBody.fill(0)
                 }
-                responseBody.fill(0)
-                throw mobileApiExceptionForHttpFailure(status, failure)
-            }
-
-            if (!isJson) {
-                throw ApiException.InvalidResponse("Mobile API returned unexpected content type: $contentType (HTTP $status)")
             }
 
             try {
@@ -757,7 +755,8 @@ class MobileApiClient(
             } finally {
                 responseBody.fill(0)
             }
-        } catch (error: ApiException) {
+        } catch (error: ApiException.InvalidResponse) {
+            endpoints.invalidate(origin)
             throw error
         } catch (error: IOException) {
             endpoints.invalidate()
@@ -882,6 +881,9 @@ internal fun mobileApiExceptionForHttpFailure(
             details = failure.details,
         )
     }
+    if (status in BLOCKED_ORIGIN_STATUSES) {
+        return ApiException.InvalidResponse("Mobile API returned an unexpected error (HTTP $status)")
+    }
     return ApiException.Rejected(
         code = "http_$status",
         retryable = status in RETRYABLE_HTTP_STATUSES,
@@ -895,3 +897,9 @@ private val TERMINAL_SESSION_ERROR_CODES = setOf(
 )
 
 private val RETRYABLE_HTTP_STATUSES = setOf(408, 425, 429, 500, 502, 503, 504)
+private val BLOCKED_ORIGIN_STATUSES = setOf(403, 451)
+
+private fun String.isJsonMediaType(): Boolean = substringBefore(';').trim().let { type ->
+    type.equals("application/json", ignoreCase = true) || type.equals("text/json", ignoreCase = true) ||
+        type.endsWith("+json", ignoreCase = true)
+}

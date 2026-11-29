@@ -1,0 +1,5 @@
+<resources>
+    <string name="play_update_check">Проверить обновления в Google Play</string>
+    <string name="play_update_current">Установлена актуальная версия Levik VPN.</string>
+    <string name="play_update_unavailable">Не удалось запустить обновление. Проверьте Google Play и попробуйте снова.</string>
+</resources>

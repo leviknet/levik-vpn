@@ -216,8 +216,8 @@ internal class SmartRouteProber(
         internal const val EXTERNAL_DATA_BYTES = 32 * 1024
         internal const val EXTERNAL_DATA_SHA256 = "10c00e77fabd5fa2446577db35aaae5fb68f774edf98a0d3491064d3f68b32f2"
         private val EXTERNAL_DATA_TARGETS = listOf(
-            "https://leviknet.org/probes/external-traffic-v1.bin",
             "https://raw.githubusercontent.com/leviknet/levik-vpn/main/levik_vpn_android/probes/external-traffic-v1.bin",
+            "https://leviknet.org/probes/external-traffic-v1.bin",
         )
         private const val DOWNLOAD_BYTES = 512 * 1024
         private const val UPLOAD_BYTES = 128 * 1024
