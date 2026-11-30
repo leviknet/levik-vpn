@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.edit
 import com.leviknet.vpn.BuildConfig
 import com.leviknet.vpn.MainActivity
+import com.leviknet.vpn.AccountNoticeActivity
 import com.leviknet.vpn.R
 import com.leviknet.vpn.core.auth.LoginApproval
 import com.leviknet.vpn.core.auth.PendingApproval
@@ -1146,10 +1147,9 @@ class AppPlatform(
             ).apply { description = context.getString(R.string.notification_channel_account_desc) },
         )
         val notificationId = ACCOUNT_NOTIFICATION_ID_BASE + (notice.id.hashCode() and 0xff)
-        val open = Intent(context, MainActivity::class.java).apply {
+        val open = Intent(context, AccountNoticeActivity::class.java).apply {
             action = AccountNotices.ACTION_OPEN
             putExtra(AccountNotices.EXTRA_TARGET, notice.target.name)
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val pendingIntent = PendingIntent.getActivity(
             context, notificationId, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,

@@ -42,6 +42,12 @@ object DropWire {
     const val MAX_CHUNK = 262_144
     const val MAX_FILES = Int.MAX_VALUE
     const val MAX_TOTAL = 9_007_199_254_740_991L
+    // These limits bound the retained metadata, independently of the size of the files.
+    internal const val MAX_MANIFEST_FILES = 32_768
+    internal const val MAX_MANIFEST_NAME_UNITS = 4_194_304
+
+    internal fun fitsManifestMetadata(files: Int, nameUnits: Long, offeredFiles: Int = MAX_MANIFEST_FILES): Boolean =
+        files in 0..minOf(offeredFiles, MAX_MANIFEST_FILES) && nameUnits in 0L..MAX_MANIFEST_NAME_UNITS.toLong()
 
     /** Bytes the sender keeps in flight beyond the last acknowledgement. */
     const val WINDOW = 8L * 1024 * 1024

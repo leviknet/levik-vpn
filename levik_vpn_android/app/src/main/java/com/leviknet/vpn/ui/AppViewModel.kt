@@ -202,6 +202,7 @@ class AppViewModel(
     private var cabinetJob: Job? = null
     /** A scanned QR or a typed code of a signed-in device, claimed once onboarding allows. */
     private var pendingPairing: PairingSecret? = null
+    private var externalPairing: PairingSecret.Token? = null
     private var devicePairingJob: Job? = null
     private var pendingOnboardingAction: OnboardingAction? = null
     private var connectionPending = false
@@ -250,6 +251,7 @@ class AppViewModel(
         viewModelScope.launch {
             repository.session.collect { session ->
                 if (session == SessionStatus.SignedOut) yandexSetupJob?.cancel()
+                if (session == SessionStatus.Authenticated) dismissExternalPairing()
                 mutableState.update { it.copy(session = session) }
             }
         }
@@ -721,14 +723,42 @@ class AppViewModel(
     fun claimPairingUri(rawUri: String) {
         val token = DeepLinkRouter.pairingToken(rawUri) ?: return
         if (mutableState.value.login is LoginUiState.Loading) return
+        dismissExternalPairing()
         pendingPairing = PairingSecret.Token(token)
         beginOnboarding(OnboardingAction.DEVICE_PAIRING)
+    }
+
+    private fun stageExternalPairing(rawUri: String) {
+        val state = mutableState.value
+        if (externalPairing != null || state.session == SessionStatus.Authenticated ||
+            state.login is LoginUiState.Loading || state.showAppDataDisclosure
+        ) return
+        val token = DeepLinkRouter.pairingToken(rawUri) ?: return
+        externalPairing = PairingSecret.Token(token)
+        mutableState.update { it.copy(showExternalPairing = true) }
+    }
+
+    fun confirmExternalPairing() {
+        val pairing = externalPairing ?: return
+        val state = mutableState.value
+        if (state.session != SessionStatus.SignedOut || state.login is LoginUiState.Loading ||
+            state.showAppDataDisclosure
+        ) return
+        dismissExternalPairing()
+        pendingPairing = pairing
+        beginOnboarding(OnboardingAction.DEVICE_PAIRING)
+    }
+
+    fun dismissExternalPairing() {
+        externalPairing = null
+        mutableState.update { it.copy(showExternalPairing = false) }
     }
 
     /** The code a signed-in device shows under its QR, typed here (TV, no camera). False if malformed. */
     fun claimPairingCode(rawCode: String): Boolean {
         val code = com.leviknet.vpn.core.auth.ActivationCodeParser.parsePairingCode(rawCode) ?: return false
         if (mutableState.value.login is LoginUiState.Loading) return true
+        dismissExternalPairing()
         loginPollJob?.cancel()
         mutableState.update { it.copy(login = LoginUiState.Idle) }
         pendingPairing = PairingSecret.Code(code)
@@ -3404,7 +3434,7 @@ class AppViewModel(
             return
         }
         when (DeepLinkRouter.route(uri.toString())) {
-            DeepLinkDestination.PAIRING -> claimPairingUri(uri.toString())
+            DeepLinkDestination.PAIRING -> stageExternalPairing(uri.toString())
             DeepLinkDestination.ACTIVATION -> {
                 requestActivation(uri.toString())
             }
@@ -3425,7 +3455,7 @@ class AppViewModel(
         val platform = appPlatform ?: return
         if (!BuildConfig.EXTERNAL_PURCHASES_ENABLED || cabinetJob?.isActive == true) return
         cabinetJob = viewModelScope.launch {
-            effectChannel.send(AppEffect.OpenExternal(platform.cabinetUrl(target)))
+            effectChannel.send(AppEffect.OpenCabinet(target, platform.cabinetUrl(target)))
         }
     }
 
@@ -3643,6 +3673,7 @@ data class AppUiState(
     val pingingServers: Boolean = false,
     val login: LoginUiState = LoginUiState.Idle,
     val pendingActivationCode: String? = null,
+    val showExternalPairing: Boolean = false,
     /** «Подключить устройство» → «Показать QR-код» is open. */
     val devicePairing: DevicePairingUiState? = null,
     val tab: AppTab = AppTab.HOME,
@@ -3871,6 +3902,7 @@ enum class UiMessage {
 sealed interface AppEffect {
     data class OpenAuthorization(val uri: String) : AppEffect
     data class OpenExternal(val uri: String) : AppEffect
+    data class OpenCabinet(val target: CabinetTarget, val uri: String) : AppEffect
     data class OpenPayment(val uri: String) : AppEffect
     data class ShareText(val title: String, val text: String) : AppEffect
     data object RequestBatteryOptimization : AppEffect

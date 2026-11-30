@@ -1237,7 +1237,23 @@ fun LevikVpnApp(viewModel: AppViewModel) {
         )
     }
 
-    state.pendingActivationCode?.takeIf { state.session != SessionStatus.Loading }?.let { code ->
+    if (state.showExternalPairing && state.session == SessionStatus.SignedOut && !state.showAppDataDisclosure) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissExternalPairing,
+            title = { Text(stringResource(R.string.pairing_link_confirm_title)) },
+            text = { Text(stringResource(R.string.pairing_link_confirm_body)) },
+            confirmButton = {
+                Button(onClick = viewModel::confirmExternalPairing) {
+                    Text(stringResource(R.string.pairing_link_confirm_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissExternalPairing) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
+    state.pendingActivationCode?.takeIf { state.session != SessionStatus.Loading && !state.showExternalPairing }?.let { code ->
         val signedIn = state.session == SessionStatus.Authenticated
         AlertDialog(
             onDismissRequest = viewModel::dismissActivation,

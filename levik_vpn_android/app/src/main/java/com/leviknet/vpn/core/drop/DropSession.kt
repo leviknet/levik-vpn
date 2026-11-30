@@ -132,6 +132,7 @@ class DropSession(
     private var lanBroke = false
     private var routeSettled = false
     private val manifestParts = mutableListOf<ManifestFile>()
+    private var manifestNameUnits = 0
     private var manifestReceived = false
     private val acceptOffsets = mutableListOf<Long>()
     private val acceptPrefixes = mutableListOf<String?>()
@@ -368,8 +369,11 @@ class DropSession(
             }
             is DropControl.ManifestPart -> {
                 if (work.route == null || !routeSettled || work !is ReceiverWork || manifestReceived) throw DropProtocolException("early manifest")
+                val nextNameUnits = manifestNameUnits + control.files.sumOf { it.name.length }
+                if (!DropWire.fitsManifestMetadata(manifestParts.size + control.files.size, nextNameUnits.toLong(),
+                        work.expectedFiles ?: DropWire.MAX_MANIFEST_FILES)) throw DropProtocolException("manifest metadata limit")
                 manifestParts.addAll(control.files)
-                if (manifestParts.size > (work.expectedFiles ?: Int.MAX_VALUE)) throw DropProtocolException("manifest count")
+                manifestNameUnits = nextNameUnits
                 if (control.final) {
                     val files = manifestParts.toList(); manifestParts.clear()
                     manifestReceived = true

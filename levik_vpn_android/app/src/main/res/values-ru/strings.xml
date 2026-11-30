@@ -1143,4 +1143,7 @@
     <string name="external_pool_checking_hint">Проверяем передачу данных через серверы. Это может занять несколько минут.</string>
     <string name="external_pool_progress">Проверено %1$d из %2$d серверов</string>
     <string name="external_pool_cancel">Нажмите кнопку питания, чтобы отменить проверку</string>
+    <string name="pairing_link_confirm_title">Войти по этой ссылке?</string>
+    <string name="pairing_link_confirm_body">Это устройство будет добавлено в аккаунт, в котором создали ссылку. Продолжайте, только если вы открыли ссылку из своего аккаунта.</string>
+    <string name="pairing_link_confirm_action">Войти</string>
 </resources>

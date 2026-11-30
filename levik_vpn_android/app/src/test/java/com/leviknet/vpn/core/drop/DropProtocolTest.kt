@@ -34,6 +34,17 @@ class DropProtocolTest {
 
     private val params = (DropWire.ephemeralKey().public as ECPublicKey).params
 
+    @Test
+    fun manifestMetadataHasReceiverAndOfferBounds() {
+        val files = DropWire.MAX_MANIFEST_FILES
+        val names = DropWire.MAX_MANIFEST_NAME_UNITS.toLong()
+        assertTrue(DropWire.fitsManifestMetadata(files, names, Int.MAX_VALUE))
+        assertFalse(DropWire.fitsManifestMetadata(files + 1, names, Int.MAX_VALUE))
+        assertFalse(DropWire.fitsManifestMetadata(files, names + 1, Int.MAX_VALUE))
+        assertTrue(DropWire.fitsManifestMetadata(16, 256, 16))
+        assertFalse(DropWire.fitsManifestMetadata(17, 256, 16))
+    }
+
     /** The key pair with private scalar [scalar]; its public point is [point] (65 bytes). */
     private fun pair(scalar: ByteArray, point: ByteArray): KeyPair {
         val factory = KeyFactory.getInstance("EC")

@@ -1139,4 +1139,7 @@
     <string name="external_pool_checking_hint">Checking real data transfer. This may take a few minutes.</string>
     <string name="external_pool_progress">Checked %1$d of %2$d servers</string>
     <string name="external_pool_cancel">Tap the power button to cancel</string>
+    <string name="pairing_link_confirm_title">Sign in from this link?</string>
+    <string name="pairing_link_confirm_body">This device will join the account that created the link. Continue only if you opened the link from your own account.</string>
+    <string name="pairing_link_confirm_action">Sign in</string>
 </resources>

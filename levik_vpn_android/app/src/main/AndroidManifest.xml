@@ -37,6 +37,11 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
     </queries>
 
     <application
@@ -97,6 +102,11 @@
                     android:pathPrefix="/i/" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".AccountNoticeActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <activity
             android:name=".LauncherActivity"

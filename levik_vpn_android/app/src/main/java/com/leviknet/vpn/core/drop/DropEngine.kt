@@ -319,8 +319,12 @@ class DropEngine(
         requireCurrent(generation)
         val unique = refs.distinct()
         if (unique.isEmpty()) throw DropUserError(DropUserError.Kind.NOTHING)
+        if (unique.size > DropWire.MAX_MANIFEST_FILES) throw DropUserError(DropUserError.Kind.TOO_LARGE)
         val files = sources.describe(unique)
         requireCurrent(generation)
+        if (!DropWire.fitsManifestMetadata(files.size, files.sumOf { it.name.length.toLong() })) {
+            throw DropUserError(DropUserError.Kind.TOO_LARGE)
+        }
         val total = files.fold(0L) { total, file ->
             if (file.size < 0 || file.size > DropWire.MAX_TOTAL - total) throw DropUserError(DropUserError.Kind.TOO_LARGE)
             total + file.size

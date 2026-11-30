@@ -28,7 +28,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.leviknet.vpn.core.auth.ExternalUriPolicy
 import com.leviknet.vpn.core.auth.DeepLinkRouter
 import com.leviknet.vpn.core.drop.DropNotifications
-import com.leviknet.vpn.core.platform.AccountNotices
+import com.leviknet.vpn.core.platform.AppLinks
 import com.leviknet.vpn.core.update.consumeUpdateNotificationIntent
 import com.leviknet.vpn.core.update.DistributionUpdateLauncher
 import com.leviknet.vpn.core.logger.AppLogger
@@ -109,12 +109,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleLaunchIntent(intent: Intent) {
-        val noticeTarget = AccountNotices.openedTarget(intent.action, intent.getStringExtra(AccountNotices.EXTRA_TARGET))
-        if (noticeTarget != null) {
-            // Handled once: a recreated activity must not open the page again.
-            intent.action = null
-            viewModel.openCabinet(noticeTarget)
-        } else if (consumeUpdateNotificationIntent(intent)) {
+        if (consumeUpdateNotificationIntent(intent)) {
             viewModel.checkForUpdates()
         } else if (intent.action == DropNotifications.ACTION_OPEN) {
             intent.action = null
@@ -175,6 +170,7 @@ class MainActivity : ComponentActivity() {
         when (effect) {
             is AppEffect.OpenAuthorization -> openAuthorization(effect.uri)
             is AppEffect.OpenExternal -> openAllowedUri(effect.uri)
+            is AppEffect.OpenCabinet -> launchAccountCabinet(effect.target, effect.uri)
             is AppEffect.OpenPayment -> openPaymentUri(effect.uri)
             is AppEffect.ShareText -> {
                 val sendIntent = Intent().apply {
@@ -240,6 +236,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openAllowedUri(rawUri: String) {
+        if (AppLinks.isHandoffUrl(rawUri)) return
         val uri = runCatching { rawUri.toUri() }.getOrNull() ?: return
         val host = uri.host.orEmpty()
         val allowed = when (uri.scheme?.lowercase()) {
