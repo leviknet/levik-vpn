@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -12,11 +13,18 @@ func TestSetCustomVKCredentialsAddsIndependentLegacyProvider(t *testing.T) {
 		vkCredentialsList = originalCredentials
 		customVKCredentials = originalCustomCredentials
 	}()
-	vkCredentialsList = []VKCredentials{
-		{ClientID: "6287487", ClientSecret: "built-in-one"},
-		{ClientID: "8202606", ClientSecret: "built-in-two"},
-	}
+	vkCredentialsList = nil
 	customVKCredentials = nil
+	if len(legacyVKCredentialCandidates()) != 0 {
+		t.Fatal("unconfigured helper must not have application credentials")
+	}
+	if err := loadLegacyVKCredentials(strings.NewReader(`[
+		{"client_id":"200", "client_secret":"test-only-two"},
+		{"client_id":"100", "client_secret":"test-only-one"}
+	]`)); err != nil {
+		t.Fatal(err)
+	}
+	SetActiveClientIds("100,200")
 
 	if err := SetCustomVKCredentials("12345678", "test-only-secret"); err != nil {
 		t.Fatalf("SetCustomVKCredentials returned error: %v", err)
@@ -28,11 +36,11 @@ func TestSetCustomVKCredentialsAddsIndependentLegacyProvider(t *testing.T) {
 	if candidates[0].Provider != legacyVKProviderCustom || candidates[0].Credentials.ClientID != "12345678" {
 		t.Fatalf("first candidate = %#v, want custom credentials", candidates[0])
 	}
-	if candidates[1].Provider != legacyVKProviderBuiltIn || candidates[1].Credentials.ClientID != "6287487" {
-		t.Fatalf("second candidate = %#v, want first built-in credentials", candidates[1])
+	if candidates[1].Provider != legacyVKProviderConfigured || candidates[1].Credentials.ClientID != "100" {
+		t.Fatal("wrong first configured credentials")
 	}
-	if candidates[2].Provider != legacyVKProviderBuiltIn || candidates[2].Credentials.ClientID != "8202606" {
-		t.Fatalf("third candidate = %#v, want second built-in credentials", candidates[2])
+	if candidates[2].Provider != legacyVKProviderConfigured || candidates[2].Credentials.ClientID != "200" {
+		t.Fatal("wrong second configured credentials")
 	}
 	if vkCallsClientID != "8093730" {
 		t.Fatalf("fixed VK Calls client ID = %q", vkCallsClientID)

@@ -16,6 +16,14 @@ this repository.
 
 ## Android build
 
+The Direct Android client uses account-mode relay authorization and does not
+need a legacy VK application secret. For standalone CLI use, keep optional
+legacy credentials outside the repository in a private JSON file supplied
+through `WDTT_LEGACY_VK_CREDENTIALS_FILE`. Each entry has `client_id` and
+`client_secret` fields. The existing `-client-ids` option selects and orders
+configured entries. The single-credential environment configuration is also
+supported.
+
 Output is exactly `build/android/jniLibs/<abi>/liblevikrelay.so` for
 `arm64-v8a`, `armeabi-v7a` and `x86_64`. The script requires NDK
 `29.0.14206865` and Go 1.26.9, invokes only the API-26 compilers and emits

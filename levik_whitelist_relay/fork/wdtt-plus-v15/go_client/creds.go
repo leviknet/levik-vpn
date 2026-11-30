@@ -21,18 +21,18 @@ import (
 	"github.com/google/uuid"
 )
 
-// ─── VK Credential Sets (2 stable app_id with rotating fallback) ───
+// ─── VK credential providers ───
 
 type VKCredentials struct {
-	ClientID     string
-	ClientSecret string
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
 }
 
 type legacyVKCredentialProvider string
 
 const (
-	legacyVKProviderCustom  legacyVKCredentialProvider = "legacy-custom"
-	legacyVKProviderBuiltIn legacyVKCredentialProvider = "legacy-built-in"
+	legacyVKProviderCustom     legacyVKCredentialProvider = "legacy-custom"
+	legacyVKProviderConfigured legacyVKCredentialProvider = "legacy-configured"
 )
 
 type legacyVKCredentialCandidate struct {
@@ -40,51 +40,74 @@ type legacyVKCredentialCandidate struct {
 	Provider    legacyVKCredentialProvider
 }
 
-var vkCredentialsList = []VKCredentials{
-	{ClientID: "6287487", ClientSecret: "MuAxFaKDYDOICzGnEOhp"},
-	{ClientID: "8202606", ClientSecret: "lMRsTiMCyPnp5vfoldmn"},
-}
-
+var vkCredentialsList []VKCredentials
 var customVKCredentials *VKCredentials
 
-// Full list of known credentials to match against when setting active client IDs
-var knownVKCredentials = map[string]VKCredentials{
-	"6287487": {ClientID: "6287487", ClientSecret: "MuAxFaKDYDOICzGnEOhp"},
-	"8202606": {ClientID: "8202606", ClientSecret: "lMRsTiMCyPnp5vfoldmn"},
+func loadLegacyVKCredentials(input io.Reader) error {
+	const maxBytes = 32 << 10
+	body, err := io.ReadAll(io.LimitReader(input, maxBytes+1))
+	if err != nil || len(body) > maxBytes {
+		return errors.New("cannot read VK credential configuration")
+	}
+	var credentials []VKCredentials
+	if err := json.Unmarshal(body, &credentials); err != nil || len(credentials) == 0 || len(credentials) > 16 {
+		return errors.New("invalid VK credential configuration")
+	}
+	seen := make(map[string]struct{}, len(credentials))
+	for i, credential := range credentials {
+		normalized, err := validatedVKCredentials(credential.ClientID, credential.ClientSecret)
+		if err != nil {
+			return errors.New("invalid VK credential configuration")
+		}
+		if _, duplicate := seen[normalized.ClientID]; duplicate {
+			return errors.New("duplicate VK client ID")
+		}
+		seen[normalized.ClientID] = struct{}{}
+		credentials[i] = normalized
+	}
+	vkCredentialsList = credentials
+	return nil
 }
 
 func SetActiveClientIds(ids string) {
 	if ids == "" {
 		return
 	}
-	var newCreds []VKCredentials
+	var selected []VKCredentials
 	for _, id := range strings.Split(ids, ",") {
 		id = strings.TrimSpace(id)
-		if cred, ok := knownVKCredentials[id]; ok {
-			newCreds = append(newCreds, cred)
+		for _, credential := range vkCredentialsList {
+			if credential.ClientID == id {
+				selected = append(selected, credential)
+				break
+			}
 		}
 	}
-	if len(newCreds) > 0 {
-		vkCredentialsList = newCreds
+	if len(selected) > 0 {
+		vkCredentialsList = selected
 	}
 }
 
-func SetCustomVKCredentials(clientID, clientSecret string) error {
+func validatedVKCredentials(clientID, clientSecret string) (VKCredentials, error) {
 	clientID = strings.TrimSpace(clientID)
 	if clientID == "" || len(clientID) > 20 {
-		return errors.New("client ID must contain 1 to 20 digits")
+		return VKCredentials{}, errors.New("client ID must contain 1 to 20 digits")
 	}
 	for _, char := range clientID {
 		if char < '0' || char > '9' {
-			return errors.New("client ID must contain digits only")
+			return VKCredentials{}, errors.New("client ID must contain digits only")
 		}
 	}
 	if strings.TrimSpace(clientSecret) == "" {
-		return errors.New("client secret is empty")
+		return VKCredentials{}, errors.New("client secret is empty")
 	}
-	credentials := VKCredentials{
-		ClientID:     clientID,
-		ClientSecret: clientSecret,
+	return VKCredentials{ClientID: clientID, ClientSecret: clientSecret}, nil
+}
+
+func SetCustomVKCredentials(clientID, clientSecret string) error {
+	credentials, err := validatedVKCredentials(clientID, clientSecret)
+	if err != nil {
+		return err
 	}
 	customVKCredentials = &credentials
 	return nil
@@ -101,18 +124,10 @@ func legacyVKCredentialCandidates() []legacyVKCredentialCandidate {
 	for _, credentials := range vkCredentialsList {
 		result = append(result, legacyVKCredentialCandidate{
 			Credentials: credentials,
-			Provider:    legacyVKProviderBuiltIn,
+			Provider:    legacyVKProviderConfigured,
 		})
 	}
 	return result
-}
-
-func GetActiveClientIdsString() string {
-	var ids []string
-	for _, cred := range vkCredentialsList {
-		ids = append(ids, cred.ClientID)
-	}
-	return strings.Join(ids, ", ")
 }
 
 const vkCredentialAttemptLimit = 4

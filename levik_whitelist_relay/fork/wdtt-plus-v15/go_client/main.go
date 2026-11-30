@@ -492,11 +492,23 @@ func main() {
 	}
 	customClientID := os.Getenv("WDTT_CUSTOM_VK_CLIENT_ID")
 	customClientSecret := os.Getenv("WDTT_CUSTOM_VK_CLIENT_SECRET")
+	legacyCredentialsFile := os.Getenv("WDTT_LEGACY_VK_CREDENTIALS_FILE")
 	_ = os.Unsetenv("WDTT_CUSTOM_VK_CLIENT_ID")
 	_ = os.Unsetenv("WDTT_CUSTOM_VK_CLIENT_SECRET")
+	_ = os.Unsetenv("WDTT_LEGACY_VK_CREDENTIALS_FILE")
 	if levikControlClient != nil {
 		customClientID = levikCustomClientID
 		customClientSecret = levikCustomClientSecret
+	} else if legacyCredentialsFile != "" {
+		config, err := os.Open(legacyCredentialsFile)
+		if err != nil {
+			log.Fatal("[КЛИЕНТ] Не удалось открыть конфигурацию VK")
+		}
+		err = loadLegacyVKCredentials(config)
+		config.Close()
+		if err != nil {
+			log.Fatalf("[КЛИЕНТ] Некорректная конфигурация VK: %v", err)
+		}
 	}
 	if *clientIdsFlag != "" {
 		SetActiveClientIds(*clientIdsFlag)
@@ -649,7 +661,7 @@ func main() {
 	}
 
 	log.Println("[КЛИЕНТ] ═══════════════════════════════════════")
-	log.Printf("[КЛИЕНТ] VK Creds: Client IDs: %s", GetActiveClientIdsString())
+	log.Printf("[КЛИЕНТ] VK Creds: legacy providers=%d", len(legacyVKCredentialCandidates()))
 	log.Printf("[КЛИЕНТ] TLS: %s fingerprint", GetActiveFingerprint())
 	log.Printf("[КЛИЕНТ] Воркеров: %d (групп: %d, по %d)", *numW, numGroups, workersPerGroup)
 	log.Printf("[КЛИЕНТ] Хешей: %d", len(hashes))
