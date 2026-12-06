@@ -281,10 +281,19 @@ interface TunnelEngineAdapter {
         prepared: PreparedTunnelEngineSession?,
         lease: Long? = null,
     )
+
+    /** Notifies an active session that the device woke from sleep or Doze so stale sockets can be evicted. */
+    fun onDeviceWake(
+        owner: Long,
+        prepared: PreparedTunnelEngineSession?,
+    ) = Unit
 }
 
 interface NativeRouteProbe : AutoCloseable {
     val proxy: LocalProxyEndpoint
+
+    /** Notifies a live native probe sidecar that the device woke from sleep or Doze. */
+    fun onDeviceWake() = Unit
 }
 
 class TunnelEngineRegistry(

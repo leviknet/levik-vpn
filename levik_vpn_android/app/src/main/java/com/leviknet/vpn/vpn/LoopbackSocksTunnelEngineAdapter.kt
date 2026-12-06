@@ -37,6 +37,7 @@ internal interface NativeSocksSession {
 
     fun stop()
     fun stopProbe() = stop()
+    fun onDeviceWake() = Unit
 }
 
 /**
@@ -58,6 +59,7 @@ internal class LoopbackSocksTunnelEngineAdapter(
             val endpoint = session.prepare()
             object : NativeRouteProbe {
                 override val proxy = endpoint
+                override fun onDeviceWake() = session.onDeviceWake()
                 override fun close() = session.stopProbe()
             }
         } catch (error: Throwable) {
@@ -182,6 +184,16 @@ internal class LoopbackSocksTunnelEngineAdapter(
         }
     }
 
+    override fun onDeviceWake(owner: Long, prepared: PreparedTunnelEngineSession?) {
+        val target = prepared as? PreparedSocksEngineSession
+        val active = synchronized(lock) {
+            val current = sessions[owner] ?: return@synchronized null
+            if (target != null && current.prepared !== target) return@synchronized null
+            current
+        }
+        active?.nativeSession?.onDeviceWake()
+    }
+
     private fun removeAndStop(owner: Long, expected: ActiveSocksSession) {
         synchronized(lock) { if (sessions[owner] === expected) sessions.remove(owner) }
         expected.nativeSession.stop()
@@ -212,16 +224,21 @@ internal class AndroidSocksNativeSession(
     private val executablePath: String,
     private val protocol: String,
     private val environment: TunnelEngineEnvironment,
+    private val supportsWakeChannel: Boolean = false,
     private val configureOutbound: JsonObjectBuilder.() -> Unit,
 ) : NativeSocksSession {
     private val random = SecureRandom()
     private val stopping = AtomicBoolean(false)
     private val running = AtomicBoolean(false)
     private val protectName = "levik_${protocol}_protect_${token(18)}"
+    private val wakeName = "levik_${protocol}_wake_${token(18)}"
     private val username = token(18)
     private val password = token(36)
     @Volatile private var process: java.lang.Process? = null
     @Volatile private var protectServer: LocalServerSocket? = null
+    @Volatile private var wakeServer: LocalServerSocket? = null
+    private val wakeLock = Any()
+    private var wakeClient: LocalSocket? = null
 
     override suspend fun prepare(): LocalProxyEndpoint = withContext(Dispatchers.IO) {
         try {
@@ -229,6 +246,7 @@ internal class AndroidSocksNativeSession(
             if (!executable.isFile || !executable.canExecute()) socksEngineFailure("${protocol}_native_missing")
             val port = ServerSocket(0, 1, InetAddress.getByName(LOOPBACK)).use { it.localPort }
             startProtectServer()
+            if (supportsWakeChannel) startWakeServer()
             val native = ProcessBuilder(executable.absolutePath, "run", "-c", "stdin", "--disable-color")
                 .also { it.environment().clear(); it.environment()["GOMEMLIMIT"] = "64MiB" }
                 .start()
@@ -265,12 +283,30 @@ internal class AndroidSocksNativeSession(
         }
     }
 
+    override fun onDeviceWake() {
+        if (!supportsWakeChannel || !running.get() || stopping.get()) return
+        synchronized(wakeLock) {
+            val client = wakeClient ?: return
+            runCatching {
+                client.outputStream.write(1)
+                client.outputStream.flush()
+            }.onFailure {
+                runCatching { client.close() }
+                if (wakeClient === client) wakeClient = null
+            }
+        }
+    }
+
     override fun stop() = stopWithGrace(1_500L)
 
     override fun stopProbe() = stopWithGrace(100L)
 
     private fun stopWithGrace(graceMs: Long) {
         if (!stopping.compareAndSet(false, true)) return
+        val clientToClose = synchronized(wakeLock) {
+            wakeClient.also { wakeClient = null }
+        }
+        runCatching { clientToClose?.close() }
         process?.let { native ->
             native.destroy()
             if (!native.waitFor(graceMs, TimeUnit.MILLISECONDS)) {
@@ -285,6 +321,11 @@ internal class AndroidSocksNativeSession(
             runCatching { server.close() }
         }
         protectServer = null
+        wakeServer?.let { server ->
+            runCatching { LocalSocket().use { it.connect(LocalSocketAddress(wakeName, LocalSocketAddress.Namespace.ABSTRACT)) } }
+            runCatching { server.close() }
+        }
+        wakeServer = null
     }
 
     private fun sidecarConfig(port: Int): JsonObject = buildJsonObject {
@@ -311,6 +352,7 @@ internal class AndroidSocksNativeSession(
                 put("type", protocol)
                 put("tag", "levik-$protocol")
                 put("protect_path", "@$protectName")
+                if (supportsWakeChannel) put("wake_path", "@$wakeName")
                 configureOutbound()
             }
         }
@@ -329,6 +371,35 @@ internal class AndroidSocksNativeSession(
                 }
                 runCatching { answerProtectRequest(client) }
                 runCatching { client.close() }
+            }
+        }
+    }
+
+    private fun startWakeServer() {
+        val server = LocalServerSocket(wakeName)
+        wakeServer = server
+        daemon("levik-$protocol-wake") {
+            while (!stopping.get()) {
+                val client = runCatching { server.accept() }.getOrNull() ?: break
+                if (stopping.get()) {
+                    runCatching { client.close() }
+                    break
+                }
+                val peerUid = runCatching { client.peerCredentials.uid }.getOrNull()
+                if (peerUid != Process.myUid()) {
+                    runCatching { client.close() }
+                    continue
+                }
+                runCatching { client.soTimeout = WAKE_WRITE_TIMEOUT_MS }
+                val previous = synchronized(wakeLock) {
+                    if (stopping.get()) {
+                        runCatching { client.close() }
+                        null
+                    } else {
+                        wakeClient.also { wakeClient = client }
+                    }
+                }
+                runCatching { previous?.close() }
             }
         }
     }
@@ -375,6 +446,7 @@ internal class AndroidSocksNativeSession(
         const val LOOPBACK = "127.0.0.1"
         const val STARTUP_TIMEOUT_MS = 8_000L
         const val PROTECT_TIMEOUT_MS = 2_000
+        const val WAKE_WRITE_TIMEOUT_MS = 500
     }
 }
 

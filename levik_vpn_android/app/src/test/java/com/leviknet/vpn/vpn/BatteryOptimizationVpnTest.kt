@@ -11,7 +11,10 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -141,5 +144,90 @@ class BatteryOptimizationVpnTest {
         assertEquals(1_000L, statsSampleIntervalMs(foreground = true, interactive = false))
         assertEquals(5_000L, statsSampleIntervalMs(foreground = false, interactive = true))
         assertEquals(30_000L, statsSampleIntervalMs(foreground = false, interactive = false))
+    }
+
+    @Test
+    fun `trusttunnel outbound sets bounded idle_timeout for post-sleep recovery on H3 and H2`() {
+        val h3 = buildJsonObject {
+            configureTrustTunnelOutbound(
+                TrustTunnelServerConfig(
+                    address = "198.51.100.10",
+                    port = 443,
+                    username = "u",
+                    password = "p",
+                    serverName = "tt.example.net",
+                    quic = true,
+                ),
+            )
+        }
+        val h2 = buildJsonObject {
+            configureTrustTunnelOutbound(
+                TrustTunnelServerConfig(
+                    address = "198.51.100.10",
+                    port = 443,
+                    username = "u",
+                    password = "p",
+                    serverName = "tt.example.net",
+                    quic = false,
+                ),
+            )
+        }
+        assertEquals("45s", h3["idle_timeout"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("true", h3["health_check"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("2m", h2["idle_timeout"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("true", h2["health_check"]?.jsonPrimitive?.contentOrNull)
+    }
+
+    @Test
+    fun `loopback socks adapter forwards device wake to prepared route probes`() = runTest {
+        var probeWakes = 0
+        var stopped = false
+        val endpoint = LocalProxyEndpoint(
+            address = "127.0.0.1",
+            port = 10808,
+            username = "u".repeat(18),
+            password = "p".repeat(36),
+        )
+        val adapter = LoopbackSocksTunnelEngineAdapter(
+            kind = TunnelEngineKind.LEVIK_TUIC,
+            protocol = "tuic",
+            xrayRuntime = XrayRuntime(Json),
+            createSession = { _, _ -> error("not used") },
+            createProbe = { _, _ ->
+                object : NativeSocksSession {
+                    override suspend fun prepare(): LocalProxyEndpoint = endpoint
+                    override fun onDeviceWake() {
+                        if (!stopped) probeWakes++
+                    }
+                    override fun stop() {
+                        stopped = true
+                    }
+                }
+            },
+        )
+        val server = TunnelServer(
+            id = "tuic-1",
+            tag = "tuic-1",
+            name = "TUIC",
+            countryCode = "DE",
+            outbound = buildJsonObject {},
+            engine = TunnelEngineKind.LEVIK_TUIC,
+        )
+        val env = TunnelEngineEnvironment(
+            network = null,
+            protector = TunnelFileDescriptorProtector { true },
+            dnsServer = null,
+            unboundSocketProtector = { true },
+        )
+        val probe = requireNotNull(adapter.prepareRouteProbe(server, env))
+        assertEquals(endpoint, probe.proxy)
+        probe.onDeviceWake()
+        probe.onDeviceWake()
+        assertEquals(2, probeWakes)
+        probe.close()
+        probe.onDeviceWake()
+        assertEquals(2, probeWakes)
+        // Calling onDeviceWake for an unknown owner with no session is a safe no-op.
+        adapter.onDeviceWake(owner = 99L, prepared = null)
     }
 }

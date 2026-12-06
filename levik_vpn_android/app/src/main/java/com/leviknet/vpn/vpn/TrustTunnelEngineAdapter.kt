@@ -23,17 +23,28 @@ internal class TrustTunnelEngineAdapter(
 
 private fun trustTunnelSession(path: String, config: TrustTunnelServerConfig, environment: TunnelEngineEnvironment): NativeSocksSession =
     AndroidSocksNativeSession(path, "trusttunnel", environment) {
-        put("server", config.address)
-        put("server_port", config.port)
-        put("username", config.username)
-        put("password", config.password)
-        put("quic", config.quic)
-        putJsonObject("tls") {
+        configureTrustTunnelOutbound(config)
+    }
+
+internal fun kotlinx.serialization.json.JsonObjectBuilder.configureTrustTunnelOutbound(
+    config: TrustTunnelServerConfig,
+) {
+    put("server", config.address)
+    put("server_port", config.port)
+    put("username", config.username)
+    put("password", config.password)
+    put("quic", config.quic)
+    // Probe the TrustTunnel endpoint directly via CONNECT _check after >30s silence (never on
+    // a timer) so post-sleep NAT expiry rebuilds quickly without slow origins tearing down a
+    // healthy session; idle_timeout stays >30s to clean up 0-stream idle sessions cleanly.
+    put("health_check", true)
+    put("idle_timeout", if (config.quic) "45s" else "2m")
+    putJsonObject("tls") {
+        put("enabled", true)
+        put("server_name", config.serverName)
+        if (!config.quic) putJsonObject("utls") {
             put("enabled", true)
-            put("server_name", config.serverName)
-            if (!config.quic) putJsonObject("utls") {
-                put("enabled", true)
-                put("fingerprint", "chrome")
-            }
+            put("fingerprint", "chrome")
         }
     }
+}

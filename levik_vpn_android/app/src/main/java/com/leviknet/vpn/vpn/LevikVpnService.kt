@@ -147,9 +147,9 @@ class LevikVpnService : VpnService() {
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var currentEngineRequest: TunnelEngineRequest? = null
-    private var currentPreparedSession: PreparedTunnelEngineSession? = null
+    @Volatile private var currentPreparedSession: PreparedTunnelEngineSession? = null
     private var currentEngineAttempt: Any? = null
-    private var currentEngine: TunnelEngineAdapter? = null
+    @Volatile private var currentEngine: TunnelEngineAdapter? = null
     @Volatile private var currentServer: TunnelServer? = null
     private var currentSubscriptionId: String? = null
     @Volatile
@@ -202,6 +202,7 @@ class LevikVpnService : VpnService() {
     @Volatile
     private var pendingRegularNetwork: Network? = null
     private var trafficCheckJob: Job? = null
+    private var deviceWakeObserverJob: Job? = null
     @Volatile private var sharingHost: SharingHostSession? = null
     private var sharingHostDeadlineMs = 0L
     @Volatile private var sharingGuest: SharingInvitation? = null
@@ -604,6 +605,37 @@ class LevikVpnService : VpnService() {
             IntentFilter(ACTION_PAUSE_RESUME_ALARM),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        startDeviceWakeObserver()
+    }
+
+    private fun startDeviceWakeObserver() {
+        deviceWakeObserverJob?.cancel()
+        deviceWakeObserverJob = serviceScope.launch(Dispatchers.IO) {
+            val wakeEvents = Channel<Unit>(Channel.CONFLATED)
+            coroutineScope {
+                val screenJob = launch {
+                    container.powerState.interactive.drop(1).collect { interactive ->
+                        if (interactive) wakeEvents.trySend(Unit)
+                    }
+                }
+                val dozeJob = launch {
+                    container.powerState.deviceIdle.drop(1).collect { idle ->
+                        if (!idle) wakeEvents.trySend(Unit)
+                    }
+                }
+                try {
+                    for (ignored in wakeEvents) {
+                        if (destroyed.get() || !coreRunning || sharingGuest != null) continue
+                        runCatching { currentEngine?.onDeviceWake(coreOwner, currentPreparedSession) }
+                        smartAutoNativeProbes.forEach { probe -> runCatching { probe.onDeviceWake() } }
+                    }
+                } finally {
+                    screenJob.cancel()
+                    dozeJob.cancel()
+                    wakeEvents.close()
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -868,6 +900,8 @@ class LevikVpnService : VpnService() {
             relayEntitlementWatchdogJob?.cancel()
             mobileAutomationJob?.cancel()
             mobileNetworkEvaluationJob?.cancel()
+            deviceWakeObserverJob?.cancel()
+            deviceWakeObserverJob = null
             clearMobileEvaluationNetwork()
             networkMonitor.stop(releaseCellular = false)
             underlyingNetwork.set(null)
