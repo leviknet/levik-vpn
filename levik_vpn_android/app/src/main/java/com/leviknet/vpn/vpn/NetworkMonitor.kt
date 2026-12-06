@@ -53,8 +53,11 @@ class NetworkMonitor(
         }
     }
 
-    fun bootstrapDnsServer(network: Network): String? =
-        selectBootstrapDnsServer(connectivityManager.getLinkProperties(network)?.dnsServers.orEmpty())
+    fun bootstrapDnsServer(network: Network, current: String? = null): String? =
+        retainOrSelectBootstrapDnsServer(
+            connectivityManager.getLinkProperties(network)?.dnsServers.orEmpty(),
+            current,
+        )
 
     suspend fun awaitBootstrapDnsServer(network: Network): String? {
         // onAvailable can precede LinkProperties, especially for a requested cellular network.
@@ -65,14 +68,40 @@ class NetworkMonitor(
         return bootstrapDnsServer(network)
     }
 
+    fun isUsable(network: Network?): Boolean =
+        network != null &&
+            connectivityManager.allNetworks.contains(network) &&
+            connectivityManager.getNetworkCapabilities(network).isUsableUnderlyingNetwork()
+
+    fun hasValidatedAlternative(
+        requirement: TunnelNetworkRequirement = TunnelNetworkRequirement.ANY,
+        excluding: Network?,
+    ): Boolean = connectivityManager.allNetworks.any { network ->
+        if (network == excluding) return@any false
+        val capabilities = connectivityManager.getNetworkCapabilities(network)
+        capabilities.isUsableUnderlyingNetwork() &&
+            isCompatible(network, requirement) &&
+            capabilities!!.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
     fun activeNetwork(
         requirement: TunnelNetworkRequirement = TunnelNetworkRequirement.ANY,
+        current: Network? = null,
+        currentHealthy: Boolean = true,
     ): Network? {
-        val candidates = connectivityManager.allNetworks.filter { network ->
-            connectivityManager.getNetworkCapabilities(network).isUsableUnderlyingNetwork() &&
-                isCompatible(network, requirement)
+        val candidates = connectivityManager.allNetworks.mapNotNull { network ->
+            val capabilities = connectivityManager.getNetworkCapabilities(network)
+            if (!capabilities.isUsableUnderlyingNetwork() || !isCompatible(network, requirement)) {
+                return@mapNotNull null
+            }
+            UnderlyingNetworkCandidate(
+                network = network,
+                handle = network.networkHandle,
+                validated = capabilities!!.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                transportRank = transportRank(capabilities),
+            )
         }
-        return candidates.maxByOrNull(::preference)
+        return selectPreferredUnderlyingNetwork(candidates, current, currentHealthy)
     }
 
     suspend fun acquireNetwork(requirement: TunnelNetworkRequirement): Network? =
@@ -187,21 +216,11 @@ class NetworkMonitor(
         connectivityManager.getNetworkCapabilities(network)
             ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
 
-    fun preference(network: Network): Int {
-        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return -1
-        val validationScore = if (
-            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        ) {
-            10
-        } else {
-            0
-        }
-        return validationScore + when {
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 3
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 2
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
-            else -> 0
-        }
+    private fun transportRank(capabilities: NetworkCapabilities): Int = when {
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 3
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 2
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+        else -> 0
     }
 
     @Synchronized fun start() {
@@ -234,3 +253,55 @@ class NetworkMonitor(
 
 internal fun requiresDedicatedCellularRequest(requirement: TunnelNetworkRequirement): Boolean =
     requirement == TunnelNetworkRequirement.CELLULAR_ALLOWLIST
+
+internal data class UnderlyingNetworkCandidate<T>(
+    val network: T,
+    val handle: Long,
+    val validated: Boolean,
+    val transportRank: Int,
+)
+
+/**
+ * Selects the best underlying physical network with hysteresis for a live [current] network:
+ * - Never leaves a still-present [current] network for an unvalidated alternative.
+ * - Preserves [current] across equal-rank ties (dual-SIM, dual-band Wi-Fi) regardless of
+ *   `allNetworks` iteration order.
+ * - While [currentHealthy] is true, ignores transient `NET_CAPABILITY_VALIDATED` flicker on
+ *   [current] against same-or-lower-priority networks (e.g. flaky captive/gstatic validation),
+ *   while still upgrading to a strictly higher-priority validated transport (e.g. Cellular -> Wi-Fi)
+ *   or failing over once [currentHealthy] becomes false.
+ */
+internal fun <T> selectPreferredUnderlyingNetwork(
+    candidates: List<UnderlyingNetworkCandidate<T>>,
+    current: T? = null,
+    currentHealthy: Boolean = true,
+): T? {
+    if (candidates.isEmpty()) return null
+    val bestValidated = candidates
+        .filter { it.validated }
+        .maxWithOrNull(underlyingCandidateComparator(current))
+    val currentCandidate = current?.let { target -> candidates.firstOrNull { it.network == target } }
+    if (currentCandidate != null) {
+        if (currentCandidate.validated) {
+            return if (bestValidated != null && bestValidated.transportRank > currentCandidate.transportRank) {
+                bestValidated.network
+            } else {
+                currentCandidate.network
+            }
+        }
+        if (bestValidated == null) return currentCandidate.network
+        if (currentHealthy && bestValidated.transportRank <= currentCandidate.transportRank) {
+            return currentCandidate.network
+        }
+        return bestValidated.network
+    }
+    return bestValidated?.network ?: candidates.maxWithOrNull(underlyingCandidateComparator(current = null))?.network
+}
+
+private fun <T> underlyingCandidateComparator(current: T?): Comparator<UnderlyingNetworkCandidate<T>> =
+    compareBy<UnderlyingNetworkCandidate<T>>(
+        { if (it.validated) 1 else 0 },
+        { it.transportRank },
+        { if (current != null && it.network == current) 1 else 0 },
+        { it.handle },
+    )

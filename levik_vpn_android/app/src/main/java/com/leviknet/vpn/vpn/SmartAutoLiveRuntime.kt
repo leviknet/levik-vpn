@@ -37,6 +37,7 @@ internal class SmartAutoLiveRuntime(
     private val interactive: StateFlow<Boolean> = MutableStateFlow(true),
     private val probeTargets: () -> List<String> = { emptyList() },
     private val onDataVerified: () -> Unit = {},
+    private val onRoutePoolUnreachable: () -> Unit = {},
     private val refreshLoad: suspend () -> Unit,
     private val readTraffic: suspend (ServiceRouteControl?) -> SmartAutoTrafficCounters?,
     private val mainHealth: suspend (Boolean) -> Unit,
@@ -238,8 +239,13 @@ internal class SmartAutoLiveRuntime(
         failedHealthRounds = SmartAutoProbeSchedule.failedRounds(failedHealthRounds, currentHealth, current in dataFailed, dataVerified)
         unconfirmedHealthRounds = if (currentHealth?.confirmed == true && dataVerified) 0 else (unconfirmedHealthRounds + 1).coerceAtMost(8)
         goodHealthRounds = if (currentHealth?.confirmed == true && current !in dataFailed) goodHealthRounds + 1 else 0
-        if (failedHealthRounds >= 2) { forgetSuccess(current); mainHealth(false) }
-        else if (goodHealthRounds >= 2) mainHealth(true)
+        if (failedHealthRounds >= 2) {
+            forgetSuccess(current)
+            mainHealth(false)
+            if (fresh.values.none { it.confirmed }) onRoutePoolUnreachable()
+        } else if (goodHealthRounds >= 2) {
+            mainHealth(true)
+        }
         val optimizationAllowed = refreshActivity()
         val selection = if (current in dataFailed) fresh + (current to (fresh[current] ?: SmartRouteMeasurement(emptyList(), 1)).copy(samplesMs = emptyList())) else fresh
         val winner = policy.consider(current, selection, smartAuto.routeResources(valid), System.currentTimeMillis(), optimizationAllowed, current in dataFailed, dataVerified) ?: return
@@ -313,6 +319,7 @@ internal class SmartAutoLiveRuntime(
         failedHealthRounds = SmartAutoProbeSchedule.failedRounds(failedHealthRounds, fresh[current], current in dataFailed, dataVerified)
         unconfirmedHealthRounds = if (fresh[current]?.confirmed == true && dataVerified) 0 else unconfirmedHealthRounds.coerceAtLeast(1)
         AppLogger.i(TAG, "Initial route check: candidates=${candidates.size}, independentTargets=${fresh[current]?.successfulTargets?.size ?: 0}, dataVerified=$dataVerified")
+        if (!dataVerified && fresh.values.none { it.confirmed }) onRoutePoolUnreachable()
         val winner = policy.initialChoice(current, fresh, latestResources, heavyTraffic(), current in dataFailed, dataVerified) ?: return
         val candidate = config.candidates.first { it.id == winner }
         if (!evidence.proven(winner, System.currentTimeMillis())) {

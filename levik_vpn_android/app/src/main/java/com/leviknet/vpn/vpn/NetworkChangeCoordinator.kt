@@ -10,16 +10,47 @@ internal fun <T> networkHandoverTarget(selected: T?, preferred: T?, returningToR
 internal class NetworkChangeCoordinator<T> {
     private var revision = 0L
     private var request: Pair<Long, T>? = null
+    private var debouncing = false
     private var job: Job? = null
 
-    @Synchronized fun begin(generation: Long, target: T): Long? {
-        if (request == (generation to target) && job?.isCompleted != true) return null
+    /**
+     * Starts or coalesces a handover for ([generation], [target]).
+     * Repeated callbacks for the same target coalesce while work is active, except that an
+     * [immediate] callback supersedes a still-sleeping debounced handover. Once [commitDebounce]
+     * marks the handover as actively executing, subsequent [immediate] callbacks coalesce too.
+     */
+    @Synchronized fun begin(generation: Long, target: T, immediate: Boolean = true): Long? {
+        if (request == (generation to target) && job?.isCompleted != true) {
+            if (!debouncing || !immediate) return null
+        }
         request = generation to target
+        debouncing = !immediate
         revision++
         job?.cancel()
         job = null
         return revision
     }
+
+    /** Marks a debounced revision as executing so urgent same-target callbacks coalesce cleanly. */
+    @Synchronized fun commitDebounce(value: Long): Boolean {
+        if (value != revision || request == null) return false
+        debouncing = false
+        return true
+    }
+
+    /** Cancels only a still-sleeping debounced handover, never an executing connect/reconnect. */
+    @Synchronized fun cancelPendingDebounce(expectedRevision: Long? = null) {
+        if (!debouncing) return
+        if (expectedRevision != null && expectedRevision != revision) return
+        revision++
+        request = null
+        debouncing = false
+        job?.cancel()
+        job = null
+    }
+
+    /** True when a non-debounced (or already-committed) handover is still running. */
+    @Synchronized fun isExecuting(): Boolean = request != null && !debouncing && job?.isCompleted != true
 
     @Synchronized fun current(value: Long): Boolean = value == revision && request != null
 
@@ -30,6 +61,7 @@ internal class NetworkChangeCoordinator<T> {
     @Synchronized fun reset() {
         revision++
         request = null
+        debouncing = false
         job?.cancel()
         job = null
     }

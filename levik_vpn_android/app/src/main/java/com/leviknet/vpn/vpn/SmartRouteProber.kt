@@ -49,7 +49,9 @@ internal class SmartRouteProber(
         it.id to PrivateUnixSocketFactory(it.path)
     }
     private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
-    private val clients = if (transport != null) emptyMap() else candidates.associate { candidate -> candidate.id to SHARED_CLIENT.newBuilder()
+    private val clients = if (transport != null) emptyMap() else candidates.associate { candidate -> candidate.id to OkHttpClient.Builder()
+        .dispatcher(SHARED_DISPATCHER)
+        .apply { SHARED_TLS?.let { (sf, tm) -> sslSocketFactory(sf, tm) } }
         .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
         .socketFactory(sockets.getValue(candidate.id))
         .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 9)))
@@ -228,12 +230,14 @@ internal class SmartRouteProber(
     }
 
     companion object {
-        private val SHARED_CLIENT = OkHttpClient.Builder()
-            .dispatcher(Dispatcher().apply {
-                maxRequests = 64
-                maxRequestsPerHost = 32
-            })
-            .build()
+        private val SHARED_DISPATCHER = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 32
+        }
+        private val SHARED_TLS: Pair<javax.net.ssl.SSLSocketFactory, javax.net.ssl.X509TrustManager>? by lazy {
+            val base = OkHttpClient.Builder().dispatcher(SHARED_DISPATCHER).build()
+            base.x509TrustManager?.let { tm -> base.sslSocketFactory to tm }
+        }
         internal const val EXTERNAL_DATA_BYTES = 32 * 1024
         internal const val EXTERNAL_DATA_SHA256 = "10c00e77fabd5fa2446577db35aaae5fb68f774edf98a0d3491064d3f68b32f2"
         private val EXTERNAL_DATA_TARGETS = listOf(

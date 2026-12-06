@@ -59,5 +59,47 @@ class BootstrapDnsTest {
         }
     }
 
+    @Test
+    fun `retains current bootstrap DNS when LinkProperties reorders or adds resolvers`() {
+        val v4 = address("10.45.0.1")
+        val v6 = address("2001:db8::53")
+        val secondary = address("10.45.0.2")
+
+        assertEquals(
+            "10.45.0.1:53",
+            retainOrSelectBootstrapDnsServer(listOf(v6, v4, secondary), current = "10.45.0.1:53"),
+        )
+        assertEquals(
+            "[${v6.hostAddress}]:53",
+            retainOrSelectBootstrapDnsServer(listOf(v6, secondary), current = "10.45.0.1:53"),
+        )
+        assertNull(retainOrSelectBootstrapDnsServer(emptyList(), current = "10.45.0.1:53"))
+    }
+
+    @Test
+    fun `tracks physical bootstrap DNS consistently for automatic TUIC before live pool starts`() {
+        assertTrue(
+            usesPhysicalBootstrapDns(
+                TunnelEngineKind.LEVIK_TUIC,
+                smartAutoLive = false,
+                automaticRegularCandidate = true,
+            ),
+        )
+        assertFalse(
+            usesPhysicalBootstrapDns(
+                TunnelEngineKind.LEVIK_TUIC,
+                smartAutoLive = false,
+                automaticRegularCandidate = false,
+            ),
+        )
+        assertTrue(
+            usesPhysicalBootstrapDns(
+                TunnelEngineKind.LEVIK_TUIC,
+                smartAutoLive = true,
+                automaticRegularCandidate = false,
+            ),
+        )
+    }
+
     private fun address(value: String): InetAddress = InetAddress.getByName(value)
 }

@@ -4,18 +4,40 @@ import java.net.Inet6Address
 import java.net.InetAddress
 
 /** Startup and network-change detection must track the same physical resolver. */
-internal fun usesPhysicalBootstrapDns(engine: TunnelEngineKind, smartAutoLive: Boolean): Boolean =
-    engine == TunnelEngineKind.XRAY || engine == TunnelEngineKind.LEVIK_RELAY || smartAutoLive
+internal fun usesPhysicalBootstrapDns(
+    engine: TunnelEngineKind,
+    smartAutoLive: Boolean,
+    automaticRegularCandidate: Boolean = false,
+): Boolean =
+    engine == TunnelEngineKind.XRAY ||
+        engine == TunnelEngineKind.LEVIK_RELAY ||
+        smartAutoLive ||
+        automaticRegularCandidate
+
+internal fun formatBootstrapDnsServer(address: InetAddress): String? {
+    if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isMulticastAddress) {
+        return null
+    }
+    val host = address.hostAddress ?: return null
+    return if (address is Inet6Address) "[$host]:53" else "$host:53"
+}
 
 /** The resolver belongs to the physical network, independently of DNS inside the VPN. */
 internal fun selectBootstrapDnsServer(dnsServers: List<InetAddress>): String? =
-    dnsServers.firstNotNullOfOrNull { address ->
-        if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isMulticastAddress) {
-            return@firstNotNullOfOrNull null
-        }
-        val host = address.hostAddress ?: return@firstNotNullOfOrNull null
-        if (address is Inet6Address) "[$host]:53" else "$host:53"
-    }
+    dnsServers.firstNotNullOfOrNull(::formatBootstrapDnsServer)
+
+/**
+ * Keeps [current] while the same physical network still advertises it, avoiding reconnects
+ * when Android reorders DNS servers or refreshes IPv6 RDNSS entries.
+ */
+internal fun retainOrSelectBootstrapDnsServer(
+    dnsServers: List<InetAddress>,
+    current: String?,
+): String? {
+    val candidates = dnsServers.mapNotNull(::formatBootstrapDnsServer)
+    if (current != null && current in candidates) return current
+    return candidates.firstOrNull()
+}
 
 /** Numeric upstreams can connect even before the network publishes its DNS configuration. */
 internal fun requiresBootstrapDns(endpointHost: String?): Boolean {

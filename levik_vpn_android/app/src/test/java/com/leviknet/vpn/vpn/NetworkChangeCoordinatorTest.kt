@@ -93,4 +93,179 @@ class NetworkChangeCoordinatorTest {
         assertTrue(owner.current(next))
         owner.reset()
     }
+
+    @Test fun `automatic TUIC startup coalesces same-network callbacks before live pool initializes`() = runTest {
+        val admittedDns = "10.45.0.1:53"
+        val owner = NetworkChangeCoordinator<Pair<String, String?>>()
+        val fromXray = requireNotNull(
+            owner.begin(
+                1,
+                "cellular" to admittedDns.takeIf {
+                    usesPhysicalBootstrapDns(TunnelEngineKind.XRAY, smartAutoLive = true, automaticRegularCandidate = true)
+                },
+            ),
+        )
+        val handoverJob = launch { CompletableDeferred<Unit>().await() }
+        owner.track(fromXray, handoverJob)
+
+        // While connect(required = tuic) is running before smartAutoLiveConfig is created,
+        // automaticRegularCandidate keeps bootstrap DNS tracking consistent so callbacks coalesce.
+        val duringTuicStartup = "cellular" to admittedDns.takeIf {
+            usesPhysicalBootstrapDns(TunnelEngineKind.LEVIK_TUIC, smartAutoLive = false, automaticRegularCandidate = true)
+        }
+        assertNull(owner.begin(1, duringTuicStartup))
+        assertFalse(handoverJob.isCancelled)
+        assertTrue(owner.current(fromXray))
+        owner.reset()
+    }
+
+    @Test fun `underlying network selection prevents Wi-Fi and cellular validation ping-pong`() {
+        val wifiValidated = UnderlyingNetworkCandidate("wifi", handle = 200L, validated = true, transportRank = 2)
+        val wifiUnvalidated = UnderlyingNetworkCandidate("wifi", handle = 200L, validated = false, transportRank = 2)
+        val cellValidated = UnderlyingNetworkCandidate("cell", handle = 100L, validated = true, transportRank = 1)
+        val cellUnvalidated = UnderlyingNetworkCandidate("cell", handle = 100L, validated = false, transportRank = 1)
+
+        // Cold start chooses validated higher-priority transport.
+        assertEquals("wifi", selectPreferredUnderlyingNetwork(listOf(cellValidated, wifiValidated)))
+
+        // Healthy Wi-Fi stays active even if Android temporarily drops NET_CAPABILITY_VALIDATED.
+        assertEquals(
+            "wifi",
+            selectPreferredUnderlyingNetwork(listOf(wifiUnvalidated, cellValidated), current = "wifi", currentHealthy = true),
+        )
+
+        // Once the tunnel over unvalidated Wi-Fi actually fails, fail over to validated cellular.
+        assertEquals(
+            "cell",
+            selectPreferredUnderlyingNetwork(listOf(wifiUnvalidated, cellValidated), current = "wifi", currentHealthy = false),
+        )
+
+        // Never jump from a present cellular network to an unvalidated Wi-Fi network.
+        assertEquals(
+            "cell",
+            selectPreferredUnderlyingNetwork(listOf(wifiUnvalidated, cellUnvalidated), current = "cell", currentHealthy = true),
+        )
+        assertEquals(
+            "cell",
+            selectPreferredUnderlyingNetwork(listOf(wifiUnvalidated, cellUnvalidated), current = "cell", currentHealthy = false),
+        )
+
+        // Upgrade from cellular to Wi-Fi once Wi-Fi is actually validated.
+        assertEquals(
+            "wifi",
+            selectPreferredUnderlyingNetwork(listOf(wifiValidated, cellValidated), current = "cell", currentHealthy = true),
+        )
+
+        // If the current network disappears (onLost), immediately fall back to the remaining candidate.
+        assertEquals(
+            "cell",
+            selectPreferredUnderlyingNetwork(listOf(cellValidated), current = "wifi", currentHealthy = true),
+        )
+        assertEquals(
+            "cell",
+            selectPreferredUnderlyingNetwork(listOf(cellUnvalidated), current = "wifi", currentHealthy = true),
+        )
+    }
+
+    @Test fun `underlying network selection breaks equal-rank ties deterministically and keeps current`() {
+        val sim1 = UnderlyingNetworkCandidate("sim1", handle = 101L, validated = true, transportRank = 1)
+        val sim2 = UnderlyingNetworkCandidate("sim2", handle = 102L, validated = true, transportRank = 1)
+
+        // Regardless of ConnectivityManager.allNetworks ordering, stick to the live current network.
+        assertEquals("sim1", selectPreferredUnderlyingNetwork(listOf(sim2, sim1), current = "sim1", currentHealthy = true))
+        assertEquals("sim2", selectPreferredUnderlyingNetwork(listOf(sim1, sim2), current = "sim2", currentHealthy = true))
+
+        // Cold start tie-break is deterministic regardless of iteration order.
+        assertEquals(
+            selectPreferredUnderlyingNetwork(listOf(sim1, sim2)),
+            selectPreferredUnderlyingNetwork(listOf(sim2, sim1)),
+        )
+    }
+
+    @Test fun `immediate loss supersedes a debounced handover to the same target`() = runTest {
+        val owner = NetworkChangeCoordinator<String>()
+        val debounced = requireNotNull(owner.begin(1, "cell", immediate = false))
+        val sleeping = launch { CompletableDeferred<Unit>().await() }
+        owner.track(debounced, sleeping)
+
+        // Another callback while still debounced coalesces.
+        assertNull(owner.begin(1, "cell", immediate = false))
+        assertFalse(sleeping.isCancelled)
+
+        // When the old network is actually lost, immediate=true supersedes the debounce immediately.
+        val urgent = requireNotNull(owner.begin(1, "cell", immediate = true))
+        assertTrue(sleeping.isCancelled)
+        assertTrue(owner.current(urgent))
+        owner.reset()
+    }
+
+    @Test fun `post-debounce executing handover coalesces immediate callbacks and ignores cancelPendingDebounce`() = runTest {
+        val owner = NetworkChangeCoordinator<String>()
+        val revision = requireNotNull(owner.begin(1, "wifi", immediate = false))
+        val executing = launch { CompletableDeferred<Unit>().await() }
+        owner.track(revision, executing)
+
+        // Debounce elapsed: handover is now actively running stopConnection/connect.
+        assertTrue(owner.commitDebounce(revision))
+
+        // Routine callbacks once coreRunning=false (immediate=true) must coalesce instead of self-cancelling.
+        assertNull(owner.begin(1, "wifi", immediate = true))
+        assertFalse(executing.isCancelled)
+        assertTrue(owner.current(revision))
+
+        // cancelPendingDebounce must never cancel an already-executing handover.
+        owner.cancelPendingDebounce()
+        assertFalse(executing.isCancelled)
+        assertTrue(owner.current(revision))
+        owner.reset()
+    }
+
+    @Test fun `cancelPendingDebounce cancels only a sleeping debounce and respects expectedRevision`() = runTest {
+        val owner = NetworkChangeCoordinator<String>()
+        val first = requireNotNull(owner.begin(1, "wifi", immediate = false))
+        val sleepingFirst = launch { CompletableDeferred<Unit>().await() }
+        owner.track(first, sleepingFirst)
+
+        val second = requireNotNull(owner.begin(1, "cell", immediate = false))
+        assertTrue(sleepingFirst.isCancelled)
+        val sleepingSecond = launch { CompletableDeferred<Unit>().await() }
+        owner.track(second, sleepingSecond)
+
+        // A stale expectedRevision must not cancel the newer debounced target.
+        owner.cancelPendingDebounce(expectedRevision = first)
+        assertFalse(sleepingSecond.isCancelled)
+        assertTrue(owner.current(second))
+
+        // Matching revision cancels the sleeping debounce cleanly.
+        owner.cancelPendingDebounce(expectedRevision = second)
+        assertTrue(sleepingSecond.isCancelled)
+        assertFalse(owner.current(second))
+        owner.reset()
+    }
+
+    @Test fun `isExecuting distinguishes sleeping debounce from actively running handovers`() = runTest {
+        val owner = NetworkChangeCoordinator<String>()
+        assertFalse(owner.isExecuting())
+
+        // Sleeping debounce is not yet executing.
+        val debounced = requireNotNull(owner.begin(1, "wifi", immediate = false))
+        val sleeping = launch { CompletableDeferred<Unit>().await() }
+        owner.track(debounced, sleeping)
+        assertFalse(owner.isExecuting())
+
+        // Committing the debounce transitions to executing until the tracked job completes.
+        assertTrue(owner.commitDebounce(debounced))
+        assertTrue(owner.isExecuting())
+        sleeping.cancel()
+        sleeping.join()
+        assertFalse(owner.isExecuting())
+
+        // An immediate handover is executing immediately once tracked, and clears on reset.
+        val immediate = requireNotNull(owner.begin(1, "cell", immediate = true))
+        val running = launch { CompletableDeferred<Unit>().await() }
+        owner.track(immediate, running)
+        assertTrue(owner.isExecuting())
+        owner.reset()
+        assertFalse(owner.isExecuting())
+    }
 }
