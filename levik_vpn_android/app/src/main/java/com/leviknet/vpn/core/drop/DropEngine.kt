@@ -1,5 +1,6 @@
 package com.leviknet.vpn.core.drop
 
+import com.leviknet.vpn.core.platform.awaitDelayOrWake
 import java.io.File
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
@@ -12,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -70,6 +73,7 @@ class DropEngine(
     private val joiner: RelayJoiner = DropRelay.tls,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
     private val clock: () -> Long = System::currentTimeMillis,
+    private val interactive: StateFlow<Boolean> = MutableStateFlow(true),
 ) {
     private val scope = CoroutineScope(
         SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, failure -> log("LevikDrop: ${failure.javaClass.simpleName}") },
@@ -84,6 +88,8 @@ class DropEngine(
     private var online = false
     private var presenceJob: Job? = null
     private var presenceSent = false
+    private var presenceSlowMode = false
+    private val presenceWake = Channel<Unit>(Channel.CONFLATED)
     private var refreshJob: Job? = null
     private var refreshAgain = false
     private var refreshTimer: Job? = null
@@ -454,6 +460,9 @@ class DropEngine(
         loadedAt = clock()
         error = null
         reconcile()
+        if (presenceSlowMode && (devices.isNotEmpty() || web.values.any { it.state.open })) {
+            presenceWake.trySend(Unit)
+        }
     }
 
     private suspend fun step(id: String, action: String, reason: String? = null) {
@@ -567,15 +576,29 @@ class DropEngine(
                 api.presence(encoded)
                 requireCurrent(generation)
                 presenceSent = true
-                PRESENCE_MS
+                val hasOpenTransfer = web.values.any { it.state.open }
+                val nextInterval = dropPresenceIntervalMs(
+                    loaded = loadedAt != null,
+                    hasPeers = devices.isNotEmpty(),
+                    hasOpenTransfer = hasOpenTransfer,
+                    interactive = interactive.value,
+                )
+                presenceSlowMode = nextInterval > PRESENCE_MS
+                nextInterval
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                presenceSlowMode = false
                 val code = errorCode(failure)
                 if (code != "drop_unavailable" && code?.startsWith("http_404") != true) log("LevikDrop presence: ${code ?: failure.javaClass.simpleName}")
                 if (code == "drop_unavailable" || code?.startsWith("http_4") == true) PRESENCE_RETRY_MS else PRESENCE_MS
             }
-            delay(wait)
+            awaitDelayOrWake(
+                timeoutMs = wait,
+                wake = presenceWake,
+                interactive = interactive,
+                waitForInteractive = wait == PRESENCE_SCREEN_OFF_MS,
+            )
         }
     }
 
@@ -987,7 +1010,21 @@ class DropEngine(
         private const val ACCEPTED = "accepted"
         private const val DECLINED = "declined"
         private const val PRESENCE_MS = 60_000L
+        private const val PRESENCE_SCREEN_OFF_MS = 120_000L
+        private const val PRESENCE_IDLE_NO_PEERS_MS = 10 * 60_000L
         private const val PRESENCE_RETRY_MS = 5 * 60_000L
+
+        internal fun dropPresenceIntervalMs(
+            loaded: Boolean,
+            hasPeers: Boolean,
+            hasOpenTransfer: Boolean,
+            interactive: Boolean,
+        ): Long = when {
+            hasOpenTransfer -> PRESENCE_MS
+            loaded && !hasPeers -> PRESENCE_IDLE_NO_PEERS_MS
+            !interactive -> PRESENCE_SCREEN_OFF_MS
+            else -> PRESENCE_MS
+        }
 
         /** While a transfer is open the list is fetched this often anyway (missed events, retries). */
         private const val OPEN_REFRESH_MS = 30_000L

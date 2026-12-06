@@ -1,6 +1,7 @@
 package com.leviknet.vpn.core.network
 
-internal const val WHITELIST_MAP_INTERVAL_MS = 15 * 60_000L
+internal const val WHITELIST_MAP_INTERVAL_MS = 60 * 60_000L
+internal const val WHITELIST_MAP_FLEX_MS = 15 * 60_000L
 internal const val WHITELIST_MAP_MAX_TOKEN_AGE_MS = 60 * 60_000L
 
 // VALIDATED is intentionally not required: Android validation may fail under allowlists.

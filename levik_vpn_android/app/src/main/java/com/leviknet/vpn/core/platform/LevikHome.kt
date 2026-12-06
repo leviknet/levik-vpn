@@ -67,12 +67,14 @@ class HomeSleepPolicy(private val silenceMs: Long = SILENCE_MS) {
         data object Wake : Action
     }
 
+    @get:Synchronized
     var asleep: Boolean = false
         private set
     private var declined = false
     private var heardAtMs: Long? = null
 
     /** A scan result: the protecting home, or null when none answered on this network. */
+    @Synchronized
     fun heard(home: VerifiedHome?, nowMs: Long, vpnConnected: Boolean, enabled: Boolean): Action {
         if (home == null || !home.protects) {
             if (home != null) heardAtMs = null
@@ -86,6 +88,7 @@ class HomeSleepPolicy(private val silenceMs: Long = SILENCE_MS) {
     }
 
     /** No answer lately: after a while the phone is no longer home. */
+    @Synchronized
     fun silence(nowMs: Long): Action {
         val heard = heardAtMs ?: return if (asleep) wake() else Action.None
         if (nowMs - heard <= silenceMs) return Action.None
@@ -95,6 +98,7 @@ class HomeSleepPolicy(private val silenceMs: Long = SILENCE_MS) {
     }
 
     /** The phone left the network it fell asleep on. */
+    @Synchronized
     fun left(): Action {
         heardAtMs = null
         declined = false
@@ -102,6 +106,7 @@ class HomeSleepPolicy(private val silenceMs: Long = SILENCE_MS) {
     }
 
     /** The user turned the VPN back on at home: not again until the next arrival. */
+    @Synchronized
     fun resumedByUser() {
         if (!asleep) return
         asleep = false
@@ -109,10 +114,12 @@ class HomeSleepPolicy(private val silenceMs: Long = SILENCE_MS) {
     }
 
     /** The VPN was turned off altogether; there is nothing to wake. */
+    @Synchronized
     fun stopped() {
         asleep = false
     }
 
+    @Synchronized
     fun disabled(): Action = wake()
 
     private fun wake(): Action {

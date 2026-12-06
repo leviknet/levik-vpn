@@ -1,6 +1,7 @@
 package com.leviknet.vpn.core.telemetry
 
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -26,7 +27,7 @@ interface TelemetryTransport {
 /** How a session left in the queue by a previous process ended, and when. */
 data class InterruptedSessionEnd(val end: SessionEnd, val at: Long?)
 
-private const val PERSIST_DELAY_MS = 5_000L
+private const val PERSIST_DELAY_MS = 30_000L
 private const val CHECKPOINT_INTERVAL_MS = 30 * 60_000L
 private const val FLUSH_INTERVAL_MS = 15 * 60_000L
 private const val NETWORK_TOKEN_REUSE_MS = 10 * 60_000L
@@ -52,6 +53,7 @@ class ConnectionTelemetry(
     private val lock = Any()
     private val ioLock = Any()
     private val flushMutex = Mutex()
+    private val flushRequested = AtomicBoolean(false)
     private var enabled = false
     // Bumped when telemetry is switched off: work started earlier must not write again.
     @Volatile
@@ -81,13 +83,6 @@ class ConnectionTelemetry(
                 persistJob = null
                 checkpointJob = null
                 flushLoopJob = null
-            } else {
-                flushLoopJob = scope.launch {
-                    while (isActive) {
-                        delay(FLUSH_INTERVAL_MS)
-                        flush()
-                    }
-                }
             }
         }
         val started = generation
@@ -154,7 +149,9 @@ class ConnectionTelemetry(
     fun record(update: (SessionRecorder) -> Unit) {
         synchronized(lock) {
             val current = session?.takeIf { enabled && !it.finished } ?: return
+            val before = current.mutationVersion
             update(current)
+            if (current.mutationVersion == before) return
             if (persistJob?.isActive != true) {
                 persistJob = scope.launch {
                     delay(PERSIST_DELAY_MS)
@@ -204,28 +201,53 @@ class ConnectionTelemetry(
     }
 
     suspend fun flush() {
+        flushRequested.set(true)
         if (!flushMutex.tryLock()) return
+        var retryNeeded = false
         try {
-            val started = generation
-            if (!synchronized(lock) { enabled }) return
-            val (install, pending) = synchronized(ioLock) {
-                if (started != generation) return
-                runCatching { queue.installId() to queue.pending() }.getOrNull() ?: return
-            }
-            for (batch in buildTelemetryBatches(install, pending, now())) {
-                val outcome = transport.send(batch.body)
-                if (outcome == SendOutcome.RETRY) return
-                synchronized(ioLock) {
+            while (flushRequested.getAndSet(false)) {
+                val started = generation
+                if (!synchronized(lock) { enabled }) return
+                val (install, pending) = synchronized(ioLock) {
                     if (started != generation) return
-                    runCatching { queue.acknowledge(batch.sessions) }
+                    runCatching { queue.installId() to queue.pending() }.getOrNull() ?: return
+                }
+                if (pending.isEmpty()) continue
+                for (batch in buildTelemetryBatches(install, pending, now())) {
+                    val outcome = transport.send(batch.body)
+                    if (outcome == SendOutcome.RETRY) {
+                        retryNeeded = true
+                        return
+                    }
+                    synchronized(ioLock) {
+                        if (started != generation) return
+                        runCatching { queue.acknowledge(batch.sessions) }
+                    }
                 }
             }
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
             // Kept in the queue for the next attempt.
+            retryNeeded = true
         } finally {
             flushMutex.unlock()
+            if (retryNeeded) {
+                scheduleRetryFlush()
+            } else if (flushRequested.get() && synchronized(lock) { enabled }) {
+                scope.launch { flush() }
+            }
+        }
+    }
+
+    private fun scheduleRetryFlush() {
+        synchronized(lock) {
+            if (!enabled || flushLoopJob?.isActive == true) return
+            flushLoopJob = scope.launch {
+                delay(FLUSH_INTERVAL_MS)
+                synchronized(lock) { flushLoopJob = null }
+                flush()
+            }
         }
     }
 

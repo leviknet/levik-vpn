@@ -343,6 +343,11 @@ private class AndroidYandexNativeSession(
             if (running != YandexControlAction.Running) {
                 yandexEngineFailure("yandex_protocol_running")
             }
+            // Reduce idle reader wakeups once RUNNING; helper crash/EOF still wakes immediately.
+            synchronized(lifecycleLock) {
+                runCatching { control?.soTimeout = 30_000 }
+                runCatching { network?.soTimeout = 30_000 }
+            }
             val pool = executor ?: yandexEngineFailure("yandex_workers_missing")
             pool.submit {
                 while (!stopping.get()) {
@@ -363,7 +368,7 @@ private class AndroidYandexNativeSession(
                 while (!stopping.get()) {
                     val remaining = synchronized(deadlineLock) { deadline.remainingMillis(SystemClock.elapsedRealtime()) }
                     if (remaining <= 0) { failBackground("yandex_credential_expired"); return@submit }
-                    try { Thread.sleep(minOf(remaining, 1000)) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); return@submit }
+                    try { Thread.sleep(minOf(remaining, 60_000L)) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); return@submit }
                 }
             }
         } catch (error: CancellationException) { throw error

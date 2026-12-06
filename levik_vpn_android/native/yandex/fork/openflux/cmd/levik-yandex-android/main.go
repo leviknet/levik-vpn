@@ -284,7 +284,7 @@ waitForSession:
 	}{protocolVersion}) != nil {
 		return "control_channel_failed"
 	}
-	ticker := time.NewTicker(3 * time.Second)
+	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {

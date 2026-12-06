@@ -29,7 +29,7 @@ internal class AllowlistProbeSchedule(
      */
     @Synchronized
     fun next(mode: WhitelistMode, onMobileServer: Boolean): Long {
-        if (mode == WhitelistMode.UNKNOWN || mode != lastMode) {
+        if (mode != lastMode) {
             step = 0
             stableRounds = 0
         } else if (++stableRounds >= roundsPerStep && step < intervalsMs.lastIndex) {

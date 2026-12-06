@@ -84,10 +84,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val state by viewModel.state.collectAsStateWithLifecycle()
+            val themeMode by container.settings.themeMode.collectAsStateWithLifecycle()
             LevikAppScale {
                 LevikTheme(
-                    themeMode = state.themeMode,
+                    themeMode = themeMode,
                 ) {
                     LevikVpnApp(viewModel)
                 }

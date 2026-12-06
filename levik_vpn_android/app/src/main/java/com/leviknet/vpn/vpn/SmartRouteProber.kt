@@ -19,12 +19,15 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.EventListener
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import java.util.concurrent.ConcurrentHashMap
 
 /** Bounded diagnostic transfers, not an estimate of guaranteed sustained link capacity. */
 internal fun interface SmartRouteProbeTransport {
@@ -45,7 +48,9 @@ internal class SmartRouteProber(
     private val sockets = if (transport != null) emptyMap() else candidates.associate {
         it.id to PrivateUnixSocketFactory(it.path)
     }
-    private val clients = if (transport != null) emptyMap() else candidates.associate { candidate -> candidate.id to OkHttpClient.Builder()
+    private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
+    private val clients = if (transport != null) emptyMap() else candidates.associate { candidate -> candidate.id to SHARED_CLIENT.newBuilder()
+        .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
         .socketFactory(sockets.getValue(candidate.id))
         .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 9)))
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
@@ -158,10 +163,18 @@ internal class SmartRouteProber(
                 override fun responseHeadersStart(call: Call) { headersAt = System.nanoTime() }
             }
             val call = clients.getValue(id).newBuilder().eventListener(listener).build().newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
+            activeCalls.add(call)
+            continuation.invokeOnCancellation {
+                activeCalls.remove(call)
+                call.cancel()
+            }
             call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) { if (continuation.isActive) continuation.resume(null) }
+                override fun onFailure(call: Call, e: IOException) {
+                    activeCalls.remove(call)
+                    if (continuation.isActive) continuation.resume(null)
+                }
                 override fun onResponse(call: Call, response: Response) {
+                    activeCalls.remove(call)
                     val result = try {
                         response.use {
                             if (!response.isSuccessful || sentAt == 0L || headersAt < sentAt) null else {
@@ -205,14 +218,22 @@ internal class SmartRouteProber(
         // custom UDS Socket that reader can otherwise wait forever in readba_native.
         // Closing the owned raw sockets first releases both idle and active readers.
         sockets.values.forEach(PrivateUnixSocketFactory::close)
+        activeCalls.toList().forEach { call ->
+            activeCalls.remove(call)
+            call.cancel()
+        }
         clients.values.forEach { client ->
-            client.dispatcher.cancelAll()
             client.connectionPool.evictAll()
-            client.dispatcher.executorService.shutdown()
         }
     }
 
     companion object {
+        private val SHARED_CLIENT = OkHttpClient.Builder()
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 32
+            })
+            .build()
         internal const val EXTERNAL_DATA_BYTES = 32 * 1024
         internal const val EXTERNAL_DATA_SHA256 = "10c00e77fabd5fa2446577db35aaae5fb68f774edf98a0d3491064d3f68b32f2"
         private val EXTERNAL_DATA_TARGETS = listOf(

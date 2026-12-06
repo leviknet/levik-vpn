@@ -1,5 +1,6 @@
 package com.leviknet.vpn.vpn
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -32,6 +33,8 @@ import com.leviknet.vpn.core.notification.AppIconArtwork
 import com.leviknet.vpn.core.network.ApiException
 import com.leviknet.vpn.core.network.WhitelistMode
 import com.leviknet.vpn.core.platform.FavoriteNodes
+import com.leviknet.vpn.core.platform.awaitDelayOrWake
+import com.leviknet.vpn.core.platform.awaitElapsedRealtime
 import com.leviknet.vpn.core.security.SecureFileStore
 import com.leviknet.vpn.core.sharing.SharingController
 import com.leviknet.vpn.core.sharing.SharingConfig
@@ -88,8 +91,13 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -153,7 +161,13 @@ class LevikVpnService : VpnService() {
     @Volatile
     private var lockdownActive = false
     @Volatile private var coreLease: Long? = null
-    private var wakeLock: PowerManager.WakeLock? = null
+    private val wakeLockGuard = Any()
+    private var transitionWakeLock: PowerManager.WakeLock? = null
+    private var transitionWakeLockRefs = 0
+    private val autoHealingWake = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var lastRxProgressAtMs = 0L
+    @Volatile private var totalRxBytesForPassiveHealth = 0L
+    @Volatile private var lastFreezeSuspectedAtMs = 0L
     private var reconnectJob: Job? = null
     private var statsJob: Job? = null
     private var profileExpiryJob: Job? = null
@@ -227,28 +241,87 @@ class LevikVpnService : VpnService() {
             telemetry.record { it.power(if (idle) PowerState.DOZE_ON else PowerState.DOZE_OFF) }
         }
     }
-
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        runCatching {
-            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            wakeLock = powerManager?.newWakeLock(
-                PowerManager.PARTIAL_WAKE_LOCK,
-                "LevikVPN:VpnServiceWakeLock",
-            )?.apply {
-                setReferenceCounted(false)
-                acquire(WAKELOCK_TIMEOUT_MS)
+    private val pauseResumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != ACTION_PAUSE_RESUME_ALARM) return
+            if (destroyed.get() || serviceCommands.isStopping) return
+            if (pauseJob == null && VpnStateStore.state.value.state != VpnConnectionState.PAUSED) return
+            serviceCommands.requestConnection(true)
+            serviceScope.launch {
+                resumeConnection()
             }
         }
     }
 
-    private fun releaseWakeLock() {
-        runCatching {
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
+    private fun acquireTransitionWakeLock() {
+        synchronized(wakeLockGuard) {
+            transitionWakeLockRefs += 1
+            runCatching {
+                val lock = transitionWakeLock ?: (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                    ?.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "LevikVPN:VpnTransitionWakeLock",
+                    )?.apply {
+                        setReferenceCounted(false)
+                    }?.also { transitionWakeLock = it }
+                lock?.acquire(TRANSITION_WAKELOCK_TIMEOUT_MS)
             }
         }
-        wakeLock = null
+    }
+
+    private fun releaseTransitionWakeLock() {
+        synchronized(wakeLockGuard) {
+            if (transitionWakeLockRefs > 0) transitionWakeLockRefs -= 1
+            if (transitionWakeLockRefs == 0) {
+                runCatching {
+                    if (transitionWakeLock?.isHeld == true) {
+                        transitionWakeLock?.release()
+                    }
+                }
+                transitionWakeLock = null
+            }
+        }
+    }
+
+    private fun releaseAllWakeLocks() {
+        synchronized(wakeLockGuard) {
+            transitionWakeLockRefs = 0
+            runCatching {
+                if (transitionWakeLock?.isHeld == true) {
+                    transitionWakeLock?.release()
+                }
+            }
+            transitionWakeLock = null
+        }
+    }
+
+    private fun pauseResumePendingIntent(): PendingIntent {
+        val intent = Intent(ACTION_PAUSE_RESUME_ALARM).setPackage(packageName)
+        return PendingIntent.getBroadcast(
+            this,
+            REQUEST_PAUSE_ALARM,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun schedulePauseResumeAlarm(durationMs: Long) {
+        if (durationMs <= 0L) return
+        runCatching {
+            val manager = getSystemService(AlarmManager::class.java) ?: return
+            val triggerAt = SystemClock.elapsedRealtime() + durationMs
+            manager.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                triggerAt,
+                pauseResumePendingIntent(),
+            )
+        }
+    }
+
+    private fun cancelPauseResumeAlarm() {
+        runCatching {
+            getSystemService(AlarmManager::class.java)?.cancel(pauseResumePendingIntent())
+        }
     }
 
     private fun fileDescriptorProtector(network: Network, server: TunnelServer): TunnelFileDescriptorProtector {
@@ -400,6 +473,7 @@ class LevikVpnService : VpnService() {
     }
 
     private suspend fun connectGuestSession(invite: SharingInvitation) = connectionMutex.withLock {
+        acquireTransitionWakeLock()
         try {
             check(sharingGuest === invite && !destroyed.get())
             checkDisclosureConsent()
@@ -415,7 +489,6 @@ class LevikVpnService : VpnService() {
             tunInterface = tun
             startGuestCore(invite, network, tun)
             currentServerName = invite.name
-            acquireWakeLock()
             SharingStateStore.update { it.copy(busy = false, error = null) }
             VpnStateStore.set(coreOwner, VpnSnapshot(state = VpnConnectionState.CONNECTING, serverName = invite.name))
             showForeground(VpnConnectionState.CONNECTING, invite.name)
@@ -429,6 +502,8 @@ class LevikVpnService : VpnService() {
             SharingStateStore.update { it.copy(busy = false, error = getString(R.string.sharing_guest_connect_failed), guest = it.guest?.copy(connected = false)) }
             VpnStateStore.set(coreOwner, VpnSnapshot(state = if (tunInterface != null) VpnConnectionState.LOCKDOWN else VpnConnectionState.ERROR, failure = VpnFailure.NETWORK))
             showForeground(VpnConnectionState.LOCKDOWN, invite.name)
+        } finally {
+            releaseTransitionWakeLock()
         }
     }
 
@@ -515,6 +590,12 @@ class LevikVpnService : VpnService() {
             IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        ContextCompat.registerReceiver(
+            this,
+            pauseResumeReceiver,
+            IntentFilter(ACTION_PAUSE_RESUME_ALARM),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -586,6 +667,7 @@ class LevikVpnService : VpnService() {
                 serviceRouteRuntime?.close()
                 serviceRouteRuntime = null
                 VpnStateStore.update(coreOwner) { it.copy(state = VpnConnectionState.STOPPING, failure = null) }
+                cancelPauseResumeAlarm()
                 container.settings.setPausedUntilMs(0L)
                 serviceCommands.enqueueStop(STOP_STUCK_AFTER_MS, ::abandonStuckStop) {
                     stopConnection(stopService = true, stopStartId = startId)
@@ -640,6 +722,7 @@ class LevikVpnService : VpnService() {
                 beginOrContinueTelemetry(SessionTrigger.USER, AttemptCause.SERVER_SWITCH)
                 pauseJob?.cancel()
                 pauseJob = null
+                cancelPauseResumeAlarm()
                 container.settings.setPausedUntilMs(0L)
                 val newServerId = intent?.getStringExtra(EXTRA_SERVER_ID)
                 if (newServerId != null) {
@@ -666,6 +749,7 @@ class LevikVpnService : VpnService() {
                 val wasPaused = pauseJob != null
                 pauseJob?.cancel()
                 pauseJob = null
+                cancelPauseResumeAlarm()
                 container.settings.setPausedUntilMs(0L)
                 if (coreRunning && !lockdownActive && !serviceCommands.isStopping) {
                     VpnStateStore.update(coreOwner) {
@@ -754,6 +838,9 @@ class LevikVpnService : VpnService() {
         AppLogger.i(LOG_TAG, "LevikVpnService onDestroy")
         telemetry.finish(EndBy.SYSTEM, null)
         runCatching { unregisterReceiver(idleReceiver) }
+        runCatching { unregisterReceiver(pauseResumeReceiver) }
+        cancelPauseResumeAlarm()
+        releaseAllWakeLocks()
         ServerPinger.unregisterSocketProtector(coreOwner)
         runCatching { container.trafficHistoryStore.flushAsync() }
         val cleanup = lifecycleGate.withLock {
@@ -964,6 +1051,8 @@ class LevikVpnService : VpnService() {
             stopCoreAndTun()
         }
         if (coreRunning) return@connection
+        acquireTransitionWakeLock()
+        try {
         val attemptCause = if (fallbackAttempt != null) AttemptCause.FAILOVER else nextAttemptCause
         nextAttemptCause = AttemptCause.RECONNECT
         val progress = AttemptProgress(AttemptStage.PROFILE, "profile_missing")
@@ -1485,7 +1574,6 @@ class LevikVpnService : VpnService() {
             runCatching { handoverTun.getAndSet(null)?.close() }
             connectingServer = null
             handoverServer = null
-            acquireWakeLock()
             sharingHost?.let { host ->
                 SharingStateStore.update { it.copy(busy = false, error = null, host = host.snapshot(ready = true)) }
                 startHostSharingMonitor(host)
@@ -1625,6 +1713,9 @@ class LevikVpnService : VpnService() {
                 stopSelf()
             }
         }
+        } finally {
+            releaseTransitionWakeLock()
+        }
     }
 
     private suspend fun stopConnection(
@@ -1634,6 +1725,7 @@ class LevikVpnService : VpnService() {
         preserveNetworkMonitoring: Boolean = false,
     ) = connectionMutex.withLock {
         if (stopService) clearSharing()
+        cancelPauseResumeAlarm()
         lockdownActive = false
         if (!preserveError) {
             VpnStateStore.update(coreOwner) { state ->
@@ -1708,7 +1800,6 @@ class LevikVpnService : VpnService() {
         serviceRouteConfig?.close()
         serviceRouteConfig = null
         container.repository.serviceRoutesStopped()
-        releaseWakeLock()
         if (currentEngine != null) {
             runCatching {
                 currentEngine?.stop(coreOwner, currentPreparedSession, coreLease)
@@ -1860,10 +1951,17 @@ class LevikVpnService : VpnService() {
         VpnStateStore.update(coreOwner) { it.copy(hotSwitch = HotSwitchSnapshot(HotSwitchPhase.PREPARING, serverId, source?.name),
             mainSelectionCertain = owner.certain, hotSwitchServerIds = availableHotSwitchIds()) }
         hotSwitchJob = serviceScope.launch {
-            val result = owner.select(serverId, canCommit = {
-                intent == hotSwitchIntent.get() && hotSwitchOwner === owner && coreLease == lease &&
-                    !container.settings.automaticServer.value && serverId in availableHotSwitchIds()
-            })
+            val result = run {
+                acquireTransitionWakeLock()
+                try {
+                    owner.select(serverId, canCommit = {
+                        intent == hotSwitchIntent.get() && hotSwitchOwner === owner && coreLease == lease &&
+                            !container.settings.automaticServer.value && serverId in availableHotSwitchIds()
+                    })
+                } finally {
+                    releaseTransitionWakeLock()
+                }
+            }
             if (intent != hotSwitchIntent.get() || hotSwitchOwner !== owner || coreLease != lease ||
                 VpnStateStore.state.value.state != VpnConnectionState.CONNECTED) return@launch
             val saved = result.outcome != HotSwitchMainOwner.Outcome.APPLIED || persistLiveMain(owner, serverId)
@@ -1905,9 +2003,15 @@ class LevikVpnService : VpnService() {
         val reporter = serviceRouteReporter ?: return
         val lease = coreLease
         val serversByTag = container.repository.tunnelProfile.value?.servers.orEmpty().associateBy { it.tag }
-        serviceRouteRuntime = ServiceRouteRuntime(config, serviceScope, smartAutoLiveConfig, candidateAllowed = { candidate ->
-            serversByTag[candidate.outboundTag]?.let(::protocolDisabled) != true
-        }) { report ->
+        serviceRouteRuntime = ServiceRouteRuntime(
+            config,
+            serviceScope,
+            smartAutoLiveConfig,
+            candidateAllowed = { candidate ->
+                serversByTag[candidate.outboundTag]?.let(::protocolDisabled) != true
+            },
+            interactive = container.powerState.interactive,
+        ) { report ->
             if (coreRunning && coreLease == lease && serviceRouteConfig === config) reporter(report)
         }.also { it.start() }
     }
@@ -1962,6 +2066,7 @@ class LevikVpnService : VpnService() {
             heavyTraffic = { VpnStateStore.state.value.let { it.downloadBytesPerSecond + it.uploadBytesPerSecond > 512 * 1024 } },
             metered = { getSystemService(ConnectivityManager::class.java)?.getNetworkCapabilities(network)
                 ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true },
+            interactive = container.powerState.interactive,
             probeTargets = { SmartRouteProber.targets(container.allowlistProbes.current()) },
             onDataVerified = {
                 freezeDetector.checkPassed()
@@ -2178,7 +2283,8 @@ class LevikVpnService : VpnService() {
             delay(MOBILE_AUTOMATION_INITIAL_DELAY_MS)
             while (coreRunning) {
                 val network = networkMonitor.activeNetwork()
-                val waitMs = if (allowlistProbeNeeded(network)) {
+                val probeNeeded = allowlistProbeNeeded(network)
+                val waitMs = if (probeNeeded) {
                     evaluateMobileServerPolicy(network)
                     // A switch waiting for its confirmation should not wait minutes.
                     if (mobileSwitchPolicy.hasPendingCandidate()) {
@@ -2190,7 +2296,15 @@ class LevikVpnService : VpnService() {
                     // Wi-Fi on a regular server: allowlists change nothing there; a new network wakes the loop.
                     MOBILE_IDLE_INTERVAL_MS
                 }
-                withTimeoutOrNull(waitMs) { allowlistProbeWake.receive() }
+                val screenOffSteady = !container.powerState.interactive.value &&
+                    (!probeNeeded || (!mobileSwitchPolicy.hasPendingCandidate() && lastProbeMode != WhitelistMode.UNKNOWN))
+                val effectiveWaitMs = if (screenOffSteady) maxOf(waitMs, MOBILE_SCREEN_OFF_INTERVAL_MS) else waitMs
+                awaitDelayOrWake(
+                    timeoutMs = effectiveWaitMs,
+                    wake = allowlistProbeWake,
+                    interactive = container.powerState.interactive,
+                    waitForInteractive = screenOffSteady,
+                )
             }
         }
     }
@@ -2987,7 +3101,11 @@ class LevikVpnService : VpnService() {
             while (true) {
                 val remainingMs = deadline.remainingMillis(SystemClock.elapsedRealtime())
                 if (remainingMs <= 0L) break
-                delay(remainingMs)
+                awaitElapsedRealtime(
+                    durationMs = remainingMs,
+                    interactive = container.powerState.interactive,
+                    deviceIdle = container.powerState.deviceIdle,
+                )
             }
             profileExpiryJob = null
             activeProfileDeadline = null
@@ -3025,7 +3143,11 @@ class LevikVpnService : VpnService() {
                 val refreshDelay = yandexAuthRefreshDelayMillis(
                     before.remainingMillis(SystemClock.elapsedRealtime()), attempted,
                 ) ?: return@launch
-                delay(refreshDelay)
+                awaitElapsedRealtime(
+                    durationMs = refreshDelay,
+                    interactive = container.powerState.interactive,
+                    deviceIdle = container.powerState.deviceIdle,
+                )
                 if (before.isExpired(SystemClock.elapsedRealtime())) return@launch
                 attempted = true
                 val snapshot = connectionMutex.withLock {
@@ -3141,7 +3263,27 @@ class LevikVpnService : VpnService() {
                 return@launch
             }
             while (true) {
-                delay(RELAY_ENTITLEMENT_WATCHDOG_INTERVAL_MS)
+                val waitMs = if (server.engine == TunnelEngineKind.LEVIK_RELAY) {
+                    val remaining = connectionMutex.withLock {
+                        if (!coreRunning || currentPreparedSession !== prepared) null
+                        else activeProfileDeadline?.remainingMillis(SystemClock.elapsedRealtime())
+                    }
+                    when {
+                        remaining == null -> RELAY_ENTITLEMENT_WATCHDOG_INTERVAL_MS
+                        relayCredentialRenewalDue(remaining) -> RELAY_RENEWAL_RETRY_INTERVAL_MS
+                        else -> minOf(
+                            RELAY_ENTITLEMENT_WATCHDOG_INTERVAL_MS,
+                            (remaining - RELAY_RENEWAL_WAKE_LEAD_MS).coerceAtLeast(RELAY_RENEWAL_RETRY_INTERVAL_MS),
+                        )
+                    }
+                } else {
+                    RELAY_ENTITLEMENT_WATCHDOG_INTERVAL_MS
+                }
+                awaitElapsedRealtime(
+                    durationMs = waitMs,
+                    interactive = container.powerState.interactive,
+                    deviceIdle = container.powerState.deviceIdle,
+                )
                 val stillCurrent = connectionMutex.withLock {
                     coreRunning &&
                         currentEngine?.kind in DOCUMENT_RELAY_ENGINES &&
@@ -3318,6 +3460,7 @@ class LevikVpnService : VpnService() {
     private suspend fun enterKillSwitchLockdownLocked(failureDetail: String?): Boolean {
         if (lockdownActive) return true
         if (!container.settings.killSwitchEnabled.value) return false
+        acquireTransitionWakeLock()
         return try {
             stopCoreAndTun()
             val dnsProvider = DnsProvider.CLOUDFLARE
@@ -3387,7 +3530,6 @@ class LevikVpnService : VpnService() {
                 ),
             )
             showForeground(VpnConnectionState.LOCKDOWN, null)
-            acquireWakeLock()
             AppLogger.w(LOG_TAG, "Kill Switch lockdown engaged, non-local traffic is blocked")
             true
         } catch (error: Throwable) {
@@ -3396,6 +3538,8 @@ class LevikVpnService : VpnService() {
             lockdownActive = false
             stopCoreAndTun()
             false
+        } finally {
+            releaseTransitionWakeLock()
         }
     }
 
@@ -3410,10 +3554,37 @@ class LevikVpnService : VpnService() {
         if (currentServer?.engine == TunnelEngineKind.LEVIK_GAME) return
         autoHealingJob = serviceScope.launch {
             var failedRounds = 0
+            var lastObservedRxBytes = totalRxBytesForPassiveHealth
+            var consecutivePassiveSkips = 0
             while (coreRunning) {
-                delay(autoHealingDelayMs(failedRounds))
+                val screenOffSteady = failedRounds == 0 &&
+                    !container.powerState.interactive.value &&
+                    pendingAutoFallback == null
+                val waitMs = if (screenOffSteady) AUTO_HEALING_SCREEN_OFF_MAX_WAIT_MS else autoHealingDelayMs(failedRounds)
+                awaitDelayOrWake(
+                    timeoutMs = waitMs,
+                    wake = autoHealingWake,
+                    interactive = container.powerState.interactive,
+                    waitForInteractive = screenOffSteady,
+                )
                 if (!coreRunning) break
                 if (VpnStateStore.state.value.hotSwitch?.phase == HotSwitchPhase.PREPARING || hotSwitchOwner?.certain == false) continue
+                val beforeProbeMs = SystemClock.elapsedRealtime()
+                val currentRxBytes = totalRxBytesForPassiveHealth
+                val rxSinceLastCheck = (currentRxBytes - lastObservedRxBytes).coerceAtLeast(0L)
+                val passiveHealthy = failedRounds == 0 &&
+                    pendingAutoFallback == null &&
+                    consecutivePassiveSkips < AUTO_HEALING_MAX_PASSIVE_SKIPS &&
+                    rxSinceLastCheck >= AUTO_HEALING_PASSIVE_MIN_RX_BYTES &&
+                    lastRxProgressAtMs > lastFreezeSuspectedAtMs &&
+                    beforeProbeMs - lastRxProgressAtMs <= AUTO_HEALING_PASSIVE_WINDOW_MS
+                if (passiveHealthy) {
+                    lastObservedRxBytes = currentRxBytes
+                    consecutivePassiveSkips += 1
+                    continue
+                }
+                lastObservedRxBytes = currentRxBytes
+                consecutivePassiveSkips = 0
                 val probe = checkConnectivity()
                 val nowMs = SystemClock.elapsedRealtime()
                 val decision = tunnelHealthPolicy.evaluateProbe(probe.isAlive, nowMs)
@@ -3482,6 +3653,8 @@ class LevikVpnService : VpnService() {
 
     /** The stats saw a tunnel that sends but hardly receives: check it the same way. */
     private fun onFreezeSuspected() {
+        lastFreezeSuspectedAtMs = SystemClock.elapsedRealtime()
+        autoHealingWake.trySend(Unit)
         smartAutoLiveRuntime?.let { live ->
             live.checkSoon()
             wakeAllowlistProbe()
@@ -3805,6 +3978,8 @@ class LevikVpnService : VpnService() {
 
         val pauseDurationMs = minutes * 60_000L
         val pauseEndsAt = System.currentTimeMillis() + pauseDurationMs
+        cancelPauseResumeAlarm()
+        if (home == null) schedulePauseResumeAlarm(pauseDurationMs)
         container.settings.setPausedUntilMs(pauseEndsAt)
 
         val initialRemaining = (pauseDurationMs / 1000L)
@@ -3828,38 +4003,48 @@ class LevikVpnService : VpnService() {
             initialRemaining,
             serverBeforePause?.countryCode,
             home,
+            pauseEndsAtMs = if (home == null) pauseEndsAt else 0L,
         )
 
         pauseJob = serviceScope.launch {
-            while (true) {
-                delay(1000L)
-                val remaining = ((pauseEndsAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
-                if (remaining <= 0) {
-                    AppLogger.i(LOG_TAG, "VPN pause expired, automatically resuming connection")
-                    container.settings.setPausedUntilMs(0L)
-                    pauseJob = null
-                    telemetry.record { it.unpause() }
-                    nextAttemptCause = AttemptCause.RESUME
-                    connectionJob?.cancel()
-                    connectionJob = serviceScope.launch {
-                        connect()
+            if (home != null) {
+                while (true) {
+                    val remainingMs = (pauseEndsAt - System.currentTimeMillis()).coerceAtLeast(0L)
+                    if (remainingMs <= 0L) break
+                    withTimeoutOrNull(remainingMs) {
+                        container.powerState.interactive.drop(1).first { it }
                     }
-                    break
                 }
-                VpnStateStore.update(coreOwner) {
-                    it.copy(
-                        state = VpnConnectionState.PAUSED,
-                        serverName = serverNameBeforePause,
-                        pausedRemainingSeconds = remaining,
-                    )
+            } else {
+                while (true) {
+                    val remainingMs = (pauseEndsAt - System.currentTimeMillis()).coerceAtLeast(0L)
+                    if (remainingMs <= 0L) break
+                    val remainingSeconds = ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
+                    if (container.appPlatform.foregroundState.value) {
+                        VpnStateStore.update(coreOwner) {
+                            it.copy(
+                                state = VpnConnectionState.PAUSED,
+                                serverName = serverNameBeforePause,
+                                pausedRemainingSeconds = remainingSeconds,
+                            )
+                        }
+                        delay(minOf(1_000L, remainingMs))
+                    } else {
+                        withTimeoutOrNull(remainingMs) {
+                            container.appPlatform.foregroundState.first { it }
+                        }
+                    }
                 }
-                showForeground(
-                    VpnConnectionState.PAUSED,
-                    serverNameBeforePause,
-                    remaining,
-                    serverBeforePause?.countryCode,
-                    home,
-                )
+            }
+            AppLogger.i(LOG_TAG, "VPN pause expired, automatically resuming connection")
+            cancelPauseResumeAlarm()
+            container.settings.setPausedUntilMs(0L)
+            pauseJob = null
+            telemetry.record { it.unpause() }
+            nextAttemptCause = AttemptCause.RESUME
+            connectionJob?.cancel()
+            connectionJob = serviceScope.launch {
+                connect()
             }
         }
     }
@@ -3869,6 +4054,7 @@ class LevikVpnService : VpnService() {
         nextAttemptCause = AttemptCause.RESUME
         pauseJob?.cancel()
         pauseJob = null
+        cancelPauseResumeAlarm()
         container.settings.setPausedUntilMs(0L)
         connectionJob?.cancel()
         connectionJob = serviceScope.launch {
@@ -3982,6 +4168,9 @@ class LevikVpnService : VpnService() {
 
     private fun startStats() {
         statsJob?.cancel()
+        totalRxBytesForPassiveHealth = 0L
+        lastRxProgressAtMs = 0L
+        lastFreezeSuspectedAtMs = 0L
         statsJob = serviceScope.launch {
             val uid = Process.myUid()
             val startedAt = SystemClock.elapsedRealtime()
@@ -3995,38 +4184,70 @@ class LevikVpnService : VpnService() {
             var lastRx = initialRx
             var lastTx = initialTx
             var lastSampleAt = startedAt
+            var lastHotSwitchRefreshAt = startedAt
 
-            while (true) {
-                delay(STATS_INTERVAL_MS)
-                val now = SystemClock.elapsedRealtime()
-                // Forwarded bytes appear on both LAN and WAN in UID totals. Read each real
-                // inbound exactly once; unavailable stats never fall back to double counting.
-                val sample = counters() ?: continue
-                val rx = sample.first
-                val tx = sample.second
-                val elapsedMs = (now - lastSampleAt).coerceAtLeast(1)
-                val rxRate = ((rx - lastRx).coerceAtLeast(0) * 1000L) / elapsedMs
-                val txRate = ((tx - lastTx).coerceAtLeast(0) * 1000L) / elapsedMs
-                val rxDelta = (rx - lastRx).coerceAtLeast(0)
-                val txDelta = (tx - lastTx).coerceAtLeast(0)
-                if (rxDelta > 0 || txDelta > 0) {
-                    container.trafficHistoryStore.recordTraffic(rxDelta, txDelta)
+            coroutineScope {
+                val statsWake = Channel<Unit>(Channel.CONFLATED)
+                val powerWatcher = launch {
+                    combine(
+                        container.appPlatform.foregroundState,
+                        container.powerState.interactive,
+                    ) { foreground, interactive ->
+                        foreground to interactive
+                    }.distinctUntilChanged().drop(1).collect { (foreground, interactive) ->
+                        if (foreground || interactive) statsWake.trySend(Unit)
+                    }
                 }
-                if (freezeDetector.record(rx, tx, now)) onFreezeSuspected()
-                VpnStateStore.update(coreOwner) { state ->
-                    state.copy(
-                        downloadedBytes = (rx - initialRx).coerceAtLeast(0),
-                        uploadedBytes = (tx - initialTx).coerceAtLeast(0),
-                        downloadBytesPerSecond = rxRate,
-                        uploadBytesPerSecond = txRate,
-                        connectedDurationSeconds = (now - startedAt) / 1000L,
-                        hotSwitchServerIds = if ((now - startedAt) / 1000L % 5L == 0L) availableHotSwitchIds() else state.hotSwitchServerIds,
-                        mainSelectionCertain = hotSwitchOwner?.certain ?: state.mainSelectionCertain,
-                    )
+                try {
+                    while (isActive) {
+                        val foreground = container.appPlatform.foregroundState.value
+                        val interactive = container.powerState.interactive.value
+                        val intervalMs = statsSampleIntervalMs(foreground, interactive)
+                        withTimeoutOrNull(intervalMs) { statsWake.receive() }
+                        val now = SystemClock.elapsedRealtime()
+                        // Forwarded bytes appear on both LAN and WAN in UID totals. Read each real
+                        // inbound exactly once; unavailable stats never fall back to double counting.
+                        val sample = counters() ?: continue
+                        val rx = sample.first
+                        val tx = sample.second
+                        val elapsedMs = (now - lastSampleAt).coerceAtLeast(1)
+                        val rxDelta = (rx - lastRx).coerceAtLeast(0)
+                        val txDelta = (tx - lastTx).coerceAtLeast(0)
+                        val rxRate = (rxDelta * 1000L) / elapsedMs
+                        val txRate = (txDelta * 1000L) / elapsedMs
+                        if (rxDelta > 0) {
+                            totalRxBytesForPassiveHealth += rxDelta
+                            lastRxProgressAtMs = now
+                        }
+                        if (rxDelta > 0 || txDelta > 0) {
+                            container.trafficHistoryStore.recordTraffic(rxDelta, txDelta)
+                        }
+                        if (freezeDetector.record(rx, tx, now)) onFreezeSuspected()
+                        val shouldRefreshHotSwitchIds = container.appPlatform.foregroundState.value &&
+                            now - lastHotSwitchRefreshAt >= HOT_SWITCH_IDS_REFRESH_MS
+                        val nextHotSwitchIds = if (shouldRefreshHotSwitchIds) {
+                            lastHotSwitchRefreshAt = now
+                            availableHotSwitchIds()
+                        } else null
+                        VpnStateStore.update(coreOwner) { state ->
+                            state.copy(
+                                downloadedBytes = (rx - initialRx).coerceAtLeast(0),
+                                uploadedBytes = (tx - initialTx).coerceAtLeast(0),
+                                downloadBytesPerSecond = rxRate,
+                                uploadBytesPerSecond = txRate,
+                                connectedDurationSeconds = (now - startedAt) / 1000L,
+                                hotSwitchServerIds = nextHotSwitchIds ?: state.hotSwitchServerIds,
+                                mainSelectionCertain = hotSwitchOwner?.certain ?: state.mainSelectionCertain,
+                            )
+                        }
+                        lastRx = rx
+                        lastTx = tx
+                        lastSampleAt = now
+                    }
+                } finally {
+                    powerWatcher.cancel()
+                    statsWake.close()
                 }
-                lastRx = rx
-                lastTx = tx
-                lastSampleAt = now
             }
         }
     }
@@ -4081,6 +4302,7 @@ class LevikVpnService : VpnService() {
         remainingSeconds: Long = 0,
         serverCountryCode: String? = currentServer?.countryCode,
         home: String? = null,
+        pauseEndsAtMs: Long = 0L,
     ) {
         val confirmed = state != VpnConnectionState.CONNECTED || VpnStateStore.state.value.mainSelectionCertain
         val notification = buildNotification(
@@ -4089,6 +4311,7 @@ class LevikVpnService : VpnService() {
             remainingSeconds,
             serverCountryCode.takeIf { confirmed },
             home,
+            pauseEndsAtMs,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
@@ -4107,6 +4330,7 @@ class LevikVpnService : VpnService() {
         remainingSeconds: Long = 0,
         serverCountryCode: String? = currentServer?.countryCode,
         home: String? = null,
+        pauseEndsAtMs: Long = 0L,
     ): Notification {
         val contentIntent = PendingIntent.getActivity(
             this,
@@ -4148,10 +4372,10 @@ class LevikVpnService : VpnService() {
                 serverName.orEmpty(),
                 countryDisplay(serverCountryCode),
             )
-            VpnConnectionState.PAUSED -> if (home != null) {
-                getString(R.string.vpn_notification_home, home)
-            } else {
-                getString(R.string.vpn_notification_paused, formattedTime)
+            VpnConnectionState.PAUSED -> when {
+                home != null -> getString(R.string.vpn_notification_home, home)
+                pauseEndsAtMs > 0L -> getString(R.string.vpn_notification_paused_chronometer)
+                else -> getString(R.string.vpn_notification_paused, formattedTime)
             }
             VpnConnectionState.RECONNECTING -> getString(
                 R.string.vpn_notification_reconnecting,
@@ -4173,6 +4397,13 @@ class LevikVpnService : VpnService() {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
 
         if (state == VpnConnectionState.PAUSED) {
+            if (home == null && pauseEndsAtMs > 0L) {
+                builder
+                    .setWhen(pauseEndsAtMs)
+                    .setShowWhen(true)
+                    .setUsesChronometer(true)
+                    .setChronometerCountDown(true)
+            }
             builder.addAction(
                 R.drawable.ic_power,
                 getString(R.string.vpn_notification_resume),
@@ -4252,6 +4483,7 @@ class LevikVpnService : VpnService() {
         const val EXTRA_TRIGGER = "com.leviknet.vpn.extra.TRIGGER"
         const val EXTRA_END_BY = "com.leviknet.vpn.extra.END_BY"
         const val EXTRA_END_CODE = "com.leviknet.vpn.extra.END_CODE"
+        private const val ACTION_PAUSE_RESUME_ALARM = "com.leviknet.vpn.action.PAUSE_RESUME_ALARM"
 
         private const val NOTIFICATION_CHANNEL_ID = "levik_vpn_connection"
         private const val LOG_TAG = "LevikVpnService"
@@ -4260,6 +4492,7 @@ class LevikVpnService : VpnService() {
         private const val REQUEST_DISCONNECT = 4103
         private const val REQUEST_RESUME = 4104
         private const val REQUEST_PAUSE = 4105
+        private const val REQUEST_PAUSE_ALARM = 4106
         private const val DEFAULT_PAUSE_MINUTES = 15
         private const val STOP_STUCK_AFTER_MS = 10_000L
         private const val STUCK_STOP_RELEASE_MS = 10_000L
@@ -4267,21 +4500,28 @@ class LevikVpnService : VpnService() {
         private const val MOBILE_NETWORK_DEBOUNCE_MS = 1_500L
         private const val MOBILE_AUTOMATION_INITIAL_DELAY_MS = 8_000L
         private const val MOBILE_IDLE_INTERVAL_MS = 5 * 60_000L
+        private const val MOBILE_SCREEN_OFF_INTERVAL_MS = 15 * 60_000L
         private const val MOBILE_CONFIRM_INTERVAL_MS = 6_000L
         private const val ALLOWLIST_HOLD_MS = 30 * 60_000L
         private const val ALLOWLIST_MAX_CLIMBS = 4
         private const val AUTOMATIC_SWITCH_ROLLBACK_DELAY_MS = 1_000L
         private const val TRAFFIC_CHECK_DELAY_MS = 1_500L
-        private const val STATS_INTERVAL_MS = 1_000L
+        private const val HOT_SWITCH_IDS_REFRESH_MS = 5_000L
         private const val AUTO_HEALING_FAILURE_ROUNDS = 3
         private const val AUTO_HEALING_NETWORK_GRACE_MS = 20_000L
         private const val AUTO_HEALING_RECOVERY_COOLDOWN_MS = 5 * 60_000L
         private const val AUTO_HEALING_CANDIDATE_BACKOFF_MS = 15 * 60_000L
+        private const val AUTO_HEALING_SCREEN_OFF_MAX_WAIT_MS = 10 * 60_000L
+        private const val AUTO_HEALING_PASSIVE_WINDOW_MS = 45_000L
+        private const val AUTO_HEALING_PASSIVE_MIN_RX_BYTES = 4 * 1024L
+        private const val AUTO_HEALING_MAX_PASSIVE_SKIPS = 4
         private const val HEALTH_CHECK_TIMEOUT_MS = 4_000
         private const val RELAY_HEALTH_CHECK_TIMEOUT_MS = 12_000
         private const val MAX_HEALTH_FAILURE_SUMMARY_LENGTH = 220
-        private const val RELAY_ENTITLEMENT_WATCHDOG_INTERVAL_MS = 120_000L
-        private const val WAKELOCK_TIMEOUT_MS = 24 * 60 * 60 * 1000L
+        private const val RELAY_ENTITLEMENT_WATCHDOG_INTERVAL_MS = 600_000L
+        private const val RELAY_RENEWAL_WAKE_LEAD_MS = 240_000L
+        private const val RELAY_RENEWAL_RETRY_INTERVAL_MS = 60_000L
+        private const val TRANSITION_WAKELOCK_TIMEOUT_MS = 45_000L
         private const val MAX_FAILURE_DETAIL_LENGTH = 300
         private val HEALTH_CHECK_ENDPOINTS = listOf(
             HealthCheckEndpoint("cloudflare", "https://1.1.1.1/cdn-cgi/trace"),
@@ -4307,3 +4547,9 @@ private class NetworkSetupException(
 ) : Exception(message, cause)
 
 private val DOCUMENT_RELAY_ENGINES = setOf(TunnelEngineKind.LEVIK_RELAY, TunnelEngineKind.LEVIK_YANDEX)
+
+internal fun statsSampleIntervalMs(foreground: Boolean, interactive: Boolean): Long = when {
+    foreground -> 1_000L
+    interactive -> 5_000L
+    else -> 30_000L
+}

@@ -6,7 +6,7 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 private const val MAX_FILE_BYTES = 1024L * 1024
-private const val FLUSH_DELAY_MS = 1_000L
+private const val FLUSH_DELAY_MS = 15_000L
 private const val MAX_BUFFERED_LINES = 2_000
 private const val MAX_LINE_LENGTH = 1_000
 private val OWN_HOST = Regex("^(?:[a-z0-9-]+\\.)*leviknet\\.(?:org|com)$", RegexOption.IGNORE_CASE)

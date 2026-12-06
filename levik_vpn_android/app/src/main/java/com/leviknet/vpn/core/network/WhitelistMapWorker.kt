@@ -1,6 +1,7 @@
 package com.leviknet.vpn.core.network
 
 import android.content.Context
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -15,6 +16,7 @@ class WhitelistMapWorker(context: Context, params: WorkerParameters) : Coroutine
     override suspend fun doWork(): Result {
         val container = (applicationContext as? LevikVpnApplication)?.container ?: return Result.success()
         if (container.settings.whitelistMapEnabled.value) {
+            if (container.powerState.powerSave.value) return Result.success()
             // Anonymous GET of the signed probe catalog; at most every 6 hours.
             withContext(Dispatchers.IO) { container.allowlistProbes.refreshIfDue() }
             container.whitelistMapReporter.collect(container.whitelistDetector) { scope ->
@@ -31,10 +33,19 @@ class WhitelistMapWorker(context: Context, params: WorkerParameters) : Coroutine
         fun configure(context: Context, enabled: Boolean) {
             val manager = WorkManager.getInstance(context)
             if (!enabled) { manager.cancelUniqueWork(WORK_NAME); return }
-            val request = PeriodicWorkRequestBuilder<WhitelistMapWorker>(WHITELIST_MAP_INTERVAL_MS, TimeUnit.MILLISECONDS)
+            val constraints = Constraints.Builder()
+                .setRequiresBatteryNotLow(true)
+                .build()
+            val request = PeriodicWorkRequestBuilder<WhitelistMapWorker>(
+                WHITELIST_MAP_INTERVAL_MS,
+                TimeUnit.MILLISECONDS,
+                WHITELIST_MAP_FLEX_MS,
+                TimeUnit.MILLISECONDS,
+            )
                 // CONNECTED also requires Android's network validation on modern Android.
                 // Allowlists may block that probe; the reporter checks physical cellular
                 // capabilities itself and immediately exits when there is no eligible network.
+                .setConstraints(constraints)
                 .build()
             manager.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
         }

@@ -26,6 +26,7 @@ import com.leviknet.vpn.core.platform.AppCatalogPolicy
 import com.leviknet.vpn.core.platform.AppAdBlockCatalogPolicy
 import com.leviknet.vpn.core.platform.AppAdBlockCatalog
 import com.leviknet.vpn.core.platform.AppCatalogStore
+import com.leviknet.vpn.core.platform.PowerStateMonitor
 import com.leviknet.vpn.core.platform.SignedCatalog
 import com.leviknet.vpn.core.platform.SignedMirroredAssetStore
 import com.leviknet.vpn.core.platform.SignedRoutingCatalog
@@ -36,28 +37,22 @@ import com.leviknet.vpn.core.security.HybridProfileDecryptor
 import com.leviknet.vpn.core.security.SecureFileStore
 import com.leviknet.vpn.core.security.TrialDeviceBinding
 import com.leviknet.vpn.core.telemetry.ConnectionTelemetry
-import com.leviknet.vpn.core.telemetry.EndBy
 import com.leviknet.vpn.core.telemetry.HttpTelemetryTransport
-import com.leviknet.vpn.core.telemetry.SessionEnd
 import com.leviknet.vpn.core.telemetry.androidTelemetryClient
 import com.leviknet.vpn.core.telemetry.processExitResolver
 import com.leviknet.vpn.core.update.createAppUpdateManager
 import com.leviknet.vpn.data.AppRepository
 import com.leviknet.vpn.data.AppAdBlockMode
 import com.leviknet.vpn.data.AppSettings
-import com.leviknet.vpn.data.SessionStatus
 import com.leviknet.vpn.data.TrafficHistoryStore
-import com.leviknet.vpn.data.isActiveAt
 import com.leviknet.vpn.vpn.RussianRoutingData
 import com.leviknet.vpn.vpn.LteRoutingData
-import com.leviknet.vpn.vpn.VpnConnectionState
 import com.leviknet.vpn.vpn.VpnController
 import com.leviknet.vpn.vpn.WifiAutoConnectMonitor
 import com.leviknet.vpn.vpn.XrayRuntime
 import com.leviknet.vpn.vpn.TunnelEngineKind
 import com.leviknet.vpn.vpn.TunnelProfilePreparer
 import com.leviknet.vpn.vpn.createTunnelEngineRegistry
-import com.leviknet.vpn.vpn.relayCapabilityRevocationRequiresDisconnect
 import com.leviknet.vpn.core.logger.AppLogger
 import com.leviknet.vpn.core.network.MAX_SUPPORT_NOTE_BYTES
 import com.leviknet.vpn.core.network.NetworkDiagnostics
@@ -65,7 +60,6 @@ import com.leviknet.vpn.core.network.SupportNoteClient
 import com.leviknet.vpn.core.network.supportNoteText
 import java.io.File
 import java.time.Duration
-import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -218,6 +212,7 @@ class AppContainer(application: Application) {
         json = json,
     )
 
+    val powerState = PowerStateMonitor(application)
     val trafficHistoryStore = TrafficHistoryStore(application, json, nativeCleanupScope)
     val vpnController = VpnController(application, secureStore)
 
@@ -234,6 +229,7 @@ class AppContainer(application: Application) {
             folders = AndroidDropFolders(application),
             errorCode = RepositoryDropApi::errorCode,
             log = { line -> AppLogger.i("LevikDrop", line) },
+            interactive = powerState.interactive,
         )
     }
 
@@ -248,6 +244,7 @@ class AppContainer(application: Application) {
         updateManager = updateManager.takeIf { BuildConfig.SELF_UPDATE_ENABLED },
         diagnosticsNote = ::diagnosticsNote,
         drop = dropEngine,
+        interactive = powerState.interactive,
     )
 
     /** The same report as "Diagnostics → share as a note", for the remote. */
@@ -274,29 +271,23 @@ class AppContainer(application: Application) {
     init {
         nativeCleanupScope.launch {
             signedRoutingCatalog.load()
-            val refresh = Duration.ofHours(6)
-            while (true) {
-                signedRoutingCatalog.refreshIfDue(refresh)
-                delay(refresh.toMillis())
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) nativeCleanupScope.launch {
-            appAdBlockCatalog.load()
-            settings.appAdBlock.map { it.mode != AppAdBlockMode.OFF }.distinctUntilChanged().collectLatest { enabled ->
-                if (enabled) while (true) {
-                    appAdBlockCatalog.refreshIfDue(Duration.ofHours(1))
-                    delay(Duration.ofHours(1).toMillis())
-                }
-            }
-        }
-        nativeCleanupScope.launch {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) appAdBlockCatalog.load()
             allowlistProbes.load()
             if (APP_CATALOG_ENABLED) appCatalog.load()
             while (true) {
+                signedRoutingCatalog.refreshIfDue(CATALOG_REFRESH_INTERVAL)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && settings.appAdBlock.value.mode != AppAdBlockMode.OFF) {
+                    appAdBlockCatalog.refreshIfDue(CATALOG_REFRESH_INTERVAL)
+                }
                 serviceEndpoints.refreshIfDue(ENDPOINTS_REFRESH_MS)
                 if (APP_CATALOG_ENABLED) appCatalog.refreshIfDue(ENDPOINTS_REFRESH_MS)
                 allowlistProbes.refreshIfDue()
-                delay(ENDPOINTS_CHECK_MS)
+                delay(CATALOG_REFRESH_INTERVAL.toMillis())
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) nativeCleanupScope.launch {
+            settings.appAdBlock.map { it.mode != AppAdBlockMode.OFF }.distinctUntilChanged().collectLatest { enabled ->
+                if (enabled) appAdBlockCatalog.refreshIfDue(CATALOG_REFRESH_INTERVAL)
             }
         }
         wifiAutoConnectMonitor.start()
@@ -321,69 +312,11 @@ class AppContainer(application: Application) {
             application,
             settings.anonymousTelemetryEnabled.value,
         )
-        nativeCleanupScope.launch {
-            while (true) {
-                delay(SUBSCRIPTION_REFRESH_INTERVAL_MS)
-                if (repository.session.value != SessionStatus.Authenticated) continue
-                runCatching {
-                    val vpnBeforeRefresh = vpnController.state.value
-                    val cachedBeforeRefresh = repository.cachedTunnel()
-                    val previousSubscriptionId = cachedBeforeRefresh?.subscriptionId
-                    val selectedBeforeRefresh = repository.selectedServerId()
-                    val selectedEngineBeforeRefresh = cachedBeforeRefresh?.servers
-                        ?.firstOrNull { it.id == selectedBeforeRefresh }
-                        ?.engine
-                    val account = repository.refreshAccount()
-                    val now = Instant.now()
-                    val relaySubscriptionId = vpnBeforeRefresh.subscriptionId
-                        ?: previousSubscriptionId
-                    val relayCapabilityEnabled = relaySubscriptionId?.let { subscriptionId ->
-                        account.subscriptions
-                            .firstOrNull { it.uuid == subscriptionId }
-                            ?.takeIf { it.isActiveAt(now) }
-                            ?.capabilities
-                            ?.whitelistRelay == true
-                    } == true
-                    if (relayCapabilityRevocationRequiresDisconnect(
-                            currentEngine = vpnBeforeRefresh.engine,
-                            selectedEngine = selectedEngineBeforeRefresh,
-                            relayCapabilityEnabled = relayCapabilityEnabled,
-                    yandexCapabilityEnabled = account.subscriptions.any {
-                        it.uuid == relaySubscriptionId && it.isActiveAt(now) && it.capabilities.yandexRelay
-                    },
-                            connectionState = vpnBeforeRefresh.state,
-                        )
-                    ) {
-                        vpnController.disconnect(SessionEnd(EndBy.SYSTEM, "relay_terminal"))
-                    }
-                    val active = account.subscriptions.filter { it.isActiveAt(now) }
-                    val selected = active.firstOrNull {
-                        it.uuid == settings.selectedSubscriptionId.value
-                    } ?: active.firstOrNull()
-                    if (selected == null) {
-                        vpnController.disconnect(SessionEnd(EndBy.SYSTEM, "subscription_expired"))
-                    } else {
-                        settings.setSelectedSubscriptionId(selected.uuid)
-                        val profile = repository.prepareTunnel(selected.uuid)
-                        if (previousSubscriptionId != null &&
-                            previousSubscriptionId != selected.uuid &&
-                            vpnController.state.value.state !in setOf(
-                                VpnConnectionState.DISCONNECTED,
-                                VpnConnectionState.ERROR,
-                            )
-                        ) {
-                            vpnController.disconnect(SessionEnd(EndBy.SYSTEM, null))
-                        }
-                    }
-                }
-            }
-        }
     }
 
     companion object {
-        private const val SUBSCRIPTION_REFRESH_INTERVAL_MS = 60 * 60 * 1000L
+        private val CATALOG_REFRESH_INTERVAL = Duration.ofHours(6)
         private const val ENDPOINTS_REFRESH_MS = 12 * 60 * 60 * 1000L
-        private const val ENDPOINTS_CHECK_MS = 60 * 60 * 1000L
 
         /** The app catalog and the bank prompt are part of the Direct build only. */
         val APP_CATALOG_ENABLED = !BuildConfig.IS_PLAY_DISTRIBUTION

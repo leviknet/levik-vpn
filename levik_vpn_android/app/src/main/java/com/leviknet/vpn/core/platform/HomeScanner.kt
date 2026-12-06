@@ -46,8 +46,13 @@ class HomeScanner(context: Context) {
         val services = LinkedHashMap<String, NsdServiceInfo>()
         try {
             withTimeoutOrNull(durationMs) {
-                for (service in found) {
-                    if (services.size < MAX_SERVICES) services.putIfAbsent(service.serviceName, service)
+                val first = found.receiveCatching().getOrNull() ?: return@withTimeoutOrNull
+                if (services.size < MAX_SERVICES) services.putIfAbsent(first.serviceName, first)
+                withTimeoutOrNull(EARLY_SETTLE_MS) {
+                    for (service in found) {
+                        if (services.size < MAX_SERVICES) services.putIfAbsent(service.serviceName, service)
+                        if (services.size >= MAX_SERVICES) break
+                    }
                 }
             }
         } finally {
@@ -111,6 +116,7 @@ class HomeScanner(context: Context) {
     private companion object {
         const val TAG = "LevikHome"
         const val SCAN_MS = 4_000L
+        const val EARLY_SETTLE_MS = 800L
         const val RESOLVE_MS = 3_000L
         const val MAX_SERVICES = 8
     }

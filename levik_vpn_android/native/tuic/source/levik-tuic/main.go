@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -39,9 +40,10 @@ import (
 )
 
 const (
-	maxConfigBytes = 256 << 10
-	udpTimeout     = 5 * time.Minute
-	dialTimeout    = 15 * time.Second
+	maxConfigBytes   = 256 << 10
+	udpTimeout       = 5 * time.Minute
+	dialTimeout      = 15 * time.Second
+	defaultIdleClose = 25 * time.Second
 )
 
 type config struct {
@@ -66,6 +68,7 @@ type config struct {
 		CongestionControl string `json:"congestion_control"`
 		UDPRelayMode      string `json:"udp_relay_mode"`
 		Heartbeat         string `json:"heartbeat"`
+		IdleClose         string `json:"idle_close"`
 		ProtectPath       string `json:"protect_path"`
 		TLS               struct {
 			Enabled     bool     `json:"enabled"`
@@ -127,10 +130,20 @@ func configPath(args []string) (string, error) {
 }
 
 type service struct {
+	ctx           context.Context
 	listener      net.Listener
 	authenticator *auth.Authenticator
-	client        *tuic.Client
+	clientOpts    tuic.ClientOptions
+	tlsTemplate   aTLS.Config
+	idleClose     time.Duration
 	verbose       bool
+
+	mu           sync.Mutex
+	client       *tuic.Client
+	clientCancel context.CancelFunc
+	activeConns  int
+	idleTimer    *time.Timer
+	idleGen      uint64
 }
 
 func newService(ctx context.Context, raw []byte) (*service, error) {
@@ -169,42 +182,146 @@ func newService(ctx context.Context, raw []byte) (*service, error) {
 			return nil, errors.New("invalid heartbeat")
 		}
 	}
+	idleClose := defaultIdleClose
+	if outbound.IdleClose != "" {
+		if idleClose, err = time.ParseDuration(outbound.IdleClose); err != nil || idleClose < 0 {
+			return nil, errors.New("invalid idle_close")
+		}
+	}
 	tlsConfig, err := newTLSConfig(outbound.TLS.Enabled, outbound.TLS.ServerName, outbound.TLS.ALPN, outbound.TLS.Certificate)
 	if err != nil {
 		return nil, err
 	}
-	client, err := tuic.NewClient(tuic.ClientOptions{
-		Context:           ctx,
-		Dialer:            protectedDialer{control: control.ProtectPath(outbound.ProtectPath), protect: outbound.ProtectPath != ""},
-		ServerAddress:     M.SocksaddrFrom(server.Unmap(), outbound.ServerPort),
-		TLSConfig:         tlsConfig,
-		UUID:              userUUID,
-		Password:          outbound.Password,
-		CongestionControl: outbound.CongestionControl,
-		UDPStream:         udpStream,
-		Heartbeat:         heartbeat,
-	})
+	level := strings.ToLower(options.Log.Level)
+	svc := &service{
+		ctx:           ctx,
+		authenticator: auth.NewAuthenticator([]auth.User{{Username: inbound.Users[0].Username, Password: inbound.Users[0].Password}}),
+		clientOpts: tuic.ClientOptions{
+			Dialer:            protectedDialer{control: control.ProtectPath(outbound.ProtectPath), protect: outbound.ProtectPath != ""},
+			ServerAddress:     M.SocksaddrFrom(server.Unmap(), outbound.ServerPort),
+			UUID:              userUUID,
+			Password:          outbound.Password,
+			CongestionControl: outbound.CongestionControl,
+			UDPStream:         udpStream,
+			Heartbeat:         heartbeat,
+		},
+		tlsTemplate: tlsConfig,
+		idleClose:   idleClose,
+		verbose:     level == "debug" || level == "info" || level == "trace",
+	}
+	client, clientCancel, err := svc.newClientLocked()
 	if err != nil {
 		return nil, err
 	}
+	svc.client = client
+	svc.clientCancel = clientCancel
 	listener, err := net.ListenTCP("tcp", net.TCPAddrFromAddrPort(netip.AddrPortFrom(listen, inbound.ListenPort)))
 	if err != nil {
+		svc.closeClient(os.ErrClosed)
 		return nil, err
 	}
-	level := strings.ToLower(options.Log.Level)
-	return &service{
-		listener:      listener,
-		authenticator: auth.NewAuthenticator([]auth.User{{Username: inbound.Users[0].Username, Password: inbound.Users[0].Password}}),
-		client:        client,
-		verbose:       level == "debug" || level == "info" || level == "trace",
-	}, nil
+	svc.listener = listener
+	return svc, nil
+}
+
+func (s *service) newClientLocked() (*tuic.Client, context.CancelFunc, error) {
+	clientCtx, clientCancel := context.WithCancel(s.ctx)
+	opts := s.clientOpts
+	opts.Context = clientCtx
+	opts.TLSConfig = s.tlsTemplate.Clone()
+	client, err := tuic.NewClient(opts)
+	if err != nil {
+		clientCancel()
+		return nil, nil, err
+	}
+	return client, clientCancel, nil
+}
+
+func (s *service) acquireClient() (*tuic.Client, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return nil, s.ctx.Err()
+	}
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
+	s.idleGen++
+	if s.client == nil {
+		client, cancel, err := s.newClientLocked()
+		if err != nil {
+			return nil, err
+		}
+		s.client = client
+		s.clientCancel = cancel
+	}
+	s.activeConns++
+	return s.client, nil
+}
+
+func (s *service) releaseClient() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeConns > 0 {
+		s.activeConns--
+	}
+	if s.activeConns == 0 && s.client != nil && s.idleClose > 0 && s.ctx.Err() == nil {
+		s.idleGen++
+		gen := s.idleGen
+		if s.idleTimer != nil {
+			s.idleTimer.Stop()
+		}
+		s.idleTimer = time.AfterFunc(s.idleClose, func() {
+			s.closeIfIdle(gen)
+		})
+	}
+}
+
+func (s *service) closeIfIdle(gen uint64) {
+	s.mu.Lock()
+	if s.idleGen != gen || s.activeConns != 0 || s.client == nil {
+		s.mu.Unlock()
+		return
+	}
+	client := s.client
+	cancel := s.clientCancel
+	s.client = nil
+	s.clientCancel = nil
+	s.idleTimer = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	_ = client.CloseWithError(errors.New("idle"))
+}
+
+func (s *service) closeClient(err error) {
+	s.mu.Lock()
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
+	s.idleGen++
+	client := s.client
+	cancel := s.clientCancel
+	s.client = nil
+	s.clientCancel = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if client != nil {
+		_ = client.CloseWithError(err)
+	}
 }
 
 func (s *service) serve(ctx context.Context) error {
+	defer s.closeClient(os.ErrClosed)
 	go func() {
 		<-ctx.Done()
 		_ = s.listener.Close()
-		_ = s.client.CloseWithError(os.ErrClosed)
+		s.closeClient(os.ErrClosed)
 	}()
 	for {
 		conn, err := s.listener.Accept()
@@ -237,7 +354,14 @@ func (s *service) ListenPacket(listenConfig net.ListenConfig, ctx context.Contex
 }
 
 func (s *service) NewConnectionEx(ctx context.Context, conn net.Conn, _ M.Socksaddr, destination M.Socksaddr, onClose N.CloseHandlerFunc) {
-	remote, err := s.client.DialConn(ctx, destination)
+	client, err := s.acquireClient()
+	if err != nil {
+		N.CloseOnHandshakeFailure(conn, onClose, err)
+		s.logError("open connection", err)
+		return
+	}
+	defer s.releaseClient()
+	remote, err := client.DialConn(ctx, destination)
 	if err == nil {
 		// TUIC sends its CONNECT header lazily with the first payload. Send it now
 		// so server-first protocols (SMTP, SSH banners) do not wait for the client.
@@ -261,7 +385,14 @@ func (s *service) NewConnectionEx(ctx context.Context, conn net.Conn, _ M.Socksa
 }
 
 func (s *service) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn, _ M.Socksaddr, _ M.Socksaddr, onClose N.CloseHandlerFunc) {
-	remote, err := s.client.ListenPacket(ctx)
+	client, err := s.acquireClient()
+	if err != nil {
+		N.CloseOnHandshakeFailure(conn, onClose, err)
+		s.logError("open packet connection", err)
+		return
+	}
+	defer s.releaseClient()
+	remote, err := client.ListenPacket(ctx)
 	if err != nil {
 		N.CloseOnHandshakeFailure(conn, onClose, err)
 		s.logError("open packet connection", err)

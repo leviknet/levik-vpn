@@ -17,11 +17,13 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -39,8 +41,10 @@ class HomeWatcher(
     private val vpnController: VpnController,
     private val directNetwork: () -> Network?,
     private val foreground: StateFlow<Boolean>,
+    private val interactive: StateFlow<Boolean> = MutableStateFlow(true),
 ) {
     private enum class Mode { IDLE, ONCE, WATCH }
+    private enum class WatchEvent { NETWORK, FOREGROUND, SLEEP_SETTING }
 
     private val scanner = HomeScanner(context)
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -49,6 +53,9 @@ class HomeWatcher(
     private var sleptOn: Network? = null
     private var waking = false
     private var lastOnceScanMs = 0L
+    private var scannedNetwork: Network? = null
+    private var emptyScansOnNetwork = 0
+    private var lastEmptyScanMs = 0L
 
     suspend fun run() = coroutineScope {
         launch { followVpn() }
@@ -88,34 +95,105 @@ class HomeWatcher(
     }
 
     private suspend fun watch() = coroutineScope {
-        val changes = Channel<Unit>(Channel.CONFLATED)
-        val listener = launch { physicalNetworkChanges().collect { changes.trySend(Unit) } }
+        val events = Channel<WatchEvent>(Channel.BUFFERED)
+        val listener = launch { physicalNetworkChanges().collect { events.trySend(WatchEvent.NETWORK) } }
+        val foregroundListener = launch {
+            foreground.drop(1).collect { visible ->
+                if (visible) events.trySend(WatchEvent.FOREGROUND)
+            }
+        }
+        val sleepSettingListener = launch {
+            settings.sleepAtHome.drop(1).collect { events.trySend(WatchEvent.SLEEP_SETTING) }
+        }
+        fun applyEvent(event: WatchEvent) {
+            when (event) {
+                WatchEvent.NETWORK -> Unit
+                WatchEvent.FOREGROUND -> {
+                    if (emptyScansOnNetwork >= MAX_EMPTY_SCANS_PER_NETWORK &&
+                        System.currentTimeMillis() - lastEmptyScanMs >= FOREGROUND_RECHECK_MS
+                    ) {
+                        emptyScansOnNetwork = 0
+                    }
+                }
+                WatchEvent.SLEEP_SETTING -> {
+                    if (settings.sleepAtHome.value) {
+                        emptyScansOnNetwork = 0
+                    }
+                }
+            }
+        }
         try {
             var first = true
             while (true) {
                 val network = directNetwork()
+                if (network != scannedNetwork) {
+                    scannedNetwork = network
+                    emptyScansOnNetwork = 0
+                }
+                val nextWaitMs: Long?
                 when {
-                    policy.asleep && network != sleptOn -> apply(policy.left())
-                    network == null || !isLocal(network) -> apply(policy.silence(System.currentTimeMillis()))
+                    policy.asleep && network != sleptOn -> {
+                        apply(policy.left())
+                        nextWaitMs = if (network != null && isLocal(network)) AWAKE_TICK_MS else null
+                    }
+                    network == null || !isLocal(network) -> {
+                        apply(policy.silence(System.currentTimeMillis()))
+                        nextWaitMs = null
+                    }
                     else -> {
-                        val home = listen()
-                        apply(
-                            policy.heard(
-                                home,
-                                System.currentTimeMillis(),
-                                vpnConnected = vpnController.state.value.state == VpnConnectionState.CONNECTED,
-                                enabled = settings.sleepAtHome.value && !repository.requiresLocalServiceRoutes(),
-                            ),
-                        )
+                        val now = System.currentTimeMillis()
+                        val shouldScan = policy.asleep ||
+                            emptyScansOnNetwork < MAX_EMPTY_SCANS_PER_NETWORK ||
+                            (interactive.value && now - lastEmptyScanMs >= EMPTY_NETWORK_RECHECK_MS)
+                        if (shouldScan) {
+                            val home = listen()
+                            if (home == null) {
+                                emptyScansOnNetwork = (emptyScansOnNetwork + 1).coerceAtMost(MAX_EMPTY_SCANS_PER_NETWORK)
+                                lastEmptyScanMs = System.currentTimeMillis()
+                            } else {
+                                emptyScansOnNetwork = 0
+                            }
+                            apply(
+                                policy.heard(
+                                    home,
+                                    System.currentTimeMillis(),
+                                    vpnConnected = vpnController.state.value.state == VpnConnectionState.CONNECTED,
+                                    enabled = settings.sleepAtHome.value && !repository.requiresLocalServiceRoutes(),
+                                ),
+                            )
+                        }
+                        nextWaitMs = when {
+                            policy.asleep -> ASLEEP_TICK_MS
+                            emptyScansOnNetwork >= MAX_EMPTY_SCANS_PER_NETWORK -> EMPTY_NETWORK_RECHECK_MS
+                            else -> AWAKE_TICK_MS
+                        }
                     }
                 }
                 // Registering the callback reports the networks already there; that is not a change.
-                if (first) changes.tryReceive()
+                if (first) {
+                    while (true) {
+                        val pending = events.tryReceive().getOrNull() ?: break
+                        if (pending != WatchEvent.NETWORK) applyEvent(pending)
+                    }
+                }
                 first = false
-                withTimeoutOrNull(if (policy.asleep) ASLEEP_TICK_MS else AWAKE_TICK_MS) { changes.receive() }
+                val received = if (nextWaitMs == null) {
+                    events.receive()
+                } else {
+                    withTimeoutOrNull(nextWaitMs) { events.receive() }
+                }
+                if (received != null) {
+                    applyEvent(received)
+                    while (true) {
+                        val extra = events.tryReceive().getOrNull() ?: break
+                        applyEvent(extra)
+                    }
+                }
             }
         } finally {
             listener.cancel()
+            foregroundListener.cancel()
+            sleepSettingListener.cancel()
         }
     }
 
@@ -208,7 +286,10 @@ class HomeWatcher(
     private companion object {
         const val TAG = "LevikHome"
         const val AWAKE_TICK_MS = 2 * 60_000L
-        const val ASLEEP_TICK_MS = 60_000L
+        const val ASLEEP_TICK_MS = 4 * 60_000L
+        const val EMPTY_NETWORK_RECHECK_MS = 30 * 60_000L
+        const val FOREGROUND_RECHECK_MS = 10 * 60_000L
+        const val MAX_EMPTY_SCANS_PER_NETWORK = 2
         const val ONCE_INTERVAL_MS = 2 * 60_000L
         const val MAX_ANSWERS = 16
     }

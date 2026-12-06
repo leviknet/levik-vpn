@@ -383,6 +383,12 @@ private class AndroidRelayNativeSession(
             if (credentialDeadline.isExpired(SystemClock.elapsedRealtime())) {
                 engineFailure("relay_credential_expired")
             }
+            // During steady-state RUNNING, use a longer socket read timeout to avoid
+            // 1 Hz idle thread wakeups (EOF on helper crash still wakes immediately).
+            synchronized(resourceLock) {
+                runCatching { controlSocket?.soTimeout = RUNNING_SOCKET_READ_TIMEOUT_MS }
+                runCatching { protectSocket?.soTimeout = RUNNING_SOCKET_READ_TIMEOUT_MS }
+            }
             startControlMonitor()
             startCredentialExpiryMonitor()
         } catch (error: CancellationException) {
@@ -802,6 +808,7 @@ private class AndroidRelayNativeSession(
         const val IPC_WORKER_COUNT = 5
         const val SOCKET_RANDOM_BYTES = 18
         const val SOCKET_READ_TIMEOUT_MS = 1_000
+        const val RUNNING_SOCKET_READ_TIMEOUT_MS = 30_000
         const val CONNECT_RETRY_DELAY_MS = 25L
         const val CHANNEL_CONNECT_TIMEOUT_MS = 10_000L
         const val PREPARE_TIMEOUT_MS = 120_000L
@@ -810,7 +817,7 @@ private class AndroidRelayNativeSession(
         const val STOP_FORCIBLE_TIMEOUT_MS = 1_000L
         const val WORKER_SHUTDOWN_TIMEOUT_MS = 1_000L
         const val MAX_PROTECT_MESSAGE_BYTES = 8 * 1024
-        const val EXPIRY_POLL_MAX_MS = 1_000L
+        const val EXPIRY_POLL_MAX_MS = 60_000L
         const val PROXY_USERNAME_BYTES = 18
         const val PROXY_PASSWORD_BYTES = 32
     }

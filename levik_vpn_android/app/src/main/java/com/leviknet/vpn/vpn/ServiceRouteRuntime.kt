@@ -1,5 +1,6 @@
 package com.leviknet.vpn.vpn
 
+import com.leviknet.vpn.core.platform.awaitDelayOrWake
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineDispatcher
@@ -8,7 +9,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -48,6 +52,7 @@ internal class ServiceRouteRuntime(
     effects: ServiceRouteRuntimeEffects? = null,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val candidateAllowed: (ServiceRouteConfig.Candidate) -> Boolean = { true },
+    private val interactive: StateFlow<Boolean> = MutableStateFlow(true),
     private val report: suspend (ServiceRouteReport) -> Unit,
 ) : AutoCloseable {
     private val effects = effects ?: ServiceRouteControl(config, automatic?.candidates?.map { it.tag }?.toSet().orEmpty()).let { wire ->
@@ -74,6 +79,8 @@ internal class ServiceRouteRuntime(
     private val closed = AtomicBoolean(false)
     private val suspended = AtomicBoolean(false)
     private val epoch = java.util.concurrent.atomic.AtomicLong()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var steadyHealthyRounds = 0
     private val readyGate = CompletableDeferred<Boolean>()
     private val updates = Mutex()
     @Volatile private var automaticMain: Pair<String, String>? = automatic?.let { live ->
@@ -92,6 +99,10 @@ internal class ServiceRouteRuntime(
     suspend fun automaticMainHealth(healthy: Boolean) = updates.withLock {
         if (automatic != null && automaticHealthy != healthy && !closed.get()) {
             automaticHealthy = healthy
+            if (!healthy) {
+                steadyHealthyRounds = 0
+                wake.trySend(Unit)
+            }
             val generation = epoch.get()
             if (!suspended.get()) updateTargets(config.policy.rules.indices.toList(), generation) { true }
         }
@@ -105,6 +116,7 @@ internal class ServiceRouteRuntime(
     suspend fun commitExternalMain(exitId: String, tag: String, guard: () -> Boolean = { true }) {
         check(supportsExternalMain(exitId, tag)) { "Invalid external main target" }
         val generation = epoch.incrementAndGet()
+        steadyHealthyRounds = 0
         automaticMain = exitId to tag
         automaticHealthy = true
         val committed = updates.withLock {
@@ -119,9 +131,18 @@ internal class ServiceRouteRuntime(
         checkValid(generation, guard)
         send("applied", snapshot(), generation = generation)
         checkValid(generation, guard)
+        steadyHealthyRounds = 0
+        wake.trySend(Unit)
     }
 
-    fun setSuspended(value: Boolean) { suspended.set(value); epoch.incrementAndGet() }
+    fun setSuspended(value: Boolean) {
+        suspended.set(value)
+        epoch.incrementAndGet()
+        if (!value) {
+            steadyHealthyRounds = 0
+            wake.trySend(Unit)
+        }
+    }
 
     fun start() {
         check(job == null)
@@ -147,14 +168,28 @@ internal class ServiceRouteRuntime(
                 try { refresh() }
                 catch (error: CancellationException) {
                     currentCoroutineContext().ensureActive()
+                    steadyHealthyRounds = 0
                     if (generation == epoch.get()) throw error
                 }
                 catch (_: Exception) {
+                    steadyHealthyRounds = 0
                     if (generation == epoch.get() && !suspended.get()) send("error", snapshot(), "control_update_failed", generation)
                 }
-                delay(10_000)
+                waitForNextRound()
             }
         }
+    }
+
+    private suspend fun waitForNextRound() {
+        val isInteractive = interactive.value
+        val rounds = steadyHealthyRounds
+        val delayMs = serviceRouteProbeIntervalMs(rounds, isInteractive)
+        awaitDelayOrWake(
+            timeoutMs = delayMs,
+            wake = wake,
+            interactive = interactive,
+            waitForInteractive = !isInteractive && rounds >= 2,
+        )
     }
 
     suspend fun refresh() {
@@ -206,7 +241,15 @@ internal class ServiceRouteRuntime(
             health.getOrPut(id, ::ServiceExitHealth).observe(transport)
             dnsHealth.getOrPut(id, ::ServiceExitHealth).observe(dns)
         }
-        return updateTargets(indices, generation, guard)
+        val updated = updateTargets(indices, generation, guard)
+        val allHealthy = updated &&
+            unconfirmed.isEmpty() &&
+            automaticHealthy &&
+            observations.all { it.second && it.third } &&
+            health.values.all { it.alive } &&
+            dnsHealth.values.all { it.alive }
+        steadyHealthyRounds = if (allHealthy) (steadyHealthyRounds + 1).coerceAtMost(100) else 0
+        return updated
     }
 
     private suspend fun updateTargets(indices: List<Int>, generation: Long, guard: () -> Boolean): Boolean {
@@ -256,15 +299,29 @@ internal class ServiceRouteRuntime(
         if (closed.get() || generation != epoch.get() || suspended.get()) return
         val next = ServiceRouteReport(config.policy.revision, config.policy.fingerprint, state, states, detail)
         val now = System.nanoTime()
-        if (next == previousReport && now - lastReportAtNanos < 90_000_000_000L) return
+        if (next == previousReport && now - lastReportAtNanos < REPORT_DEDUPE_NANOS) return
         try { report(next); if (generation == epoch.get()) { previousReport = next; lastReportAtNanos = now } }
         catch (error: CancellationException) { throw error }
         catch (_: Exception) { /* Receipts never reset a working data plane. */ }
     }
     override fun close() {
         closed.set(true); epoch.incrementAndGet(); readyGate.complete(false)
-        job?.cancel(); job = null; effects.close()
+        job?.cancel(); job = null
+        wake.close()
+        effects.close()
     }
+
+    private companion object {
+        const val REPORT_DEDUPE_NANOS = 300_000_000_000L
+    }
+}
+
+internal fun serviceRouteProbeIntervalMs(steadyHealthyRounds: Int, interactive: Boolean): Long = when {
+    !interactive && steadyHealthyRounds >= 2 -> 10 * 60_000L
+    steadyHealthyRounds < 2 -> 10_000L
+    steadyHealthyRounds < 4 -> 30_000L
+    steadyHealthyRounds < 6 -> 60_000L
+    else -> 120_000L
 }
 
 /** Three failed rounds declare an exit down; recovery needs two successful rounds. */

@@ -18,6 +18,18 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import com.leviknet.vpn.data.AppIcon
+
+private data class TileRenderKey(
+    val state: VpnConnectionState,
+    val serverName: String?,
+    val mainSelectionCertain: Boolean,
+    val pausedAtHome: String?,
+    val pausedRemainingMinutes: Long,
+    val icon: AppIcon,
+)
 
 class LevikVpnTileService : TileService() {
     private var serviceScope: CoroutineScope? = null
@@ -33,12 +45,34 @@ class LevikVpnTileService : TileService() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         serviceScope = scope
         stateJob = scope.launch {
-            combine(container.vpnController.state, container.settings.appIcon) { snapshot, icon ->
-                snapshot to icon
-            }.collect { (snapshot, icon) ->
-                qsTile?.icon = AppIconArtwork.smallIcon(this@LevikVpnTileService, icon).toIcon(this@LevikVpnTileService)
-                updateTileState(snapshot)
-            }
+            combine(
+                container.vpnController.state.map { snapshot ->
+                    val remainingSeconds = if (snapshot.state == VpnConnectionState.PAUSED && snapshot.pausedAtHome == null) {
+                        val pausedUntil = container.settings.pausedUntilMs.value
+                        if (pausedUntil > 0L) ((pausedUntil - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                        else snapshot.pausedRemainingSeconds
+                    } else 0L
+                    snapshot to remainingSeconds
+                },
+                container.settings.appIcon,
+            ) { (snapshot, remainingSeconds), icon ->
+                Triple(
+                    TileRenderKey(
+                        state = snapshot.state,
+                        serverName = snapshot.serverName,
+                        mainSelectionCertain = snapshot.mainSelectionCertain,
+                        pausedAtHome = snapshot.pausedAtHome,
+                        pausedRemainingMinutes = (remainingSeconds + 59L) / 60L,
+                        icon = icon,
+                    ),
+                    snapshot.copy(pausedRemainingSeconds = remainingSeconds),
+                    icon,
+                )
+            }.distinctUntilChanged { old, new -> old.first == new.first }
+                .collect { (_, snapshot, icon) ->
+                    qsTile?.icon = AppIconArtwork.smallIcon(this@LevikVpnTileService, icon).toIcon(this@LevikVpnTileService)
+                    updateTileState(snapshot)
+                }
         }
     }
 

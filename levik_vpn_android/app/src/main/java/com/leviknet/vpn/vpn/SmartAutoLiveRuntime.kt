@@ -2,6 +2,7 @@ package com.leviknet.vpn.vpn
 
 import android.net.Network
 import com.leviknet.vpn.core.logger.AppLogger
+import com.leviknet.vpn.core.platform.awaitDelayOrWake
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -9,6 +10,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
@@ -30,6 +34,7 @@ internal class SmartAutoLiveRuntime(
     private val currentId: () -> String?,
     private val heavyTraffic: () -> Boolean,
     private val metered: () -> Boolean = { false },
+    private val interactive: StateFlow<Boolean> = MutableStateFlow(true),
     private val probeTargets: () -> List<String> = { emptyList() },
     private val onDataVerified: () -> Unit = {},
     private val refreshLoad: suspend () -> Unit,
@@ -58,6 +63,10 @@ internal class SmartAutoLiveRuntime(
         check(job == null)
         statsJob = scope.launch(Dispatchers.IO) {
             while (isActive && !closed.get() && enabled()) {
+                if (!interactive.value) {
+                    interactive.first { it }
+                    continue
+                }
                 refreshActivity()
                 delay(5_000L)
             }
@@ -81,11 +90,26 @@ internal class SmartAutoLiveRuntime(
 
 
     private suspend fun waitForNextRound() {
+        val failureSuspected = policy.needsFastRecheck || currentId()?.let(dataFailed::contains) == true
         val next = SmartAutoProbeSchedule.intervalMs(
-            failedHealthRounds, policy.needsFastRecheck || currentId()?.let(dataFailed::contains) == true,
-            policy.pendingId != null, metered(), unconfirmedHealthRounds,
+            failedHealthRounds,
+            failureSuspected,
+            policy.pendingId != null,
+            metered(),
+            unconfirmedHealthRounds,
+            stableGoodRounds = goodHealthRounds,
         )
-        withTimeoutOrNull(next) { wake.receive() }
+        val screenOffSteady = !interactive.value &&
+            failedHealthRounds == 0 &&
+            unconfirmedHealthRounds == 0 &&
+            !failureSuspected
+        val timeoutMs = if (screenOffSteady) maxOf(next, SCREEN_OFF_MAX_INTERVAL_MS) else next
+        awaitDelayOrWake(
+            timeoutMs = timeoutMs,
+            wake = wake,
+            interactive = interactive,
+            waitForInteractive = screenOffSteady,
+        )
     }
 
     private fun prober(candidates: List<SmartRouteProbeConfig.Candidate>) =
@@ -190,7 +214,7 @@ internal class SmartAutoLiveRuntime(
         withTimeoutOrNull(12_000L) {
             prober(candidates).use { prober ->
                 prober.measureLatency(light = true, rounds = 4, onMeasurement = ::observe)
-                if (!metered() && !heavyTraffic() && current !in dataFailed && now - lastSpeedMs >= 5 * 60_000L && refreshActivity()) {
+                if (interactive.value && !metered() && !heavyTraffic() && current !in dataFailed && now - lastSpeedMs >= BANDWIDTH_INTERVAL_MS && refreshActivity()) {
                     lastSpeedMs = now
                     val finalists = measured.filterValues { it.confirmed }.toMap()
                     prober.measureBandwidth(finalists) { id, value ->
@@ -321,5 +345,7 @@ internal class SmartAutoLiveRuntime(
     private companion object {
         const val TAG = "SmartAutoLiveRuntime"
         const val INITIAL_ROUND_MS = 6_000L
+        const val BANDWIDTH_INTERVAL_MS = 30 * 60_000L
+        const val SCREEN_OFF_MAX_INTERVAL_MS = 15 * 60_000L
     }
 }

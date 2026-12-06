@@ -107,6 +107,15 @@ class SubscriptionSyncWorker(
                 container.settings.setSelectedSubscriptionId(selected.uuid)
                 // Refresh decrypted profile and cache on disk
                 runCatching { container.repository.prepareTunnel(selected.uuid) }
+                if (cachedBeforeRefresh != null &&
+                    cachedBeforeRefresh.subscriptionId != selected.uuid &&
+                    container.vpnController.state.value.state !in setOf(
+                        VpnConnectionState.DISCONNECTED,
+                        VpnConnectionState.ERROR,
+                    )
+                ) {
+                    container.vpnController.disconnect(SessionEnd(EndBy.SYSTEM, null))
+                }
                 // Check and post warnings for 7/3/1 day and 80/95/100% traffic
                 SubscriptionNotificationManager.checkAndNotify(
                     context = applicationContext,
@@ -154,12 +163,13 @@ class SubscriptionSyncWorker(
         fun enqueuePeriodic(context: Context) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true)
                 .build()
 
             val workRequest = PeriodicWorkRequestBuilder<SubscriptionSyncWorker>(
-                repeatInterval = 1,
+                repeatInterval = 4,
                 repeatIntervalTimeUnit = TimeUnit.HOURS,
-                flexTimeInterval = 15,
+                flexTimeInterval = 30,
                 flexTimeIntervalUnit = TimeUnit.MINUTES,
             )
                 .setConstraints(constraints)
@@ -167,7 +177,7 @@ class SubscriptionSyncWorker(
 
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 UNIQUE_PERIODIC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 workRequest,
             )
         }

@@ -529,6 +529,7 @@
     <string name="split_tunnel_exclude_count">Все, кроме выбранных (%1$d)</string>
     <string name="status_paused">ПАУЗА (%1$s)</string>
     <string name="vpn_notification_paused">VPN на паузе (%1$s)</string>
+    <string name="vpn_notification_paused_chronometer">VPN на паузе</string>
     <string name="vpn_notification_resume">Возобновить</string>
     <string name="vpn_notification_home">Дома: «%1$s» защищает VPN роутера</string>
     <string name="status_home">ДОМА</string>

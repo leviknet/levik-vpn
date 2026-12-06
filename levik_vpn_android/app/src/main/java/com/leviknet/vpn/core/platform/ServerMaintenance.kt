@@ -83,7 +83,7 @@ class IdleMeter {
         // Counters restart with a new connection.
         if (samples.lastOrNull()?.let { totalBytes < it.bytes } == true) samples.clear()
         samples.addLast(Sample(nowMs, totalBytes))
-        val keepFrom = nowMs - ServerMaintenance.IDLE_WINDOW_MS * 2
+        val keepFrom = nowMs - ServerMaintenance.IDLE_WINDOW_MS * 3
         while (samples.size > 2 && samples[1].atMs <= keepFrom) samples.removeFirst()
     }
 
@@ -92,9 +92,12 @@ class IdleMeter {
 
     @Synchronized
     fun idle(nowMs: Long): Boolean {
-        val first = samples.firstOrNull { it.atMs >= nowMs - ServerMaintenance.IDLE_WINDOW_MS - 1_000L }
-        val last = samples.lastOrNull()
-        if (first == null || last == null || last.atMs - first.atMs < ServerMaintenance.IDLE_WINDOW_MS) return false
+        val last = samples.lastOrNull() ?: return false
+        val cutoff = nowMs - ServerMaintenance.IDLE_WINDOW_MS
+        val first = samples.lastOrNull { it.atMs <= cutoff }
+            ?: samples.firstOrNull { it.atMs >= cutoff - 1_000L }
+            ?: return false
+        if (last.atMs - first.atMs < ServerMaintenance.IDLE_WINDOW_MS) return false
         val seconds = (last.atMs - first.atMs) / 1_000.0
         return (last.bytes - first.bytes) / seconds < ServerMaintenance.IDLE_BYTES_PER_SECOND
     }

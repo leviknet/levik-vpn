@@ -44,13 +44,13 @@ import com.leviknet.vpn.vpn.isMobileServer
 import com.leviknet.vpn.vpn.isSmartAutoCandidate
 import com.leviknet.vpn.vpn.telemetryProtocol
 import java.io.File
-import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import java.security.SecureRandom
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -59,6 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -87,6 +88,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * Keeps the app in step with the website and the user's other apps:
@@ -105,6 +108,7 @@ class AppPlatform(
     diagnosticsNote: (suspend () -> String)? = null,
     /** LevikDrop (Direct builds), docs/levik-drop.md. */
     val drop: DropEngine? = null,
+    private val interactive: StateFlow<Boolean> = MutableStateFlow(true),
 ) {
     private val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
     private val configFile = File(context.noBackupFilesDir, CONFIG_FILE)
@@ -143,10 +147,14 @@ class AppPlatform(
     private var lastOverloadMoveAtMs: Long? = null
 
     private val foreground = MutableStateFlow(false)
+    val foregroundState: StateFlow<Boolean> = foreground.asStateFlow()
 
     /** What the server holds for this phone; null when it holds nothing. */
     @Volatile
     private var sentPresence: PresenceReport? = null
+
+    @Volatile
+    private var lastReadySyncElapsedMs = 0L
 
     private val approvalsMutex = Mutex()
     private val noticesMutex = Mutex()
@@ -159,6 +167,7 @@ class AppPlatform(
     val approvals: StateFlow<List<PendingApproval>> = mutableApprovals.asStateFlow()
 
     private val maintenanceMutex = Mutex()
+    private val maintenanceWake = Channel<Unit>(Channel.CONFLATED)
     private val rulesMutex = Mutex()
     private val idleMeter = IdleMeter()
 
@@ -287,6 +296,7 @@ class AppPlatform(
                             launch { runPresence() }
                         }
                     } else {
+                        lastReadySyncElapsedMs = 0L
                         withdrawPresence()
                     }
                 }
@@ -306,16 +316,23 @@ class AppPlatform(
         }
         if (HOME_ENABLED) {
             scope.launch {
-                HomeWatcher(context, settings, repository, vpnController, directNetwork, foreground.asStateFlow()).run()
+                HomeWatcher(context, settings, repository, vpnController, directNetwork, foregroundState, interactive).run()
             }
         }
         scope.launch {
-            while (true) {
-                delay(15_000L)
-                val snapshot = vpnController.state.value
-                if (snapshot.state == VpnConnectionState.CONNECTED && settings.automaticServer.value &&
-                    repository.tunnelProfile.value?.servers?.any { it.id == snapshot.serverId && it.isSmartAutoCandidate() } == true) {
+            combine(
+                vpnController.state.map { (it.state == VpnConnectionState.CONNECTED) to it.serverId }.distinctUntilChanged(),
+                settings.automaticServer,
+                interactive,
+                repository.tunnelProfile,
+            ) { (connected, serverId), automatic, screenOn, profile ->
+                connected && automatic && screenOn &&
+                    profile?.servers?.any { it.id == serverId && it.isSmartAutoCandidate() } == true
+            }.distinctUntilChanged().collectLatest { active ->
+                if (!active) return@collectLatest
+                while (true) {
                     refreshNodeLoad(maxAgeMs = LiveLoadPolicy.CONNECTED_EVERY_MS, waitMs = 0L)
+                    delay(LiveLoadPolicy.CONNECTED_EVERY_MS)
                 }
             }
         }
@@ -330,10 +347,22 @@ class AppPlatform(
                 }
             }
             scope.launch {
+                combine(
+                    vpnController.state.map { it.state to it.serverId }.distinctUntilChanged(),
+                    settings.automaticServer,
+                    interactive,
+                ) { _, _, _ -> Unit }.collect { maintenanceWake.trySend(Unit) }
+            }
+            scope.launch {
                 while (true) {
-                    delay(MAINTENANCE_CHECK_MS)
                     publishMaintenance()
                     checkMaintenance()
+                    val delayMs = computeNextMaintenanceDelayMs()
+                    if (delayMs == null) {
+                        maintenanceWake.receive()
+                    } else {
+                        withTimeoutOrNull(delayMs) { maintenanceWake.receive() }
+                    }
                 }
             }
         }
@@ -554,7 +583,7 @@ class AppPlatform(
         publishAnnouncements()
         if (MAINTENANCE_ENABLED) {
             publishMaintenance()
-            scope.launch { checkMaintenance() }
+            maintenanceWake.trySend(Unit)
         }
     }
 
@@ -563,7 +592,28 @@ class AppPlatform(
         if (!MAINTENANCE_ENABLED) return
         val now = System.currentTimeMillis()
         val current = stored?.config?.maintenance.orEmpty().filter { it.endsAtMs > now }
-        if (mutableMaintenance.value != current) mutableMaintenance.value = current
+        if (mutableMaintenance.value != current) {
+            mutableMaintenance.value = current
+            maintenanceWake.trySend(Unit)
+        }
+    }
+
+    private fun computeNextMaintenanceDelayMs(): Long? {
+        val now = System.currentTimeMillis()
+        val snapshot = vpnController.state.value
+        val connected = snapshot.state == VpnConnectionState.CONNECTED
+        val current = if (connected) {
+            repository.tunnelProfile.value?.servers?.firstOrNull { it.id == snapshot.serverId }
+        } else null
+        return nextMaintenanceCheckDelayMs(
+            nowMs = now,
+            windows = mutableMaintenance.value,
+            connectedNodeId = current?.let(FavoriteNodes::nodeId),
+            legacyOverloadActive = connected && !smartAuto.liveMainManaged &&
+                settings.automaticServer.value && current?.isSmartAutoCandidate() == true,
+            currentNodeFull = current != null && fullSince.containsKey(current.id),
+            interactive = interactive.value,
+        )
     }
 
     /**
@@ -666,8 +716,7 @@ class AppPlatform(
         mutableServerSwitches.tryEmit(MaintenanceSwitch(current.id, target.first.id))
     }
 
-    private fun screenOn(): Boolean =
-        context.getSystemService(android.os.PowerManager::class.java)?.isInteractive != false
+    private fun screenOn(): Boolean = interactive.value
 
     /**
      * "It's not the VPN", docs/app-platform.md "Diagnosis": the phone's own
@@ -989,25 +1038,37 @@ class AppPlatform(
 
     private fun onLiveEvent(event: LiveEvent) {
         when (event) {
-            LiveEvent.READY, LiveEvent.RESYNC -> scope.launch {
-                refreshConfig()
-                applyServiceRoutes()
-                syncSettings()
-                refreshAccountQuietly()
-                refreshApprovals()
-                refreshNotices()
+            LiveEvent.READY, LiveEvent.RESYNC -> {
+                val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                val runHeavySync = event == LiveEvent.RESYNC ||
+                    lastReadySyncElapsedMs == 0L ||
+                    nowElapsed - lastReadySyncElapsedMs >= READY_HEAVY_SYNC_DEDUPE_MS
+                if (runHeavySync) lastReadySyncElapsedMs = nowElapsed
+                scope.launch {
+                    if (runHeavySync) {
+                        refreshConfig()
+                        applyServiceRoutes()
+                        syncSettings()
+                        refreshAccountQuietly()
+                    }
+                    refreshApprovals()
+                    refreshNotices()
+                }
+                drop?.refresh()
             }
             LiveEvent.NOTIFICATIONS -> scope.launch { refreshNotices() }
             LiveEvent.APPROVALS -> scope.launch { refreshApprovals() }
             LiveEvent.SETTINGS -> scope.launch { syncSettings() }
             LiveEvent.CONFIG -> scope.launch { refreshConfig(); applyServiceRoutes() }
-            LiveEvent.DEVICES -> scope.launch { refreshAccountQuietly() }
+            LiveEvent.DEVICES -> {
+                scope.launch { refreshAccountQuietly() }
+                drop?.refresh()
+            }
             LiveEvent.RULES -> scope.launch { applyAccountRules() }
             LiveEvent.SERVICE_ROUTES -> scope.launch { applyServiceRoutes() }
             LiveEvent.DROP -> drop?.refresh()
             LiveEvent.PRESENCE, LiveEvent.COMMANDS -> Unit
         }
-        if (event == LiveEvent.READY || event == LiveEvent.RESYNC || event == LiveEvent.DEVICES) drop?.refresh()
         remote?.onEvent(event)
     }
 
@@ -1248,6 +1309,7 @@ class AppPlatform(
 
     private fun forgetSyncState() {
         lastSyncAtMs = 0L
+        lastReadySyncElapsedMs = 0L
         preferences.edit(commit = true) {
             remove(PENDING)
             remove(BASELINE)
@@ -1300,7 +1362,7 @@ class AppPlatform(
         const val ACCOUNT_NOTIFICATION_ID_BASE = 5500
         const val APPROVAL_EXPIRY_SLACK_MS = 1_000L
         const val MAINTENANCE_NOTIFICATION_ID = 5300
-        const val MAINTENANCE_CHECK_MS = 15_000L
+        const val READY_HEAVY_SYNC_DEDUPE_MS = 30_000L
         const val NODE_LOAD_MAX_AGE_MS = 2 * 60_000L
         const val NODE_LOAD_WAIT_MS = 1_500L
         const val MAX_REMEMBERED = 200
@@ -1336,6 +1398,45 @@ class AppPlatform(
  * given, so the server sees the user's operator rather than a Levik node.
  */
 class RemoteConfigClient(private val version: String) {
+    private val baseClient = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .cache(null)
+        .build()
+
+    private val networkClientLock = Any()
+    private var cachedNetworkHandle: Long? = null
+    private var cachedNetworkClient: OkHttpClient? = null
+
+    private fun clientFor(network: Network?, timeoutMs: Int): OkHttpClient {
+        val root = if (network == null) {
+            baseClient
+        } else {
+            val handle = network.networkHandle
+            synchronized(networkClientLock) {
+                val existing = cachedNetworkClient
+                if (existing != null && cachedNetworkHandle == handle) {
+                    existing
+                } else {
+                    baseClient.newBuilder()
+                        .socketFactory(network.socketFactory)
+                        .dns { host -> network.getAllByName(host).toList() }
+                        .build()
+                        .also {
+                            cachedNetworkHandle = handle
+                            cachedNetworkClient = it
+                        }
+                }
+            }
+        }
+        return root.newBuilder()
+            .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     suspend fun fetch(network: Network?): Pair<JsonElement, RemoteConfig>? = withContext(Dispatchers.IO) {
         for (origin in ServiceEndpoints.current().apiOrigins) {
             val reply = runCatching { request(URL("$origin/api/app/v1/config"), network) }.getOrNull() ?: continue
@@ -1397,23 +1498,18 @@ class RemoteConfigClient(private val version: String) {
         timeoutMs: Int = TIMEOUT_MS,
         maxResponseBytes: Int = MAX_RESPONSE_BYTES,
     ): Reply {
-        val connection = (network?.openConnection(url, Proxy.NO_PROXY) ?: url.openConnection(Proxy.NO_PROXY))
-            as HttpURLConnection
-        try {
-            connection.apply {
-                requestMethod = "GET"
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                instanceFollowRedirects = false
-                useCaches = false
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Cache-Control", "no-store")
-                setRequestProperty("X-Levik-Client", "android/$version")
-                headers.forEach(::setRequestProperty)
-            }
-            val status = connection.responseCode
-            if (status != 200) return Reply(status, null, retryAfter = connection.getHeaderField("Retry-After"))
-            val text = connection.inputStream.use { input ->
+        val requestBuilder = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-store")
+            .header("X-Levik-Client", "android/$version")
+        headers.forEach(requestBuilder::header)
+        val client = clientFor(network, timeoutMs)
+        return client.newCall(requestBuilder.build()).execute().use { response ->
+            val status = response.code
+            if (status != 200) return Reply(status, null, retryAfter = response.header("Retry-After"))
+            val text = response.body.byteStream().use { input ->
                 val buffer = ByteArray(maxResponseBytes + 1)
                 var size = 0
                 while (size < buffer.size) {
@@ -1423,9 +1519,7 @@ class RemoteConfigClient(private val version: String) {
                 }
                 if (size > maxResponseBytes) null else String(buffer, 0, size, Charsets.UTF_8)
             }
-            return Reply(status, text, connection.getHeaderField("ETag"))
-        } finally {
-            connection.disconnect()
+            Reply(status, text, response.header("ETag"))
         }
     }
 
@@ -1437,4 +1531,46 @@ class RemoteConfigClient(private val version: String) {
         const val MAX_RESPONSE_BYTES = 64 * 1024
         val DIAGNOSE_JSON = Json { ignoreUnknownKeys = true }
     }
+}
+
+/**
+ * Computes how long the maintenance/overload scheduler should sleep before its next check.
+ * Returns null when nothing is pending and the loop can suspend until woken by an event.
+ */
+internal fun nextMaintenanceCheckDelayMs(
+    nowMs: Long,
+    windows: List<MaintenanceWindow>,
+    connectedNodeId: String?,
+    legacyOverloadActive: Boolean,
+    currentNodeFull: Boolean,
+    interactive: Boolean,
+): Long? {
+    var earliestMs: Long? = null
+    fun consider(delayMs: Long) {
+        val clamped = delayMs.coerceAtLeast(1_000L)
+        earliestMs = if (earliestMs == null) clamped else minOf(earliestMs!!, clamped)
+    }
+
+    if (connectedNodeId != null && ServerMaintenance.windowFor(windows, connectedNodeId, nowMs) != null) {
+        consider(15_000L)
+    } else {
+        for (window in windows) {
+            val leadAt = window.startsAtMs - ServerMaintenance.LEAD_MS
+            if (connectedNodeId == window.nodeId && leadAt > nowMs) {
+                consider(leadAt - nowMs)
+            }
+            if (window.endsAtMs > nowMs) {
+                consider(window.endsAtMs - nowMs)
+            }
+        }
+    }
+
+    if (legacyOverloadActive) {
+        when {
+            currentNodeFull -> consider(LiveLoadPolicy.FULL_RECHECK_MS)
+            interactive -> consider(LiveLoadPolicy.CONNECTED_EVERY_MS)
+        }
+    }
+
+    return earliestMs
 }

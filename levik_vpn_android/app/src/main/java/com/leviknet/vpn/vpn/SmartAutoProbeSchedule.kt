@@ -6,7 +6,14 @@ internal object SmartAutoProbeSchedule {
     fun failedRounds(previous: Int, measurement: SmartRouteMeasurement?, dataFailed: Boolean, dataVerified: Boolean = false): Int =
         if (dataFailed || !dataVerified && measurement?.samplesMs?.isEmpty() == true) previous + 1 else 0
 
-    fun intervalMs(failedRounds: Int, failureSuspected: Boolean, pendingImprovement: Boolean, metered: Boolean, unconfirmedRounds: Int = 0): Long = when {
+    fun intervalMs(
+        failedRounds: Int,
+        failureSuspected: Boolean,
+        pendingImprovement: Boolean,
+        metered: Boolean,
+        unconfirmedRounds: Int = 0,
+        stableGoodRounds: Int = 0,
+    ): Long = when {
         failureSuspected || failedRounds > 0 -> when {
             failedRounds < 4 -> 2_000L
             failedRounds < 8 -> 10_000L
@@ -20,6 +27,8 @@ internal object SmartAutoProbeSchedule {
             else -> 30_000L
         }
         pendingImprovement -> 30_000L
+        stableGoodRounds >= 4 -> if (metered) 10 * 60_000L else 5 * 60_000L
+        stableGoodRounds >= 2 -> if (metered) 3 * 60_000L else 2 * 60_000L
         metered -> 90_000L
         else -> 30_000L
     }

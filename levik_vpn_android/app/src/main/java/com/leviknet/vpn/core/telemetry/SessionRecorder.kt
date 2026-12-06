@@ -162,6 +162,7 @@ class SessionRecorder(
     private val lastWhitelistProbes = mutableMapOf<String, String>()
     private var attemptResultRecorded = false
     private var pendingWhitelistDiagnostic: WhitelistDetectionDiagnostic? = null
+    private var mutations = 0L
 
     @get:Synchronized
     val finished: Boolean get() = ended != null
@@ -169,19 +170,28 @@ class SessionRecorder(
     @get:Synchronized
     val hasNetworkToken: Boolean get() = token != null
 
+    @get:Synchronized
+    val mutationVersion: Long get() = mutations
+
     @Synchronized
     fun setNetwork(type: NetworkType) {
+        if (netType == type) return
         netType = type
+        mutations++
     }
 
     @Synchronized
     fun setNetworkToken(value: String?) {
+        if (token == value) return
         token = value
+        mutations++
     }
 
     @Synchronized
     fun updateSettings(value: TelemetrySessionSettings) {
+        if (settings == value) return
         settings = value
+        mutations++
     }
 
     fun attempt(node: String, protocol: TelemetryProtocol, cause: AttemptCause) = push("attempt") {
@@ -314,6 +324,7 @@ class SessionRecorder(
         ended = SessionEnd(by, code?.let(::safeTelemetryCode))
         pendingWhitelistDiagnostic = null
         endedDurationS = elapsedSeconds()
+        mutations++
     }
 
     /** A checkpoint; every call gets a higher seq so the server keeps the latest. */
@@ -362,6 +373,7 @@ class SessionRecorder(
             put("e", event)
             fields()
         }
+        mutations++
     }
 }
 

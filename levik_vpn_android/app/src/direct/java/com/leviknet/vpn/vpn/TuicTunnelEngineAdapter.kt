@@ -14,14 +14,19 @@ internal class TuicTunnelEngineAdapter(
     xrayRuntime = xrayRuntime,
     createSession = { request, environment ->
         require(request is TunnelEngineRequest.Tuic)
-        tuicSession(executablePath, request.config, environment)
+        tuicSession(executablePath, request.config, environment, idleClose = "25s")
     },
     createProbe = { server, environment ->
-        server.tuicConfig?.let { tuicSession(executablePath, it, environment) }
+        server.tuicConfig?.let { tuicSession(executablePath, it, environment, idleClose = "12s") }
     },
 )
 
-private fun tuicSession(path: String, config: TuicServerConfig, environment: TunnelEngineEnvironment): NativeSocksSession =
+private fun tuicSession(
+    path: String,
+    config: TuicServerConfig,
+    environment: TunnelEngineEnvironment,
+    idleClose: String,
+): NativeSocksSession =
     AndroidSocksNativeSession(path, "tuic", environment) {
         put("server", config.address)
         put("server_port", config.port)
@@ -30,6 +35,7 @@ private fun tuicSession(path: String, config: TuicServerConfig, environment: Tun
         put("congestion_control", config.congestionControl)
         put("udp_relay_mode", config.udpRelayMode)
         put("heartbeat", "10s")
+        put("idle_close", idleClose)
         putJsonObject("tls") {
             put("enabled", true)
             put("server_name", config.serverName)

@@ -21,7 +21,7 @@ internal class SmartAutoLiveEvidence(initial: Map<String, SmartRouteMeasurement>
     }
     @Synchronized fun routeIds(): Map<String, String?> = entries.mapValues { it.value.routeId }
     @Synchronized fun bandwidth(id: String, nowMs: Long): SmartRouteMeasurement? = entries[id]?.takeIf {
-        it.bandwidthAt?.let { at -> nowMs - at in 0 until TTL_MS } == true
+        it.bandwidthAt?.let { at -> nowMs - at in 0 until BANDWIDTH_TTL_MS } == true
     }?.bandwidth
     @Synchronized fun proven(id: String, nowMs: Long): Boolean = entries[id]?.proofAt?.let { nowMs - it in 0 until TTL_MS } == true
     @Synchronized fun measuredBandwidth(id: String, value: SmartRouteMeasurement, nowMs: Long) {
@@ -32,6 +32,7 @@ internal class SmartAutoLiveEvidence(initial: Map<String, SmartRouteMeasurement>
 
     companion object {
         const val TTL_MS = 5 * 60_000L
+        const val BANDWIDTH_TTL_MS = 30 * 60_000L
         /** Missing optional load metadata is unknown; a known changed route invalidates proof. */
         fun routeStillMatches(expected: String?, observed: String?): Boolean = observed == null || observed == expected
     }

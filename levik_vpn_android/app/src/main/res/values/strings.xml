@@ -529,6 +529,7 @@
     <string name="split_tunnel_exclude_count">Bypass for selected apps (%1$d)</string>
     <string name="status_paused">PAUSED (%1$s)</string>
     <string name="vpn_notification_paused">VPN paused (%1$s)</string>
+    <string name="vpn_notification_paused_chronometer">VPN paused</string>
     <string name="vpn_notification_resume">Resume</string>
     <string name="vpn_notification_home">At home: the VPN of the router protects “%1$s”</string>
     <string name="status_home">AT HOME</string>

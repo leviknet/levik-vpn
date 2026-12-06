@@ -76,7 +76,7 @@ object LiveLoadPolicy {
     const val MAX_AGE_MS = 30_000L
 
     /** While an automatic connection runs on a screen in use: often enough to notice a full node. */
-    const val CONNECTED_EVERY_MS = 30_000L
+    const val CONNECTED_EVERY_MS = 60_000L
 
     /** While the current node is full, to confirm it before moving. */
     const val FULL_RECHECK_MS = 2 * 60_000L

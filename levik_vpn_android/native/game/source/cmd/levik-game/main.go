@@ -40,19 +40,25 @@ func main() {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
 	encoder := json.NewEncoder(os.Stdout)
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
 	for {
 		select {
 		case <-signals:
 			client.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
+			status := client.Status()
 			// The app stopped reading: it is gone, and so is this sidecar.
-			if encoder.Encode(client.Status()) != nil {
+			if encoder.Encode(status) != nil {
 				client.Stop()
 				return
 			}
+			next := 10 * time.Second
+			if status.Playing || status.Flows > 0 || status.State == "unavailable" {
+				next = 2 * time.Second
+			}
+			timer.Reset(next)
 		}
 	}
 }

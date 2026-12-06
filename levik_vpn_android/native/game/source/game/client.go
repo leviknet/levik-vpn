@@ -23,11 +23,12 @@ const (
 	playingWindow = 5 * time.Second
 	fastPing      = 200 * time.Millisecond
 	activePing    = time.Second
+	idleTick      = 5 * time.Second
 	// A pinned exit with no reply on any of its paths for this long is gone: the socket re-decides.
 	deadExit  = 15 * time.Second
 	flowIdle  = 60 * time.Second
 	authEvery = 15 * time.Second
-	infoEvery = 30 * time.Second
+	infoEvery = 5 * time.Minute
 	// The exit of the next match keeps backup entries through other nodes' mesh open this long.
 	warmFor   = 2 * time.Minute
 	meshPaths = 2
@@ -204,10 +205,7 @@ func (c *Client) Run() {
 			return
 		}
 		c.tick()
-		interval := time.Second
-		if c.playing() {
-			interval = fastPing
-		}
+		interval := c.tickInterval(c.now())
 		c.mu.Unlock()
 		timer := time.NewTimer(interval)
 		select {
@@ -216,6 +214,38 @@ func (c *Client) Run() {
 			timer.Stop()
 		}
 	}
+}
+
+func (c *Client) tickInterval(now time.Time) time.Duration {
+	if c.playing() {
+		return fastPing
+	}
+	if c.flowCount > 0 {
+		return time.Second
+	}
+	for _, p := range c.paths {
+		if p.removed {
+			continue
+		}
+		if p.opening || p.transport == nil || p.transport.Closed() || !p.hasInstance || hasPendingPing(p, now) {
+			return time.Second
+		}
+	}
+	for _, e := range c.exits {
+		if !e.capsKnown {
+			return time.Second
+		}
+	}
+	return idleTick
+}
+
+func hasPendingPing(p *path, now time.Time) bool {
+	for _, sentAt := range p.sent {
+		if now.Sub(sentAt) < pingTimeout {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) Stop() {
@@ -627,7 +657,14 @@ func (c *Client) warmMesh(now time.Time) {
 // forward carries one datagram of a game socket (called with mu held).
 func (c *Client) forward(cn *conn, target endpoint, payload []byte) {
 	now := c.now()
+	wasPlaying := c.playing()
 	c.lastPacket = now
+	if !wasPlaying {
+		select {
+		case c.wake <- struct{}{}:
+		default:
+		}
+	}
 	cn.touched = now
 	if !c.validTarget(target.address) {
 		c.dropped++

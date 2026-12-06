@@ -18,6 +18,7 @@ import com.leviknet.vpn.core.logger.AppLogger
 import com.leviknet.vpn.core.telemetry.SessionTrigger
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -38,7 +39,10 @@ class WifiAutoConnectMonitor(
     private val wifiManager =
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val lastAttemptAtBySsid = ConcurrentHashMap<String, Long>()
+    private val registrationLock = Any()
     private var started = false
+    private var registered = false
+    private var settingsJob: Job? = null
 
     private val request = NetworkRequest.Builder()
         .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -60,19 +64,44 @@ class WifiAutoConnectMonitor(
     }
 
     fun start() {
-        if (started) return
+        synchronized(registrationLock) {
+            if (started) return
+            started = true
+            settingsJob = scope.launch {
+                settings.autoConnectUntrustedWifi.collect { enabled ->
+                    synchronized(registrationLock) {
+                        if (!started) return@synchronized
+                        if (enabled) registerCallbackLocked() else unregisterCallbackLocked()
+                    }
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        synchronized(registrationLock) {
+            if (!started) return
+            started = false
+            settingsJob?.cancel()
+            settingsJob = null
+            unregisterCallbackLocked()
+        }
+    }
+
+    private fun registerCallbackLocked() {
+        if (registered) return
         runCatching {
             connectivityManager.registerNetworkCallback(request, callback)
-            started = true
+            registered = true
         }.onFailure {
             AppLogger.w(TAG, "Failed to register Wi-Fi monitor: ${it.message}")
         }
     }
 
-    fun stop() {
-        if (!started) return
+    private fun unregisterCallbackLocked() {
+        if (!registered) return
         runCatching { connectivityManager.unregisterNetworkCallback(callback) }
-        started = false
+        registered = false
     }
 
     private fun handleNetworkEvent(
