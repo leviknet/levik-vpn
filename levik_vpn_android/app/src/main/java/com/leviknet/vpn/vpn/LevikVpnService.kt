@@ -1221,7 +1221,10 @@ class LevikVpnService : VpnService() {
             progress.reach(AttemptStage.CORE, "config_invalid")
             val dnsProvider = container.settings.dnsProvider.value
             val primaryDns = if (dnsProvider == DnsProvider.CUSTOM) {
-                container.settings.customDnsIpv4.value.trim().ifBlank { dnsProvider.primaryIpv4 }
+                // Older versions accepted IPv6 literals in the custom IPv4 field.
+                container.settings.customDnsIpv4.value.trim()
+                    .takeUnless { it.isEmpty() || ':' in it }
+                    ?: dnsProvider.primaryIpv4
             } else {
                 dnsProvider.primaryIpv4
             }
@@ -1422,6 +1425,7 @@ class LevikVpnService : VpnService() {
                     tunPlan = xrayTunPlan(
                         primaryDns = primaryDns,
                         secondaryDns = secondaryDns,
+                        ipv6Enabled = true,
                     ),
                 )
                 }
@@ -3771,6 +3775,7 @@ class LevikVpnService : VpnService() {
                 tunPlan = xrayTunPlan(
                     primaryDns = dnsProvider.primaryIpv4,
                     secondaryDns = dnsProvider.secondaryIpv4,
+                    ipv6Enabled = true,
                 ),
             )
             val engine = container.tunnelEngineRegistry.require(TunnelEngineKind.XRAY)

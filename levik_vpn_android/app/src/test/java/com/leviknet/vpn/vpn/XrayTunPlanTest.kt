@@ -8,11 +8,22 @@ import org.junit.Test
 
 class XrayTunPlanTest {
     @Test
-    fun `advertises reachable IPv4 resolvers while retaining IPv6 leak protection`() {
+    fun `regular Xray advertises only the IPv4 family it forwards`() {
         val plan = xrayTunPlan("9.9.9.9", "149.112.112.112")
         assertEquals(listOf("9.9.9.9", "149.112.112.112"), plan.dnsServers)
-        assertTrue(plan.addresses.any { it.address.contains(':') })
+        assertEquals(listOf(TunAddress("172.30.0.2", 30)), plan.addresses)
+        assertFalse(plan.ipv6Enabled)
         assertEquals(XrayConfigBuilder.TUN_MTU, plan.mtu)
+    }
+
+    @Test
+    fun `explicit dual stack plan keeps both address families`() {
+        val plan = xrayTunPlan("1.1.1.1", "1.0.0.1", ipv6Enabled = true)
+        assertTrue(plan.ipv6Enabled)
+        assertEquals(
+            listOf(TunAddress("172.30.0.2", 30), TunAddress("2600:1900:4000:5255::2", 64)),
+            plan.addresses,
+        )
     }
 
     @Test
