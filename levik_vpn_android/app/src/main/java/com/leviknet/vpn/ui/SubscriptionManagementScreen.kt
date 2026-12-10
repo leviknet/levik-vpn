@@ -69,6 +69,7 @@ internal fun SubscriptionManagementScreen(
         mutableStateOf(paymentMethods.firstOrNull()?.id.orEmpty())
     }
     val selectedPaymentMethod = paymentMethods.firstOrNull { it.id == paymentMethodId }
+    val accountRequiredForNewPurchase = catalog?.accountRequiredForNewPurchase == true
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -132,7 +133,10 @@ internal fun SubscriptionManagementScreen(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = stringResource(R.string.subscription_management_no_telegram),
+                        text = stringResource(
+                            if (accountRequiredForNewPurchase) R.string.subscription_management_account_required
+                            else R.string.subscription_management_no_telegram,
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -217,7 +221,9 @@ internal fun SubscriptionManagementScreen(
 
         val tariffs = catalog?.tariffs.orEmpty().filter {
             it.purchaseEnabled && it.periods.isNotEmpty()
-        }
+        }.map { tariff ->
+            tariff to checkoutSubscription(tariff.id, account?.subscriptions.orEmpty())
+        }.filter { (_, subscription) -> !accountRequiredForNewPurchase || subscription != null }
         if (catalog != null && tariffs.isEmpty()) {
             item {
                 EmptyManagementCard(
@@ -226,9 +232,10 @@ internal fun SubscriptionManagementScreen(
                 )
             }
         } else {
-            items(tariffs, key = CatalogTariff::id) { tariff ->
+            items(tariffs, key = { (tariff, _) -> tariff.id }) { (tariff, subscription) ->
                 TariffPurchaseCard(
                     tariff = tariff,
+                    subscription = subscription,
                     paymentMethodId = selectedPaymentMethod?.id.orEmpty(),
                     loading = loading,
                     onPurchase = onPurchase,
@@ -319,7 +326,7 @@ private fun ManagedSubscriptionCard(
                 value = "${subscription.devices.used} / ${subscription.devices.limit}",
             )
 
-            if (subscription.actions.renew && tariff != null) {
+            if (subscription.actions.renew && !subscription.actions.chooseTariff && tariff != null) {
                 Text(
                     text = stringResource(R.string.subscription_management_renewal_period),
                     style = MaterialTheme.typography.labelLarge,
@@ -435,9 +442,21 @@ private fun ManagedSubscriptionCard(
     }
 }
 
+internal fun checkoutSubscription(
+    tariffId: String,
+    subscriptions: List<SubscriptionSummary>,
+): SubscriptionSummary? {
+    val trial = subscriptions.firstOrNull { it.actions.chooseTariff }
+    if (trial != null && tariffId in setOf("regular", "lte_solo", "multi")) return trial
+    return subscriptions
+        .filter { it.actions.renew && !it.actions.chooseTariff && it.tariffId == tariffId }
+        .maxByOrNull { it.expireAt.orEmpty() }
+}
+
 @Composable
 private fun TariffPurchaseCard(
     tariff: CatalogTariff,
+    subscription: SubscriptionSummary?,
     paymentMethodId: String,
     loading: Boolean,
     onPurchase: (String, String?, String?, Int?, String) -> Unit,
@@ -505,8 +524,8 @@ private fun TariffPurchaseCard(
             Button(
                 onClick = {
                     onPurchase(
-                        "access_purchase",
-                        null,
+                        if (subscription == null) "access_purchase" else "access_renewal",
+                        subscription?.uuid,
                         tariff.id,
                         selectedPeriod?.months,
                         paymentMethodId,
@@ -525,7 +544,12 @@ private fun TariffPurchaseCard(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = selectedPeriod?.let {
-                        stringResource(R.string.subscription_management_buy_for, it.amountRub)
+                        val label = when {
+                            subscription == null -> R.string.subscription_management_buy_for
+                            subscription.actions.chooseTariff -> R.string.subscription_management_pay_for
+                            else -> R.string.subscription_management_renew_for
+                        }
+                        stringResource(label, it.amountRub)
                     } ?: stringResource(R.string.purchase_continue),
                     textAlign = TextAlign.Center,
                 )
@@ -724,7 +748,7 @@ private fun orderKindLabel(kind: String): String = stringResource(
 private fun orderStatusLabel(status: String): String = stringResource(
     when (status.lowercase(Locale.ROOT)) {
         "pending", "pending_payment" -> R.string.subscription_management_order_pending
-        "paid", "completed", "succeeded" -> R.string.subscription_management_order_paid
+        "paid", "delivered", "completed", "succeeded" -> R.string.subscription_management_order_paid
         "canceled", "cancelled" -> R.string.subscription_management_order_cancelled
         "expired" -> R.string.expired
         else -> R.string.subscription_management_order_processing
@@ -733,7 +757,7 @@ private fun orderStatusLabel(status: String): String = stringResource(
 
 @Composable
 private fun orderStatusColor(status: String) = when (status.lowercase(Locale.ROOT)) {
-    "paid", "completed", "succeeded" -> MaterialTheme.colorScheme.primary
+    "paid", "delivered", "completed", "succeeded" -> MaterialTheme.colorScheme.primary
     "canceled", "cancelled", "expired" -> MaterialTheme.colorScheme.error
     else -> LevikBlue
 }

@@ -226,6 +226,7 @@ data class SubscriptionActions(
     val revokeDevice: Boolean,
     val slotAddon: Boolean,
     val trafficAddon: Boolean,
+    val chooseTariff: Boolean = false,
 )
 
 @Serializable
@@ -247,6 +248,7 @@ data class CatalogResponse(
     val tariffs: List<CatalogTariff>,
     val paymentMethods: List<CatalogPaymentMethod>,
     val addons: List<CatalogAddon> = emptyList(),
+    val accountRequiredForNewPurchase: Boolean = false,
 )
 
 @Serializable

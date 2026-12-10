@@ -155,7 +155,8 @@
     <string name="purchase_traffic_addon">Extra traffic · %1$s</string>
     <string name="subscription_management_title">Subscription management</string>
     <string name="subscription_management_back">Back to profile</string>
-    <string name="subscription_management_no_telegram">Telegram is not required for payment. Your purchase will be linked to the current Levik Account or the protected profile on this device.</string>
+    <string name="subscription_management_no_telegram">Telegram is not required for payment.</string>
+    <string name="subscription_management_account_required">Sign in to Levik Account to buy a new subscription. You can renew your current subscription here.</string>
     <string name="subscription_management_current">Your subscriptions</string>
     <string name="subscription_management_no_subscription">No active subscriptions yet</string>
     <string name="subscription_management_no_subscription_description">Choose a plan below. Access will appear in the app automatically after payment is confirmed.</string>
@@ -177,6 +178,8 @@
     <string name="subscription_management_traffic_limit">Traffic: %1$s</string>
     <string name="subscription_management_device_limit">Devices: %1$d</string>
     <string name="subscription_management_buy_for">Buy for ₽%1$d</string>
+    <string name="subscription_management_pay_for">Continue to payment · ₽%1$d</string>
+    <string name="subscription_management_renew_for">Renew · ₽%1$d</string>
     <string name="subscription_management_payment_fee">Fee %1$.1f%%</string>
     <string name="subscription_management_amount">₽%1$s</string>
     <string name="subscription_management_continue_payment">Continue payment</string>

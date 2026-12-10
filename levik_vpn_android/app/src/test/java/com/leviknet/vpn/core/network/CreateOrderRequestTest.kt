@@ -1,8 +1,10 @@
 package com.leviknet.vpn.core.network
 
+import com.leviknet.vpn.ui.checkoutSubscription
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -41,5 +43,32 @@ class CreateOrderRequestTest {
         assertFalse(CreateOrderRequest.isTrafficPack("slot_addon"))
         assertFalse(CreateOrderRequest.isTrafficPack("traffic_addon_../x"))
         assertEquals("traffic_addon_X", CreateOrderRequest.of("traffic_addon_X", "s", null, null, "sbp").kind)
+    }
+
+    @Test
+    fun `checkout keeps the same subscription for SBP and crypto`() {
+        val owned = SubscriptionSummary(
+            uuid = "owned",
+            tariffId = "regular",
+            title = "Regular",
+            status = "expired",
+            traffic = TrafficSummary(0, 0),
+            devices = DeviceSummary(0, 5, emptyList()),
+            actions = SubscriptionActions(true, false, false, false, false),
+        )
+        val target = checkoutSubscription("regular", listOf(owned))
+        for (method in listOf("sbp", "crypto")) {
+            val request = CreateOrderRequest.of("access_renewal", target?.uuid, "regular", 1, method)
+            assertEquals(
+                """{"kind":"access_renewal","subscriptionId":"owned","tariffId":"regular","months":1,"paymentMethodId":"$method"}""",
+                json.encodeToString(CreateOrderRequest.serializer(), request),
+            )
+        }
+        val trial = owned.copy(
+            uuid = "trial", tariffId = "multi",
+            actions = owned.actions.copy(renew = false, chooseTariff = true),
+        )
+        assertEquals("trial", checkoutSubscription("lte_solo", listOf(trial))?.uuid)
+        assertNull(checkoutSubscription("family", listOf(trial)))
     }
 }
