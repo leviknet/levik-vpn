@@ -1,0 +1,3 @@
+<resources>
+    <string name="access_devices_unknown">Could not load devices. Refresh your account and try again.</string>
+</resources>

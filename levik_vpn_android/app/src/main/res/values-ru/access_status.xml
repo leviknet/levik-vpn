@@ -1,0 +1,3 @@
+<resources>
+    <string name="access_devices_unknown">Не удалось загрузить список устройств. Обновите данные аккаунта и попробуйте ещё раз.</string>
+</resources>

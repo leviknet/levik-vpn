@@ -248,6 +248,9 @@ class AppViewModel(
 
     val state: StateFlow<AppUiState> = mutableState.asStateFlow()
     val effects = effectChannel.receiveAsFlow()
+    internal val siteRepair = com.leviknet.vpn.ui.diagnosis.SiteRepairController(
+        repository, appPlatform, viewModelScope, { state.value }, { whitelistDetector?.directNetwork()?.networkHandle },
+    )
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -264,6 +267,7 @@ class AppViewModel(
             repository.session.collect { session ->
                 if (session == SessionStatus.SignedOut) {
                     yandexSetupJob?.cancel()
+                    siteRepair.forgetSession()
                     dismissDiagnostics()
                 }
                 if (session == SessionStatus.Authenticated) dismissExternalPairing()
@@ -3232,6 +3236,7 @@ class AppViewModel(
 
     fun runDiagnostics() {
         if (mutableState.value.runningDiagnostics || mutableState.value.isSharingNote) return
+        siteRepair.recover()
         diagnosticsJob = viewModelScope.launch {
             val initialVpn = vpnController.state.value
             val initialNetwork = whitelistDetector?.directNetwork()

@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leviknet.vpn.BuildConfig
 import com.leviknet.vpn.R
 import com.leviknet.vpn.core.network.DiagnosticReport
+import com.leviknet.vpn.core.network.RepairSite
 import com.leviknet.vpn.core.network.ServiceResult
 import com.leviknet.vpn.core.network.diagnosticHost
 import com.leviknet.vpn.core.network.ruleForDiagnostic
@@ -71,8 +72,11 @@ internal fun ConnectionHelpDialog(state: AppUiState, model: AppViewModel) {
     var selected by remember(report) { mutableStateOf<String?>(null) }
     var focusedResult by remember(report) { mutableStateOf<ServiceResult?>(null) }
     val note = state.supportNoteUrl
+    val trial by model.siteRepair.progress.collectAsStateWithLifecycle()
     fun close() {
         when {
+            trial.step == SiteStep.RETRY -> model.dismissDiagnostics()
+            trial.step != SiteStep.IDLE -> model.siteRepair.cancel()
             note != null -> model.clearSupportNoteUrl()
             preview != null && !state.isSharingNote -> preview = null
             !state.isSharingNote -> model.dismissDiagnostics()
@@ -87,6 +91,7 @@ internal fun ConnectionHelpDialog(state: AppUiState, model: AppViewModel) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 when {
+                    trial.step != SiteStep.IDLE -> SiteTrialPanel(trial, model)
                     note != null -> NoteActions(note, model)
                     state.helpRequested && report == null && !state.runningDiagnostics -> {
                         Text(stringResource(R.string.diagnostics_description))
@@ -121,7 +126,13 @@ internal fun ConnectionHelpDialog(state: AppUiState, model: AppViewModel) {
             }
         },
         confirmButton = {
-            TextButton(onClick = ::close, enabled = !state.isSharingNote) { Text(stringResource(R.string.close)) }
+            TextButton(onClick = ::close, enabled = !state.isSharingNote && trial.step != SiteStep.RESTORING) {
+                Text(stringResource(when (trial.step) {
+                    SiteStep.CONFIRM, SiteStep.APPLYING, SiteStep.VERIFYING -> R.string.cancel
+                    SiteStep.ANSWERED -> R.string.site_undo
+                    else -> R.string.close
+                }))
+            }
         },
     )
 }
@@ -134,8 +145,8 @@ private fun Summary(state: AppUiState, report: DiagnosticReport, model: AppViewM
     val stale = state.diagnosisStale || report.vpnState != state.vpn.state.name || state.vpn.serverName != report.serverName
     when {
         stale -> Text(stringResource(R.string.help_stale_result))
-        current?.status.equals("limited", ignoreCase = true) -> {
-            Text(stringResource(R.string.help_limited))
+        current?.lteExhausted == true -> {
+            Text(stringResource(if (current.status == "active" && current.tariffId == "multi") R.string.access_regular_only else R.string.help_limited))
             if (BuildConfig.EXTERNAL_PURCHASES_ENABLED) {
                 TextButton(onClick = { model.openCabinet(CabinetTarget.SUBSCRIPTIONS) }) {
                     Text(stringResource(R.string.help_subscription))
@@ -310,6 +321,13 @@ private fun SiteChecks(
             else -> stringResource(R.string.help_route_default)
         })
         if (!outage && (unresolved || result == ServiceResult.NO_RESPONSE)) {
+            val known = RepairSite.from(selected)
+            if (known != null && !exclusions && state.splitTunnelMode == SplitTunnelMode.OFF) {
+                Button(onClick = {
+                    awaitingRule = false
+                    model.siteRepair.prepare(known)
+                }) { Text(stringResource(R.string.site_find, known.label)) }
+            }
             Text(stringResource(R.string.help_route_scope))
             if (awaitingRule) Text(stringResource(R.string.help_route_pending))
             OutlinedButton(onClick = {
@@ -324,6 +342,48 @@ private fun SiteChecks(
     }
     TextButton(onClick = { test(selected, target) }) {
         Text(stringResource(R.string.help_retest))
+    }
+}
+
+@Composable
+private fun SiteTrialPanel(trial: SiteTrial, model: AppViewModel) {
+    val controller = model.siteRepair
+    val attempt = trial.attempt
+    if (attempt != null) {
+        val country = localizedCountryName(attempt.country) ?: attempt.country
+        Text("${attempt.site.label} · $country", fontWeight = FontWeight.Bold)
+    }
+    when (trial.step) {
+        SiteStep.PREPARING, SiteStep.APPLYING, SiteStep.VERIFYING, SiteStep.RESTORING -> {
+            CircularProgressIndicator()
+            Text(stringResource(when (trial.step) {
+                SiteStep.APPLYING -> R.string.site_applying
+                SiteStep.VERIFYING -> R.string.site_verifying
+                SiteStep.RESTORING -> R.string.site_restoring
+                else -> R.string.help_check_running
+            }))
+        }
+        SiteStep.CONFIRM -> {
+            Text(stringResource(R.string.site_confirm))
+            Button(onClick = controller::confirm) { Text(stringResource(R.string.site_accept)) }
+        }
+        SiteStep.ANSWERED -> {
+            Text(stringResource(R.string.help_answer_detail))
+            Button(onClick = controller::keep) { Text(stringResource(R.string.site_keep)) }
+        }
+        SiteStep.RETRY -> {
+            Text(stringResource(R.string.site_retry))
+            Button(onClick = controller::cancel) { Text(stringResource(R.string.site_undo)) }
+            TextButton(onClick = controller::keep) { Text(stringResource(R.string.site_forget)) }
+            TextButton(onClick = { model.openCabinet(CabinetTarget.RULES) }) { Text(stringResource(R.string.help_rules_external)) }
+        }
+        SiteStep.RESTORED -> Text(stringResource(R.string.site_restored))
+        SiteStep.KEPT -> Text(stringResource(R.string.site_kept))
+        SiteStep.UNAVAILABLE, SiteStep.CHANGED -> {
+            Text(stringResource(if (trial.step == SiteStep.CHANGED) R.string.site_changed else R.string.help_route_unavailable))
+            TextButton(onClick = { model.openCabinet(CabinetTarget.RULES) }) { Text(stringResource(R.string.help_rules_external)) }
+        }
+        SiteStep.IDLE -> Unit
     }
 }
 

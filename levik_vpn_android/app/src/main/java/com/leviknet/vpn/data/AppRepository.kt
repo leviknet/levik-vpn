@@ -24,6 +24,8 @@ import com.leviknet.vpn.core.network.OrderSummary
 import com.leviknet.vpn.core.network.LoginState
 import com.leviknet.vpn.core.network.MobileAccountResponse
 import com.leviknet.vpn.core.network.MobileApiClient
+import com.leviknet.vpn.core.network.SiteRepair
+import com.leviknet.vpn.core.network.RepairSnapshot
 import com.leviknet.vpn.core.logger.AppLogger
 import com.leviknet.vpn.core.security.DeviceIdentity
 import com.leviknet.vpn.core.security.HybridProfileDecryptor
@@ -1018,6 +1020,45 @@ class AppRepository(
 
     private fun serviceRouteOwner(token: String): String = DeviceIdentity.sha256Hex(token.encodeToByteArray())
 
+    internal suspend fun siteRepairOwner(): Pair<String, String> {
+        check(!BuildConfig.IS_PLAY_DISTRIBUTION)
+        val token = requireToken()
+        return serviceRouteOwner(token) to withContext(Dispatchers.IO) { deviceIdentity.deviceId() }
+    }
+
+    internal suspend fun siteRoutes(owner: String, mutation: kotlinx.serialization.json.JsonObject? = null): RepairSnapshot {
+        val token = requireToken()
+        check(serviceRouteOwner(token) == owner && !BuildConfig.IS_PLAY_DISTRIBUTION)
+        val result = apiClient.siteRoutes(token, mutation)
+        requireCurrentSession(token)
+        return result
+    }
+
+    internal suspend fun rememberSiteRepair(owner: String, attempt: SiteRepair?) = sessionCacheMutex.withLock {
+        check(serviceRouteOwner(requireToken()) == owner && !BuildConfig.IS_PLAY_DISTRIBUTION)
+        withContext(Dispatchers.IO) {
+            if (attempt == null) secureStore.remove(SecureFileStore.SITE_REPAIR)
+            else {
+                check(attempt.owner == owner)
+                val data = json.encodeToString(SiteRepair.serializer(), attempt).encodeToByteArray()
+                try { secureStore.put(SecureFileStore.SITE_REPAIR, data) } finally { data.fill(0) }
+            }
+        }
+    }
+
+    internal suspend fun pendingSiteRepair(): SiteRepair? {
+        if (BuildConfig.IS_PLAY_DISTRIBUTION || !withContext(Dispatchers.IO) { secureStore.contains(SecureFileStore.SITE_REPAIR) }) return null
+        val (owner, device) = siteRepairOwner()
+        return withContext(Dispatchers.IO) {
+            val data = secureStore.get(SecureFileStore.SITE_REPAIR) ?: return@withContext null
+            try {
+                json.decodeFromString(SiteRepair.serializer(), data.decodeToString()).takeIf {
+                    it.owner == owner && it.device == device
+                }
+            } finally { data.fill(0) }
+        }
+    }
+
     private suspend fun requireCurrentServiceRouteScope(token: String, subscriptionId: String) {
         requireCurrentSession(token)
         check(serviceRouteSubscriptionId == subscriptionId) { "Service route subscription is no longer current" }
@@ -1159,6 +1200,7 @@ class AppRepository(
         secureStore.remove(SecureFileStore.SESSION_TOKEN)
         clearServiceRoutesBlocking()
         secureStore.remove(SecureFileStore.YANDEX_DOCUMENT)
+        secureStore.remove(SecureFileStore.SITE_REPAIR)
         if (!keepPendingRevocation) {
             secureStore.remove(SecureFileStore.PENDING_REVOCATION_TOKEN)
         }

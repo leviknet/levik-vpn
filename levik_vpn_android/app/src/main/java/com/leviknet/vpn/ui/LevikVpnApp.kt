@@ -7473,7 +7473,7 @@ private fun SubscriptionCard(
             ProfileLine(
                 label = stringResource(R.string.profile_status),
                 value = when {
-                    subscription != null -> subscription.status.localizedSubscriptionStatus()
+                    subscription != null -> subscription.localizedSubscriptionStatus()
                     profile != null -> stringResource(R.string.profile_local_status)
                     else -> stringResource(R.string.not_available)
                 },
@@ -7490,13 +7490,13 @@ private fun SubscriptionCard(
             )
             ProfileLine(
                 label = stringResource(R.string.profile_traffic),
-                value = subscription?.let {
+                value = subscription?.takeUnless { it.lteStatus == "unknown" }?.let {
                     "${formatBytes(it.traffic.usedBytes)} / ${formatLimitBytes(it.traffic.limitBytes)}"
                 } ?: stringResource(R.string.not_available),
             )
             ProfileLine(
                 label = stringResource(R.string.profile_devices),
-                value = subscription?.let { "${it.devices.used} / ${it.devices.limit}" }
+                value = subscription?.takeUnless { it.devicesAvailable == false }?.let { "${it.devices.used} / ${it.devices.limit}" }
                     ?: stringResource(R.string.not_available),
             )
 
@@ -7509,7 +7509,7 @@ private fun SubscriptionCard(
                 )
                 ProfileLine(
                     label = stringResource(R.string.multi_regular_component),
-                    value = stringResource(
+                    value = if (subscription.devicesAvailable == false) stringResource(R.string.not_available) else stringResource(
                         R.string.multi_component_usage,
                         formatBytes(components.regular.traffic.usedBytes),
                         formatLimitBytes(components.regular.traffic.limitBytes),
@@ -7519,7 +7519,7 @@ private fun SubscriptionCard(
                 )
                 ProfileLine(
                     label = stringResource(R.string.multi_mobile_component),
-                    value = stringResource(
+                    value = if (subscription.devicesAvailable == false || subscription.lteStatus == "unknown") stringResource(R.string.not_available) else stringResource(
                         R.string.multi_component_usage,
                         formatBytes(components.mobile.traffic.usedBytes),
                         formatLimitBytes(components.mobile.traffic.limitBytes),
@@ -7644,7 +7644,7 @@ private fun SubscriptionDevicesDialog(
                 Text(subscription.title, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = stringResource(R.string.devices_count_format, subscription.devices.used, subscription.devices.limit),
+                    text = if (subscription.devicesAvailable == false) stringResource(R.string.profile_devices) else stringResource(R.string.devices_count_format, subscription.devices.used, subscription.devices.limit),
                     style = MaterialTheme.typography.labelMedium,
                     color = LevikBlue,
                     fontWeight = FontWeight.SemiBold,
@@ -7680,9 +7680,11 @@ private fun SubscriptionDevicesDialog(
                     Text(stringResource(R.string.activation_scan_button), fontWeight = FontWeight.SemiBold)
                 }
 
-                SubscriptionSlotUsage(subscription)
+                if (subscription.devicesAvailable != false) SubscriptionSlotUsage(subscription)
 
-                if (subscription.devices.items.isEmpty()) {
+                if (subscription.devicesAvailable == false) {
+                    Text(stringResource(R.string.access_devices_unknown))
+                } else if (subscription.devices.items.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -8100,15 +8102,6 @@ private fun VpnFailure.localized(): String = stringResource(
         VpnFailure.PERMISSION_REVOKED -> R.string.vpn_permission_denied
         VpnFailure.NETWORK -> R.string.problem_vpn_network_body
         VpnFailure.NETWORK_REQUIREMENT -> R.string.network_requirement_unavailable
-    },
-)
-
-@Composable
-private fun String?.localizedSubscriptionStatus(): String = stringResource(
-    when {
-        this.equals("active", ignoreCase = true) -> R.string.active
-        this.equals("expired", ignoreCase = true) -> R.string.expired
-        else -> R.string.inactive
     },
 )
 

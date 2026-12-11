@@ -1102,7 +1102,7 @@ class AppPlatform(
     }
 
     /** A dedicated event never reloads or reconnects an active whitelist-bypass transport. */
-    private suspend fun applyServiceRoutes() = rulesMutex.withLock {
+    internal suspend fun applyServiceRoutes() = rulesMutex.withLock {
         val snapshot = vpnController.state.value
         if (snapshot.state != VpnConnectionState.CONNECTED) return@withLock
         val profile = repository.tunnelProfile.value ?: return@withLock

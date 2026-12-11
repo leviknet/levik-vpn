@@ -1,0 +1,19 @@
+<resources>
+    <string name="site_undo">Вернуть как было</string>
+    <string name="site_find">Подобрать другой маршрут для %1$s</string>
+    <string name="site_applying">Сохраняем правило для этого телефона…</string>
+    <string name="site_verifying">Ждём подтверждения маршрута и повторно проверяем сайт…</string>
+    <string name="site_restoring">Проверяем ваш выбор…</string>
+    <string name="site_confirm">Сохранить в аккаунте правило для этого сервиса только на данном телефоне? VPN может ненадолго переподключиться. Если проверка не пройдёт, попробуем вернуть прежнее правило. Настройки остальных устройств сохранятся.</string>
+    <string name="site_accept">Применить и проверить</string>
+    <string name="site_keep">Оставить маршрут</string>
+    <string name="site_retry">Предыдущее изменение требует проверки. Можно вернуть прежний маршрут, если правило ещё не меняли.</string>
+    <string name="site_forget">Оставить как есть и убрать возможность отмены</string>
+    <string name="site_restored">Прежние настройки подтверждены в аккаунте. Перед повторной проверкой дождитесь синхронизации приложения.</string>
+    <string name="site_kept">Новое правило сохранено.</string>
+    <string name="site_changed">Настройки или подключение изменились. Более новые настройки сохранились. Проверьте текущее правило.</string>
+    <string name="access_limited">Пакет LTE исчерпан</string>
+    <string name="access_disabled">Доступ отключён</string>
+    <string name="access_regular_only">Обычный VPN доступен · пакет LTE исчерпан</string>
+    <string name="access_data_unknown">Лимит не подтверждён</string>
+</resources>

@@ -295,7 +295,7 @@ private fun ManagedSubscriptionCard(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = subscriptionStatusLabel(subscription.status),
+                        text = subscription.localizedSubscriptionStatus(),
                         color = subscriptionStatusColor(subscription.status),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -315,7 +315,7 @@ private fun ManagedSubscriptionCard(
             )
             ManagementMetric(
                 label = stringResource(R.string.profile_traffic),
-                value = stringResource(
+                value = if (subscription.lteStatus == "unknown") stringResource(R.string.access_data_unknown) else stringResource(
                     R.string.subscription_management_usage,
                     formatBytes(subscription.traffic.usedBytes),
                     formatLimitBytes(subscription.traffic.limitBytes),
@@ -323,7 +323,7 @@ private fun ManagedSubscriptionCard(
             )
             ManagementMetric(
                 label = stringResource(R.string.profile_devices),
-                value = "${subscription.devices.used} / ${subscription.devices.limit}",
+                value = if (subscription.devicesAvailable == false) stringResource(R.string.not_available) else "${subscription.devices.used} / ${subscription.devices.limit}",
             )
 
             if (subscription.actions.renew && !subscription.actions.chooseTariff && tariff != null) {
@@ -718,11 +718,14 @@ private fun EmptyManagementCard(
 }
 
 @Composable
-private fun subscriptionStatusLabel(status: String): String = stringResource(
-    when (status.lowercase(Locale.ROOT)) {
-        "active" -> R.string.active
-        "expired" -> R.string.expired
-        else -> R.string.inactive
+internal fun SubscriptionSummary.localizedSubscriptionStatus(): String = stringResource(
+    when {
+        lteExhausted && status.equals("active", true) && tariffId == "multi" -> R.string.access_regular_only
+        lteExhausted -> R.string.access_limited
+        status.equals("active", true) -> R.string.active
+        status.equals("expired", true) -> R.string.expired
+        status.equals("disabled", true) -> R.string.access_disabled
+        else -> R.string.not_available
     },
 )
 

@@ -1,0 +1,19 @@
+<resources>
+    <string name="site_undo">Restore previous route</string>
+    <string name="site_find">Find another route for %1$s</string>
+    <string name="site_applying">Saving a rule for this phone…</string>
+    <string name="site_verifying">Waiting for confirmation, then checking this site again…</string>
+    <string name="site_restoring">Updating your choice…</string>
+    <string name="site_confirm">Save this rule in your account for this service on this phone only? The VPN may briefly reconnect. If the check fails, we will try to restore the previous rule. Other devices keep their settings.</string>
+    <string name="site_accept">Apply and check</string>
+    <string name="site_keep">Keep this route</string>
+    <string name="site_retry">An earlier change needs review. We can check and undo it if the rule still belongs to this attempt.</string>
+    <string name="site_forget">Leave as is and remove undo option</string>
+    <string name="site_restored">Previous settings confirmed in your account. Wait for the app to sync before checking again.</string>
+    <string name="site_kept">The new rule is saved.</string>
+    <string name="site_changed">The settings or connection changed. We left the newer settings in place. Check the current rule.</string>
+    <string name="access_limited">LTE data allowance used up</string>
+    <string name="access_disabled">Access disabled</string>
+    <string name="access_regular_only">Regular VPN available · LTE data allowance used up</string>
+    <string name="access_data_unknown">Allowance unknown</string>
+</resources>

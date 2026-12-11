@@ -173,7 +173,18 @@ data class SubscriptionSummary(
     val shield: ShieldSummary = ShieldSummary(),
     val capabilities: SubscriptionCapabilities = SubscriptionCapabilities(),
     val actions: SubscriptionActions,
-)
+    val lteStatus: String? = null,
+    val devicesAvailable: Boolean? = null,
+) {
+    val lteExhausted: Boolean
+        get() {
+            if (status.equals("limited", ignoreCase = true)) return true
+            if (!status.equals("active", ignoreCase = true)) return false
+            if (lteStatus != null) return lteStatus == "limited"
+            val mobile = components?.mobile?.traffic ?: traffic.takeIf { tariffId == "lte_solo" } ?: return false
+            return mobile.limitBytes > 0 && mobile.usedBytes >= mobile.limitBytes
+        }
+}
 
 @Serializable
 data class SubscriptionCapabilities(

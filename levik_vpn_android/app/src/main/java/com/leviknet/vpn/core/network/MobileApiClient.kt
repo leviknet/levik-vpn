@@ -105,6 +105,7 @@ class MobileApiClient(
         val response = request<MobileAccountResponse>(
             method = METHOD_GET,
             path = ACCOUNT_PATH,
+            extraHeaders = mapOf("X-Levik-Access-Details" to "1"),
             body = EMPTY_BODY,
             accessToken = accessToken,
             requiresIntegrity = false,
@@ -420,6 +421,19 @@ class MobileApiClient(
             accessToken = accessToken,
             requiresIntegrity = false,
         )
+    }
+
+    internal suspend fun siteRoutes(accessToken: String, mutation: JsonObject? = null): RepairSnapshot {
+        require(!BuildConfig.IS_PLAY_DISTRIBUTION)
+        val view = request<RepairSnapshot>(
+            method = if (mutation == null) METHOD_GET else METHOD_POST,
+            path = "/api/mobile/v1/service-routes",
+            body = mutation?.toString()?.encodeToByteArray() ?: EMPTY_BODY,
+            accessToken = accessToken,
+            requiresIntegrity = false,
+        )
+        checkSuccess(view.ok)
+        return view
     }
 
     /** Independent contract: the legacy tunnel-profile and excluded transports remain unchanged. */
