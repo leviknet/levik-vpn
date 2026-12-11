@@ -1998,6 +1998,7 @@ class LevikVpnService : VpnService() {
                     config.installed(id)
                     currentServer = source
                     currentServerName = source.name
+                    val checkedDuringRepair = VpnStateStore.state.value.repair == RepairState.TESTING
                     VpnStateStore.update(coreOwner) { snapshot ->
                         if (snapshot.state == VpnConnectionState.CONNECTED) snapshot.copy(serverId = id,
                             serverName = source.name, serverCountryCode = source.countryCode, engine = source.engine,
@@ -2006,7 +2007,7 @@ class LevikVpnService : VpnService() {
                     }
                     serviceScope.launch(Dispatchers.Main.immediate) {
                         if (alive() && currentServer?.id == id && VpnStateStore.state.value.state == VpnConnectionState.CONNECTED) {
-                            if (!container.settings.automaticServer.value && VpnStateStore.state.value.repair != RepairState.TESTING)
+                            if (!container.settings.automaticServer.value && !checkedDuringRepair)
                                 startTrafficCheck(source, network)
                             showForeground(VpnConnectionState.CONNECTED, currentServerName)
                         }
@@ -4013,10 +4014,11 @@ class LevikVpnService : VpnService() {
                 val checkedLease = coreLease
                 val probe = checkConnectivity()
                 if (checkedServer !== currentServer || checkedNetwork != currentNetwork || checkedLease != coreLease) continue
-                if (probe.isAlive && checkedServer != null && checkedNetwork != null &&
-                    container.settings.routingPreset.value != RoutingPreset.BLOCKED_ONLY) {
-                    recordInternet(checkedServer, checkedNetwork, InternetCheck.VERIFIED)
-                }
+                // A tiny HTTP response cannot clear a failed download. Recheck only on a
+                // transition out of a failure, never on every healthy background probe.
+                if (probe.isAlive && failedRounds > 0 && checkedServer != null && checkedNetwork != null &&
+                    trafficCheckJob?.isActive != true && VpnStateStore.state.value.internetCheck != InternetCheck.VERIFIED)
+                    launchTrafficCheck(checkedServer, checkedNetwork, 0L, observeOnly = true)
                 val nowMs = SystemClock.elapsedRealtime()
                 val decision = tunnelHealthPolicy.evaluateProbe(probe.isAlive, nowMs)
                 failedRounds = if (decision.assessment == TunnelHealthAssessment.DEGRADED) decision.consecutiveFailures else 0
@@ -4046,6 +4048,9 @@ class LevikVpnService : VpnService() {
                         )
                     }
                     TunnelHealthAssessment.UNHEALTHY -> {
+                        if (checkedServer != null && checkedNetwork != null &&
+                            VpnStateStore.state.value.internetCheck == InternetCheck.VERIFIED)
+                            recordInternet(checkedServer, checkedNetwork, InternetCheck.UNKNOWN)
                         wakeAllowlistProbe()
                         currentNetwork?.let(::onCurrentTunnelUnhealthy)
                         AppLogger.w(
@@ -4140,17 +4145,18 @@ class LevikVpnService : VpnService() {
                 recordInternet(server, network, InternetCheck.UNKNOWN)
                 return@launch
             }
+            val size = if (allowlist) TrafficCheckSize.ALLOWLIST else TrafficCheckSize.REGULAR
             if (observeOnly || !allowlist && !server.isSmartAutoCandidate()) {
                 val result = when {
-                    checkConnectivity().isAlive -> InternetCheck.VERIFIED
-                    smartAuto.physicalWorks(network) -> InternetCheck.BLOCKED
-                    else -> InternetCheck.OFFLINE
+                    smartAuto.checkTraffic(vpnNetwork, size) != null -> InternetCheck.VERIFIED
+                    if (allowlist) smartAuto.mobilePhysicalWorks(network) else smartAuto.physicalWorks(network) -> InternetCheck.BLOCKED
+                    !networkMonitor.isValidated(network) -> InternetCheck.OFFLINE
+                    else -> InternetCheck.UNKNOWN
                 }
                 coroutineContext.ensureActive()
                 if (current()) recordInternet(server, network, result)
                 return@launch
             }
-            val size = if (allowlist) TrafficCheckSize.ALLOWLIST else TrafficCheckSize.REGULAR
             val elapsedMs = smartAuto.checkTraffic(vpnNetwork, size)
             val passed = elapsedMs != null
             coroutineContext.ensureActive()

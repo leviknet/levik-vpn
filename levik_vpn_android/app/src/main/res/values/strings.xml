@@ -96,8 +96,6 @@
     <string name="server_ping_checking_short">…</string>
     <string name="server_ping_unavailable">Could not measure server latency. The previous available server was kept.</string>
     <string name="whitelist_active_banner">Allow-list mode is active — choose a server from the Allow-list category.</string>
-    <string name="traffic_blocked_banner">The %1$s server connects but carries no traffic on this network — your operator is probably blocking it. Choose another server or let the app pick one.</string>
-    <string name="traffic_blocked_use_automatic">Choose automatically</string>
     <string name="whitelist_plan_unsupported_banner">Allow-list restrictions were detected on your mobile network. Your current plan does not include bypassing them, so the regular VPN may not connect.</string>
     <string name="lte_whitelist_warning_title">Allow-list mode not detected</string>
     <string name="lte_whitelist_warning_body">Your network currently has normal internet access. This server is intended for bypassing provider allow-list restrictions. Connect anyway?</string>
@@ -469,7 +467,7 @@
     <string name="diagnostics_running">Running connectivity tests…</string>
     <string name="diagnostics_report_title">Diagnostic Results</string>
     <string name="diagnostics_share">Share Report</string>
-    <string name="diagnostics_send_support">Send to Support</string>
+    <string name="diagnostics_send_support">Open Telegram chat</string>
 
     <string name="traffic_history_title">Traffic Usage History</string>
     <string name="traffic_history_empty">No recorded traffic history yet</string>
@@ -574,10 +572,8 @@
     <string name="referral_copy_btn">Copy Link</string>
 
     <string name="support_note_title">Encrypted Diagnostic Note</string>
-    <string name="support_note_desc">The report and the app log (with IP addresses and sites removed from the log) are encrypted on this device with AES-GCM. Share this one-time link with support:</string>
     <string name="support_note_export_btn">Encrypt to Note</string>
     <string name="support_note_share">Share Link</string>
-    <string name="support_note_open_support">Open support</string>
     <string name="profile_local_never_expires">No expiration</string>
     <string name="whitelist_map_title">Internet allowlist map</string>
     <string name="whitelist_map_description">Anonymous collection of allow-list data in your region.</string>
@@ -930,11 +926,11 @@
     <string name="diagnosis_protocol_provider">%2$s works better on %1$s right now.</string>
     <string name="diagnosis_vpn_unreachable">The VPN server cannot be reached from your network. Try the best server.</string>
     <string name="diagnosis_vpn_path_broken">The VPN is connected, but this server does not reach the internet. Switch to another one.</string>
-    <string name="diagnosis_service_down">%1$s is down for everyone right now: it is not the VPN.</string>
-    <string name="diagnosis_service_restricted">%1$s is restricted in Russia: it works through the VPN.</string>
-    <string name="diagnosis_service_operator">%1$s does not work for many people on %2$s right now: it works through the VPN.</string>
+    <string name="diagnosis_service_down">Monitoring shows a widespread problem with %1$s. Try again later.</string>
+    <string name="diagnosis_service_restricted">%1$s appears to be restricted on your network. Try connecting to the VPN.</string>
+    <string name="diagnosis_service_operator">Many users on %2$s report issues with %1$s. Try connecting to the VPN.</string>
     <string name="diagnosis_service_direct">%1$s does not open without the VPN. Turn the VPN on.</string>
-    <string name="diagnosis_service_via_vpn">%1$s works for others but not through this server. Switch to another one.</string>
+    <string name="diagnosis_service_via_vpn">%1$s did not respond while the VPN was on. Select the service below to check it separately.</string>
     <string name="diagnosis_all_ok_vpn_off">The internet works. If a site does not open, turn on the VPN.</string>
     <string name="diagnosis_all_ok">The internet and the VPN work. If something still fails, send the diagnostics to support.</string>
     <string name="diagnosis_action_retry">Check again</string>

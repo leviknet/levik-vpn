@@ -96,8 +96,6 @@
     <string name="server_ping_checking_short">…</string>
     <string name="server_ping_unavailable">Не удалось измерить пинг серверов. Оставлен предыдущий доступный сервер.</string>
     <string name="whitelist_active_banner">У вас сейчас активны белые списки — выберите сервер в категории «Белые списки».</string>
-    <string name="traffic_blocked_banner">Сервер «%1$s» подключается, но не пропускает трафик в этой сети — похоже, его блокирует оператор. Выберите другой сервер или доверьте выбор приложению.</string>
-    <string name="traffic_blocked_use_automatic">Выбирать автоматически</string>
     <string name="whitelist_plan_unsupported_banner">На мобильной сети обнаружены белые списки. Ваш текущий тариф не включает их обход, поэтому обычный VPN может не подключиться.</string>
     <string name="lte_whitelist_warning_title">Белые списки не обнаружены</string>
     <string name="lte_whitelist_warning_body">Сейчас у сети есть обычный доступ в интернет. Этот сервер предназначен для обхода белых списков оператора. Всё равно подключиться?</string>
@@ -469,7 +467,7 @@
     <string name="diagnostics_running">Выполняется проверка сервисов…</string>
     <string name="diagnostics_report_title">Результаты диагностики</string>
     <string name="diagnostics_share">Поделиться отчётом</string>
-    <string name="diagnostics_send_support">Отправить в поддержку</string>
+    <string name="diagnostics_send_support">Открыть чат в Telegram</string>
 
     <string name="traffic_history_title">История расхода трафика</string>
     <string name="traffic_history_empty">История трафика пока пуста</string>
@@ -574,10 +572,8 @@
     <string name="referral_copy_btn">Копировать ссылку</string>
 
     <string name="support_note_title">Зашифрованный отчет</string>
-    <string name="support_note_desc">Отчёт и журнал приложения (в журнале IP-адреса и сайты скрыты) зашифрованы на устройстве ключом AES-GCM. Передайте ссылку в поддержку:</string>
     <string name="support_note_export_btn">Зашифровать в заметку</string>
     <string name="support_note_share">Поделиться ссылкой</string>
-    <string name="support_note_open_support">Открыть поддержку</string>
     <string name="profile_local_never_expires">Бессрочно</string>
     <string name="whitelist_map_title">Карта белых списков</string>
     <string name="whitelist_map_description">Анонимный сбор данных о белых списках в вашем регионе.</string>
@@ -930,11 +926,11 @@
     <string name="diagnosis_protocol_provider">У %1$s сейчас лучше работает %2$s.</string>
     <string name="diagnosis_vpn_unreachable">Сервер VPN недоступен из вашей сети. Попробуйте лучший сервер.</string>
     <string name="diagnosis_vpn_path_broken">VPN подключён, но через этот сервер интернет не открывается. Переключитесь на другой.</string>
-    <string name="diagnosis_service_down">%1$s сейчас не работает у всех — это не VPN.</string>
-    <string name="diagnosis_service_restricted">%1$s ограничен в России: через VPN он работает.</string>
-    <string name="diagnosis_service_operator">%1$s сейчас не работает у многих на %2$s: через VPN он работает.</string>
+    <string name="diagnosis_service_down">Мониторинг показывает массовый сбой %1$s. Попробуйте позже.</string>
+    <string name="diagnosis_service_restricted">%1$s ограничен в вашей сети. Попробуйте подключить VPN.</string>
+    <string name="diagnosis_service_operator">У многих пользователей %2$s не открывается %1$s. Попробуйте подключить VPN.</string>
     <string name="diagnosis_service_direct">%1$s не открывается без VPN. Включите VPN.</string>
-    <string name="diagnosis_service_via_vpn">%1$s у других работает, а через этот сервер — нет. Переключитесь на другой.</string>
+    <string name="diagnosis_service_via_vpn">%1$s не ответил при включённом VPN. Выберите сервис ниже, чтобы проверить его отдельно.</string>
     <string name="diagnosis_all_ok_vpn_off">Интернет работает. Если сайт не открывается, включите VPN.</string>
     <string name="diagnosis_all_ok">Интернет и VPN работают. Если проблема осталась, отправьте диагностику в поддержку.</string>
     <string name="diagnosis_action_retry">Проверить снова</string>

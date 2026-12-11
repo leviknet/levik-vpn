@@ -1,6 +1,7 @@
 package com.leviknet.vpn.core.platform
 
 import kotlinx.serialization.Serializable
+import com.leviknet.vpn.core.network.serviceRouteId
 
 /**
  * "It's not the VPN, it's the internet", docs/app-platform.md "Diagnosis":
@@ -128,7 +129,8 @@ object DiagnosisPolicy {
             }
         }
         val failing = input.failingServices.map { slug ->
-            report?.services?.firstOrNull { it.slug == slug } ?: DiagnoseService(slug = slug, name = slug)
+            report?.services?.firstOrNull { it.slug == slug || it.slug == serviceRouteId(slug) }
+                ?: DiagnoseService(slug = slug, name = slug)
         }
         failing.firstOrNull { it.state == "outage" }?.let { service ->
             return DiagnosisVerdict(Verdict.SERVICE_DOWN_EVERYWHERE, VerdictAction.NONE, service = service.name)
@@ -146,7 +148,7 @@ object DiagnosisPolicy {
             return DiagnosisVerdict(Verdict.ALL_OK_VPN_OFF, VerdictAction.CONNECT)
         }
         failing.firstOrNull()?.let { service ->
-            return DiagnosisVerdict(Verdict.SERVICE_VIA_VPN, VerdictAction.BEST_SERVER, service = service.name)
+            return DiagnosisVerdict(Verdict.SERVICE_VIA_VPN, VerdictAction.NONE, service = service.name)
         }
         return DiagnosisVerdict(Verdict.ALL_OK, VerdictAction.SUPPORT)
     }

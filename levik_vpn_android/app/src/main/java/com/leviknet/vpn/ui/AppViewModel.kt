@@ -38,6 +38,10 @@ import com.leviknet.vpn.core.network.NetworkDiagnostics
 import com.leviknet.vpn.core.network.ServiceEndpoints
 import com.leviknet.vpn.core.network.SupportNoteClient
 import com.leviknet.vpn.core.network.supportNoteText
+import com.leviknet.vpn.core.network.ServiceResult
+import com.leviknet.vpn.core.network.serviceResult
+import com.leviknet.vpn.core.network.serviceRouteId
+import com.leviknet.vpn.core.network.WebsiteCheck
 import com.leviknet.vpn.core.network.SubscriptionSummary
 import com.leviknet.vpn.core.network.TrafficSummary
 import com.leviknet.vpn.core.network.WhitelistDetector
@@ -180,6 +184,8 @@ class AppViewModel(
     val serviceRoutesState = repository.serviceRouteState
     val serviceRouteExclusions = repository.serviceRouteExclusions
     val serviceRouteDetail = repository.serviceRouteDetail
+    val activeServiceRoutes = repository.activeServiceRoutes
+    val serviceRouteReceipt = repository.serviceRouteReceipt
 
     /** LevikDrop in the profile and files shared to the app (Direct builds). */
     val drop: com.leviknet.vpn.ui.drop.DropController? = appPlatform?.drop?.let { engine ->
@@ -193,6 +199,8 @@ class AppViewModel(
         }
     }
     private val supportNotes = SupportNoteClient()
+    private var diagnosticsJob: Job? = null
+    private var noteJob: Job? = null
     private var loginStartJob: Job? = null
     private var loginPollJob: Job? = null
     private var activationAuthorizationJob: Job? = null
@@ -254,7 +262,10 @@ class AppViewModel(
         }
         viewModelScope.launch {
             repository.session.collect { session ->
-                if (session == SessionStatus.SignedOut) yandexSetupJob?.cancel()
+                if (session == SessionStatus.SignedOut) {
+                    yandexSetupJob?.cancel()
+                    dismissDiagnostics()
+                }
                 if (session == SessionStatus.Authenticated) dismissExternalPairing()
                 mutableState.update { it.copy(session = session) }
             }
@@ -2242,6 +2253,15 @@ class AppViewModel(
         }
     }
 
+    fun openWebsiteSupport() {
+        if (BuildConfig.EXTERNAL_PURCHASES_ENABLED && appPlatform != null) {
+            openCabinet(CabinetTarget.SUPPORT)
+        } else {
+            // Same help destination as the existing reply notification, no purchase or login token.
+            viewModelScope.launch { effectChannel.send(AppEffect.OpenExternal(SupportNotificationManager.DEFAULT_SUPPORT_URL)) }
+        }
+    }
+
     fun openFreeProxyBot() {
         viewModelScope.launch {
             val link = repository.fetchFreeProxyLink()
@@ -3211,24 +3231,41 @@ class AppViewModel(
     }
 
     fun runDiagnostics() {
-        if (mutableState.value.runningDiagnostics) return
-        viewModelScope.launch {
-            mutableState.update { it.copy(runningDiagnostics = true, diagnosticReport = null, diagnosisVerdict = null) }
+        if (mutableState.value.runningDiagnostics || mutableState.value.isSharingNote) return
+        diagnosticsJob = viewModelScope.launch {
+            val initialVpn = vpnController.state.value
+            val initialNetwork = whitelistDetector?.directNetwork()
+            mutableState.update { it.copy(runningDiagnostics = true, diagnosticReport = null, diagnosisVerdict = null, noteCreationFailed = false, helpRequested = false,
+                serviceOutages = emptySet(), diagnosisStale = false) }
             // Direct builds only: Google Play builds keep the plain report.
             val network = appPlatform?.takeUnless { BuildConfig.IS_PLAY_DISTRIBUTION }?.let { platform ->
                 async { runCatching { platform.diagnosisNetwork() }.getOrNull() }
             }
             val report = NetworkDiagnostics.runDiagnostics(
-                vpnSnapshot = vpnController.state.value,
+                vpnSnapshot = initialVpn,
                 apiClient = apiClient,
                 sendTelemetry = settings.anonymousTelemetryEnabled.value,
                 telemetryStillAllowed = {
-                    !BuildConfig.IS_PLAY_DISTRIBUTION || settings.anonymousTelemetryEnabled.value
+                    settings.anonymousTelemetryEnabled.value
                 },
             )
-            val verdict = network?.await()?.let { (local, cellular, diagnose) -> diagnosisVerdict(report, local, cellular, diagnose) }
-            mutableState.update { it.copy(runningDiagnostics = false, diagnosticReport = report, diagnosisVerdict = verdict) }
+            val signals = network?.await()
+            val current = vpnController.state.value
+            val stale = initialVpn.ownerGeneration != current.ownerGeneration || initialVpn.serverId != current.serverId ||
+                initialVpn.state != current.state || initialNetwork != whitelistDetector?.directNetwork()
+            val verdict = signals?.takeUnless { stale }?.let { (local, cellular, diagnose) ->
+                diagnosisVerdict(report, local, cellular, diagnose)
+            }
+            val outages = signals?.third?.services.orEmpty().filter { it.state == "outage" }.map { serviceRouteId(it.slug) }.toSet()
+            mutableState.update { it.copy(runningDiagnostics = false, diagnosticReport = report,
+                diagnosisVerdict = verdict, serviceOutages = if (stale) emptySet() else outages, diagnosisStale = stale) }
         }
+    }
+
+    internal suspend fun checkOneSite(serviceId: String?, customHost: String): ServiceResult {
+        val before = whitelistDetector?.directNetwork()
+        val result = if (serviceId != null) NetworkDiagnostics.repeatCheck(serviceId) else WebsiteCheck.run(customHost)
+        return if (before == whitelistDetector?.directNetwork()) result else ServiceResult.UNKNOWN
     }
 
     /** "It's not the VPN": the device's checks and the website's view as one sentence (Direct builds). */
@@ -3256,8 +3293,8 @@ class AppViewModel(
                 serverCountry = server?.countryCode,
                 serverNodeId = server?.let(com.leviknet.vpn.core.platform.FavoriteNodes::nodeId),
                 protocol = server?.telemetryProtocol()?.wire,
-                failingServices = report.serviceChecks.filterNot { it.success }.map { it.id },
-                anyServiceWorks = report.serviceChecks.any { it.success },
+                failingServices = report.serviceChecks.filter { serviceResult(it.statusCode) == ServiceResult.NO_RESPONSE }.map { it.id },
+                anyServiceWorks = report.serviceChecks.any { it.statusCode != null },
                 report = diagnose,
                 nowMs = System.currentTimeMillis(),
             ),
@@ -3274,20 +3311,12 @@ class AppViewModel(
                     connectOrDisconnect()
                 }
             }
-            com.leviknet.vpn.core.platform.VerdictAction.BEST_SERVER -> {
-                dismissDiagnostics()
-                viewModelScope.launch {
-                    appPlatform?.useBestServer()
-                    if (vpnController.state.value.state in setOf(VpnConnectionState.DISCONNECTED, VpnConnectionState.ERROR)) {
-                        connectOrDisconnect()
-                    }
-                }
-            }
+            com.leviknet.vpn.core.platform.VerdictAction.BEST_SERVER,
             com.leviknet.vpn.core.platform.VerdictAction.MOBILE_SERVERS -> {
                 dismissDiagnostics()
                 selectTab(AppTab.SERVERS)
             }
-            com.leviknet.vpn.core.platform.VerdictAction.SUPPORT -> shareDiagnosticReportAsNote()
+            com.leviknet.vpn.core.platform.VerdictAction.SUPPORT -> openSupport()
             // Settings screens open from the UI, which has the context.
             com.leviknet.vpn.core.platform.VerdictAction.NETWORK_SETTINGS,
             com.leviknet.vpn.core.platform.VerdictAction.WIFI_SETTINGS,
@@ -3297,7 +3326,11 @@ class AppViewModel(
     }
 
     fun dismissDiagnostics() {
-        mutableState.update { it.copy(diagnosticReport = null, runningDiagnostics = false, diagnosisVerdict = null) }
+        diagnosticsJob?.cancel()
+        noteJob?.cancel()
+        if (vpnController.state.value.repair == com.leviknet.vpn.vpn.RepairState.TESTING) vpnController.cancelRepair()
+        mutableState.update { it.copy(diagnosticReport = null, runningDiagnostics = false, diagnosisVerdict = null,
+            serviceOutages = emptySet(), supportNoteUrl = null, isSharingNote = false, diagnosisStale = false, helpRequested = false) }
     }
 
     fun pauseVpn(minutes: Int) {
@@ -3441,24 +3474,23 @@ class AppViewModel(
 
     fun acceptInstalledAppsConsent() = settings.acceptInstalledAppsConsent()
 
-    fun shareDiagnosticReportAsNote() {
-        val report = mutableState.value.diagnosticReport ?: return
-        viewModelScope.launch {
-            mutableState.update { it.copy(isSharingNote = true) }
+    internal suspend fun supportPreview(summary: String, includeLog: Boolean): String =
+        if (!includeLog) summary else withContext(Dispatchers.IO) {
+            supportNoteText(summary, AppLogger.readDiskLog(MAX_SUPPORT_NOTE_BYTES))
+        }
+
+    internal fun shareDiagnosticReportAsNote(preview: String) {
+        if (mutableState.value.diagnosticReport == null || noteJob?.isActive == true ||
+            preview.isBlank() || preview.encodeToByteArray().size > MAX_SUPPORT_NOTE_BYTES) return
+        noteJob = viewModelScope.launch {
+            mutableState.update { it.copy(isSharingNote = true, noteCreationFailed = false) }
             try {
-                val verdict = mutableState.value.diagnosisVerdict
-                val summary = buildString {
-                    if (verdict != null) appendLine("Diagnosis: ${verdict.verdict} (${verdict.service ?: verdict.country ?: verdict.protocol ?: "-"})")
-                    append(report.toFormattedString())
-                }
-                val text = withContext(Dispatchers.IO) {
-                    supportNoteText(summary, AppLogger.readDiskLog(MAX_SUPPORT_NOTE_BYTES))
-                }
-                val noteUrl = supportNotes.create(text)
+                val noteUrl = supportNotes.create(preview)
                 mutableState.update { it.copy(supportNoteUrl = noteUrl, isSharingNote = false) }
-            } catch (e: Exception) {
-                AppLogger.e("AppViewModel", "Failed to share note", e)
-                mutableState.update { it.copy(isSharingNote = false, message = UiMessage.GENERIC_ERROR) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                mutableState.update { it.copy(isSharingNote = false, noteCreationFailed = true) }
             }
         }
     }
@@ -3519,6 +3551,13 @@ class AppViewModel(
 
     /** The website's "return to the app" page, for example after a payment. */
     private fun openAppTarget(target: OpenAppTarget) {
+        if (target == OpenAppTarget.SUPPORT) {
+            // Return to a live diagnosis without erasing the selected site or the report draft.
+            if (!mutableState.value.runningDiagnostics && mutableState.value.diagnosticReport == null) {
+                mutableState.update { it.copy(helpRequested = true) }
+            }
+            return
+        }
         selectTab(if (target == OpenAppTarget.HOME) AppTab.HOME else AppTab.PROFILE)
         if (mutableState.value.session != SessionStatus.Authenticated) return
         refreshSubscription(showErrors = false)
@@ -3815,6 +3854,9 @@ data class AppUiState(
     val serverFilter: ServerFilterType = ServerFilterType.ALL,
     val trafficHistory: List<DailyTraffic> = emptyList(),
     val diagnosticReport: DiagnosticReport? = null,
+    val helpRequested: Boolean = false,
+    val serviceOutages: Set<String> = emptySet(),
+    val diagnosisStale: Boolean = false,
     /** Direct builds: "it's not the VPN", docs/app-platform.md "Diagnosis". */
     val diagnosisVerdict: com.leviknet.vpn.core.platform.DiagnosisVerdict? = null,
     val runningDiagnostics: Boolean = false,
@@ -3826,6 +3868,7 @@ data class AppUiState(
     val purchaseLoading: Boolean = false,
     val subscriptionManagementOpen: Boolean = false,
     val isSharingNote: Boolean = false,
+    val noteCreationFailed: Boolean = false,
     val message: UiMessage? = null,
     val problem: AppProblem? = null,
     val announcements: List<AppAnnouncement> = emptyList(),

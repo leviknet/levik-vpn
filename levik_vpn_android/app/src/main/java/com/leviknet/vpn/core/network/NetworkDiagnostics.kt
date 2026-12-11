@@ -9,6 +9,7 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
@@ -34,6 +35,14 @@ data class DiagnosticReport(
     val serviceChecks: List<DiagnosticServiceCheck>,
     val timestamp: String,
 ) {
+    /** Deliberately omit the full IP, location, provider, model, raw URL and exception text. */
+    internal fun supportSummary(): String = buildString {
+        appendLine("Android · Levik VPN $appVersion")
+        appendLine(timestamp)
+        appendLine("VPN · $vpnState")
+        for (check in serviceChecks) appendLine("${check.name} · ${serviceResult(check.statusCode)}")
+    }
+
     fun toFormattedString(): String = buildString {
         appendLine("=== Levik VPN Diagnostic Report ===")
         appendLine("Time: $timestamp")
@@ -52,7 +61,7 @@ data class DiagnosticReport(
         appendLine("-----------------------------------")
         appendLine("Service Connectivity:")
         for (check in serviceChecks) {
-            val status = if (check.success) "OK (${check.latencyMs}ms)" else "FAIL (${check.error ?: "HTTP ${check.statusCode}"})"
+            val status = if (check.success) "OK (${check.latencyMs}ms)" else serviceResult(check.statusCode).name
             appendLine("- ${check.name}: $status")
         }
         appendLine("===================================")
@@ -154,6 +163,11 @@ object NetworkDiagnostics {
         report
     }
 
+    internal suspend fun repeatCheck(id: String): ServiceResult = withContext(Dispatchers.IO) {
+        val target = TARGET_SERVICES.firstOrNull { it.first == id } ?: return@withContext ServiceResult.UNKNOWN
+        serviceResult(checkService(target.first, target.second, target.third).statusCode)
+    }
+
     private fun checkService(id: String, name: String, targetUrl: String): DiagnosticServiceCheck {
         val started = System.currentTimeMillis()
         var connection: HttpURLConnection? = null
@@ -163,6 +177,9 @@ object NetworkDiagnostics {
                 connectTimeout = 4000
                 readTimeout = 4000
                 instanceFollowRedirects = true
+                useCaches = false
+                setRequestProperty("Cache-Control", "no-store")
+                setRequestProperty("Connection", "close")
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Android; LevikVPN)")
             }
@@ -172,11 +189,13 @@ object NetworkDiagnostics {
                 id = id,
                 name = name,
                 targetUrl = targetUrl,
-                success = code in 200..399,
+                success = serviceResult(code) == ServiceResult.ANSWERED,
                 latencyMs = elapsed,
                 statusCode = code,
             )
-        } catch (e: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
             DiagnosticServiceCheck(
                 id = id,
                 name = name,
@@ -184,7 +203,7 @@ object NetworkDiagnostics {
                 success = false,
                 latencyMs = null,
                 statusCode = null,
-                error = e.message ?: "Connection failed",
+                error = "Connection failed",
             )
         } finally {
             runCatching { connection?.disconnect() }

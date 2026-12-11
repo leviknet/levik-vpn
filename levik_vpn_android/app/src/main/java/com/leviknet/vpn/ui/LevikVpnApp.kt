@@ -147,6 +147,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.leviknet.vpn.BuildConfig
 import com.leviknet.vpn.R
 import com.leviknet.vpn.core.auth.ChallengeAuthorization
@@ -154,7 +155,6 @@ import com.leviknet.vpn.core.auth.DeepLinkRouter
 import com.leviknet.vpn.core.auth.ActivationCodeParser
 import com.leviknet.vpn.core.logger.LogEntry
 import com.leviknet.vpn.core.logger.AppLogger
-import com.leviknet.vpn.core.network.DiagnosticReport
 import com.leviknet.vpn.core.network.LevikStatusSnapshot
 import com.leviknet.vpn.core.network.MobileAccountResponse
 import com.leviknet.vpn.core.network.SubscriptionSummary
@@ -236,8 +236,6 @@ fun LevikVpnApp(viewModel: AppViewModel) {
     }
     val trafficHistoryShareTitle = stringResource(R.string.traffic_history_export_title)
     val logsShareTitle = stringResource(R.string.logs_viewer_title)
-    val supportNoteShareTitle = stringResource(R.string.support_note_title)
-    val diagnosticsShareTitle = stringResource(R.string.diagnostics_report_title)
 
     var showPauseDialog by remember { mutableStateOf(false) }
     var showAntiDpiDialog by remember { mutableStateOf(false) }
@@ -1387,31 +1385,9 @@ fun LevikVpnApp(viewModel: AppViewModel) {
         )
     }
 
-    state.supportNoteUrl?.let { noteUrl ->
-        SupportNoteDialog(
-            noteUrl = noteUrl,
-            onDismiss = viewModel::clearSupportNoteUrl,
-            onShare = { url ->
-                viewModel.shareText(supportNoteShareTitle, url)
-            },
-            onOpenSupport = viewModel::openSupport,
-        )
-    }
-
-    if (state.runningDiagnostics || state.diagnosticReport != null) {
-        DiagnosticsDialog(
-            running = state.runningDiagnostics,
-            report = state.diagnosticReport,
-            verdict = state.diagnosisVerdict,
-            onVerdictAction = viewModel::applyDiagnosisAction,
-            isSharingNote = state.isSharingNote,
-            onShare = { reportText ->
-                viewModel.shareText(diagnosticsShareTitle, reportText)
-            },
-            onSendSupport = viewModel::openSupport,
-            onShareSupportNote = viewModel::shareDiagnosticReportAsNote,
-            onDismiss = viewModel::dismissDiagnostics,
-        )
+    if (state.runningDiagnostics || state.diagnosticReport != null ||
+        (state.helpRequested && state.session == SessionStatus.Authenticated)) {
+        com.leviknet.vpn.ui.diagnosis.ConnectionHelpDialog(state, viewModel)
     }
 }
 
@@ -1494,11 +1470,18 @@ private fun LoginScreen(
 
     if (showTrialChoice) {
         var recommendation by remember { mutableStateOf(WhitelistMode.UNKNOWN) }
-        LaunchedEffect(Unit) {
-            // Read only the existing per-network cache while the choice is on screen.
-            while (true) {
-                recommendation = trialRecommendation()
-                kotlinx.coroutines.delay(1_000)
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(lifecycle) {
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                // Re-read the local cache only. Do not start a network probe or a background poll.
+                try {
+                    while (true) {
+                        recommendation = trialRecommendation()
+                        kotlinx.coroutines.delay(1_000)
+                    }
+                } finally {
+                    recommendation = WhitelistMode.UNKNOWN
+                }
             }
         }
         AlertDialog(
@@ -2570,7 +2553,8 @@ private fun HomeScreen(
                 state.vpn.internetCheck == InternetCheck.OFFLINE)) {
             Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (!BuildConfig.IS_PLAY_DISTRIBUTION) ConnectionRepair(state.vpn, state.automaticServer, onRepair, onServers)
-                if (check == InternetCheck.UNKNOWN || check == InternetCheck.OFFLINE || check == InternetCheck.BLOCKED) {
+                if (state.routingPreset != RoutingPreset.BLOCKED_ONLY &&
+                    (check == InternetCheck.UNKNOWN || check == InternetCheck.OFFLINE || check == InternetCheck.BLOCKED)) {
                     TextButton(onClick = onRecheckInternet) { Text(stringResource(R.string.internet_retry)) }
                 }
                 TextButton(onClick = onRunDiagnostics, enabled = !state.runningDiagnostics) {
@@ -7241,121 +7225,6 @@ private fun CustomRoutingDialog(
 }
 
 @Composable
-private fun DiagnosticsDialog(
-    running: Boolean,
-    report: DiagnosticReport?,
-    verdict: com.leviknet.vpn.core.platform.DiagnosisVerdict?,
-    onVerdictAction: (com.leviknet.vpn.core.platform.VerdictAction) -> Unit,
-    isSharingNote: Boolean,
-    onShare: (String) -> Unit,
-    onSendSupport: () -> Unit,
-    onShareSupportNote: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(stringResource(R.string.diagnostics_report_title), fontWeight = FontWeight.Bold) },
-        text = {
-            if (running || report == null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    CircularProgressIndicator()
-                    Spacer(Modifier.height(16.dp))
-                    Text(stringResource(R.string.diagnostics_running))
-                }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    verdict?.let { com.leviknet.vpn.ui.diagnosis.DiagnosisVerdictCard(it, onVerdictAction) }
-                    if (report.ipInfo != null) {
-                        Text(
-                            text = "IP: ${report.ipInfo.address} (${report.ipInfo.city.orEmpty()}, ${report.ipInfo.countryCode.orEmpty()})",
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text("ISP: ${report.ipInfo.provider.orEmpty()} (ASN: ${report.ipInfo.asn ?: "Unknown"})")
-                        Text(
-                            text = stringResource(if (report.ipInfo.isProtected) R.string.diagnostics_ip_protected else R.string.diagnostics_ip_direct),
-                            color = if (report.ipInfo.isProtected) LevikGreen else MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    } else {
-                        Text("External IP: Unknown", fontWeight = FontWeight.Bold)
-                    }
-                    Text("Server: ${report.serverName ?: "None"}")
-                    HorizontalDivider()
-                    Text("Services:", fontWeight = FontWeight.SemiBold)
-                    report.serviceChecks.forEach { check ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(check.name)
-                            Text(
-                                text = if (check.success) "✓ ${check.latencyMs}ms" else "✗ Failed",
-                                color = if (check.success) LevikGreen else MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            DialogActionsWithClose(onDismiss) {
-                if (!running && report != null) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = { onShare(report.toFormattedString()) },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = LevikDimensions.ButtonHeight),
-                        ) {
-                            Text(stringResource(R.string.diagnostics_share), fontWeight = FontWeight.SemiBold)
-                        }
-                        Button(
-                            onClick = onShareSupportNote,
-                            enabled = !isSharingNote,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = LevikDimensions.ButtonHeight),
-                        ) {
-                            if (isSharingNote) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text(stringResource(R.string.support_note_export_btn), fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                        Button(
-                            onClick = onSendSupport,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = LevikDimensions.ButtonHeight),
-                        ) {
-                            Text(stringResource(R.string.diagnostics_send_support), fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-        },
-    )
-}
-
-@Composable
 private fun PauseVpnDialog(
     onDismiss: () -> Unit,
     onPause: (Int) -> Unit,
@@ -7418,60 +7287,6 @@ private fun PauseVpnDialog(
                 modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
             ) {
                 Text(stringResource(R.string.cancel), fontWeight = FontWeight.SemiBold)
-            }
-        },
-    )
-}
-
-@Composable
-private fun SupportNoteDialog(
-    noteUrl: String,
-    onDismiss: () -> Unit,
-    onShare: (String) -> Unit,
-    onOpenSupport: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(stringResource(R.string.support_note_title), fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = stringResource(R.string.support_note_desc),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
-                    Text(
-                        text = noteUrl,
-                        modifier = Modifier.padding(12.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onOpenSupport,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
-            ) {
-                Text(stringResource(R.string.support_note_open_support), fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            OutlinedButton(
-                onClick = { onShare(noteUrl) },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
-            ) {
-                Text(stringResource(R.string.support_note_share), fontWeight = FontWeight.SemiBold)
             }
         },
     )

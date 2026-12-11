@@ -90,7 +90,7 @@ class AppRepository(
     private val _serviceRouteExclusions = MutableStateFlow(false)
     private val _serviceRouteDetail = MutableStateFlow<String?>(null)
     private var pendingServiceRoutes: CachedServiceRoutes? = null
-    private var lastServiceRouteReport: ServiceRouteReport? = null
+    private val lastServiceRouteReport = MutableStateFlow<ServiceRouteReport?>(null)
     private var serviceRouteSubscriptionId: String? = null
 
     val session: StateFlow<SessionStatus> = _session.asStateFlow()
@@ -99,6 +99,7 @@ class AppRepository(
     internal val revokedTunnelAccess = _revokedTunnelAccess.asSharedFlow()
     val serviceRouteState: StateFlow<String> = _serviceRouteState.asStateFlow()
     val activeServiceRoutes: StateFlow<ServiceRouteProfile?> = _activeServiceRoutes.asStateFlow()
+    val serviceRouteReceipt: StateFlow<ServiceRouteReport?> = lastServiceRouteReport.asStateFlow()
     val serviceRouteExclusions: StateFlow<Boolean> = _serviceRouteExclusions.asStateFlow()
     val serviceRouteDetail: StateFlow<String?> = _serviceRouteDetail.asStateFlow()
 
@@ -830,7 +831,7 @@ class AppRepository(
             if (serviceRouteSubscriptionId != profile.subscriptionId) {
                 serviceRouteSubscriptionId = profile.subscriptionId
                 pendingServiceRoutes = null
-                lastServiceRouteReport = null
+                lastServiceRouteReport.value = null
                 _activeServiceRoutes.value = null
                 _serviceRouteExclusions.value = false
             }
@@ -955,7 +956,7 @@ class AppRepository(
             _serviceRouteState.value = normalized.state
             _serviceRouteExclusions.value = normalized.detail == "app_exclusions_active"
             _serviceRouteDetail.value = normalized.detail
-            lastServiceRouteReport = normalized
+            lastServiceRouteReport.value = normalized
             normalized
         }
         requireCurrentSession(token)
@@ -963,7 +964,7 @@ class AppRepository(
     }
 
     suspend fun acknowledgeUnchangedServiceRoutes(policy: ServiceRouteProfile) {
-        val previous = lastServiceRouteReport?.takeIf { it.fingerprint == policy.fingerprint }
+        val previous = lastServiceRouteReport.value?.takeIf { it.fingerprint == policy.fingerprint }
         reportServiceRoutes(previous?.copy(revision = policy.revision)
             ?: ServiceRouteReport(policy.revision, policy.fingerprint, "applied", emptyList()))
     }
@@ -1168,7 +1169,7 @@ class AppRepository(
     private fun clearServiceRoutesBlocking() {
         secureStore.remove(SecureFileStore.SERVICE_ROUTES)
         pendingServiceRoutes = null
-        lastServiceRouteReport = null
+        lastServiceRouteReport.value = null
         serviceRouteSubscriptionId = null
         _activeServiceRoutes.value = null
         _serviceRouteState.value = "disabled"
