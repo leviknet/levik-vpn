@@ -34,7 +34,12 @@ internal class HotSwitchMainOwner(
 
     init { require(initialId in candidates && candidates.size <= SmartRouteSelection.MAX_CANDIDATES) }
 
-    suspend fun select(targetId: String, canCommit: suspend () -> Boolean, proven: Boolean = false): Result {
+    suspend fun select(
+        targetId: String,
+        canCommit: suspend () -> Boolean,
+        proven: Boolean = false,
+        verifyTraffic: (suspend () -> Boolean)? = null,
+    ): Result {
         if (targetId !in candidates) return Result(Outcome.UNSUPPORTED, currentId)
         val intent = epoch.get()
         val request = currentCoroutineContext()[Job]
@@ -70,6 +75,12 @@ internal class HotSwitchMainOwner(
                     }
                 }
                 if (!permitted()) throw CancellationException("Main selection cancelled")
+                // A manual repair must prove the replacement through the live tunnel BEFORE
+                // publishing it. A failed or cancelled check uses the same guarded compensation.
+                if (verifyTraffic != null) {
+                    check(withTimeoutOrNull(VERIFY_MS) { verifyTraffic() } == true) { "Traffic not confirmed" }
+                    if (!permitted()) throw CancellationException("Repair cancelled")
+                }
                 currentId = targetId; certain = true; confirmed(targetId)
                 Result(Outcome.APPLIED, targetId)
             } catch (error: Exception) {
@@ -104,6 +115,7 @@ internal class HotSwitchMainOwner(
     private companion object {
         const val PREFLIGHT_MS = 15_000L
         const val INSTALL_MS = 15_000L
+        const val VERIFY_MS = 12_000L
         const val COMPENSATION_MS = 12_000L
     }
 }

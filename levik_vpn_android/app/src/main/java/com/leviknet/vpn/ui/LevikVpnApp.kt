@@ -186,6 +186,11 @@ import com.leviknet.vpn.vpn.VpnFailure
 import com.leviknet.vpn.vpn.EXTERNAL_AUTO_ID
 import com.leviknet.vpn.vpn.ExternalPoolProgress
 import com.leviknet.vpn.vpn.VpnSnapshot
+import com.leviknet.vpn.vpn.InternetCheck
+import com.leviknet.vpn.vpn.connectionCheck
+import com.leviknet.vpn.vpn.title
+import com.leviknet.vpn.ui.diagnosis.ConnectionRepair
+import com.leviknet.vpn.ui.diagnosis.RepairAction
 import com.leviknet.vpn.vpn.HotSwitchPhase
 import com.leviknet.vpn.vpn.countryFlag
 import com.leviknet.vpn.vpn.SmartSwitchReason
@@ -344,6 +349,8 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                     onQrLogin = { showQrLoginChoice = true },
                     onReceiveInternet = { showSharing = true },
                     onDeviceTrial = viewModel::activateDeviceTrial,
+                    trialUsed = state.deviceTrialUsed,
+                    trialRecommendation = viewModel::trialRecommendation,
                     onLteTrial = viewModel::activateLteTrial,
                     onFreeProxy = viewModel::openFreeProxyBot,
                     onOpenAgain = viewModel::openLoginUriAgain,
@@ -396,6 +403,8 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                     onSearchQueryChanged = viewModel::setServerSearchQuery,
                     onServerFilterChanged = viewModel::setServerFilter,
                     onRunDiagnostics = viewModel::runDiagnostics,
+                    onRecheckInternet = viewModel::recheckInternet,
+                    onRepair = viewModel::repairConnection,
                     onAnalyzeAppTraffic = {
                         if (viewModel.hasInstalledAppsConsent()) {
                             viewModel.loadPerAppTraffic(context.packageManager, context)
@@ -1454,6 +1463,8 @@ private fun LoginScreen(
     onQrLogin: () -> Unit,
     onReceiveInternet: () -> Unit,
     onDeviceTrial: () -> Unit,
+    trialUsed: Boolean,
+    trialRecommendation: () -> WhitelistMode,
     onLteTrial: () -> Unit,
     onFreeProxy: () -> Unit,
     onOpenAgain: () -> Unit,
@@ -1482,6 +1493,14 @@ private fun LoginScreen(
     }
 
     if (showTrialChoice) {
+        var recommendation by remember { mutableStateOf(WhitelistMode.UNKNOWN) }
+        LaunchedEffect(Unit) {
+            // Read only the existing per-network cache while the choice is on screen.
+            while (true) {
+                recommendation = trialRecommendation()
+                kotlinx.coroutines.delay(1_000)
+            }
+        }
         AlertDialog(
             onDismissRequest = { showTrialChoice = false },
             title = { Text(stringResource(R.string.trial_choice_title)) },
@@ -1494,31 +1513,36 @@ private fun LoginScreen(
                         text = stringResource(R.string.trial_choice_description),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    OutlinedButton(
-                        onClick = {
-                            showTrialChoice = false
-                            onDeviceTrial()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_shield),
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                stringResource(R.string.trial_regular_title),
-                                fontWeight = FontWeight.SemiBold,
+                    if (trialUsed) {
+                        Text(stringResource(R.string.trial_device_already_used))
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                showTrialChoice = false
+                                onDeviceTrial()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_shield),
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp),
                             )
-                            Text(
-                                stringResource(R.string.trial_regular_description),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.trial_regular_title),
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (recommendation == WhitelistMode.INACTIVE) Text(stringResource(R.string.trial_recommend_regular))
+                                Text(
+                                    stringResource(R.string.trial_regular_description),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                     OutlinedButton(
@@ -1541,6 +1565,7 @@ private fun LoginScreen(
                                 stringResource(R.string.trial_lte_title),
                                 fontWeight = FontWeight.SemiBold,
                             )
+                            if (recommendation == WhitelistMode.ACTIVE) Text(stringResource(R.string.trial_recommend_lte))
                             Text(
                                 stringResource(R.string.trial_lte_description),
                                 style = MaterialTheme.typography.bodySmall,
@@ -1902,6 +1927,8 @@ private fun MainContent(
     onSearchQueryChanged: (String) -> Unit,
     onServerFilterChanged: (ServerFilterType) -> Unit,
     onRunDiagnostics: () -> Unit,
+    onRecheckInternet: () -> Unit,
+    onRepair: (RepairAction) -> Unit,
     onAnalyzeAppTraffic: () -> Unit,
     onResetPerAppTrafficBaseline: () -> Unit,
     onClearTrafficHistory: () -> Unit,
@@ -1973,6 +2000,9 @@ private fun MainContent(
             AppTab.HOME -> HomeScreen(
                 modifier = contentModifier,
                 state = state,
+                onRunDiagnostics = onRunDiagnostics,
+                onRecheckInternet = onRecheckInternet,
+                onRepair = onRepair,
                 onConnect = onConnect,
                 onReconnectAll = onReconnectAll,
                 onTrial = onTrial,
@@ -1981,7 +2011,6 @@ private fun MainContent(
                 onProfile = { onTabSelected(AppTab.PROFILE) },
                 onServers = { onTabSelected(AppTab.SERVERS) },
                 onOpenRoutingPreset = onOpenRoutingPreset,
-                onAutomaticServer = onAutomaticServer,
                 onDismissAnnouncement = onDismissAnnouncement,
                 onOpenAnnouncementLink = onOpenAnnouncementLink,
                 batteryHint = batteryHint,
@@ -2363,6 +2392,9 @@ private fun AnnouncementBanner(
 
 @Composable
 private fun HomeScreen(
+    onRunDiagnostics: () -> Unit,
+    onRecheckInternet: () -> Unit,
+    onRepair: (RepairAction) -> Unit,
     modifier: Modifier,
     state: AppUiState,
     onConnect: () -> Unit,
@@ -2373,7 +2405,6 @@ private fun HomeScreen(
     onProfile: () -> Unit,
     onServers: () -> Unit,
     onOpenRoutingPreset: () -> Unit,
-    onAutomaticServer: () -> Unit,
     onDismissAnnouncement: (String) -> Unit,
     onOpenAnnouncementLink: (String) -> Unit,
     batteryHint: @Composable () -> Unit,
@@ -2406,7 +2437,7 @@ private fun HomeScreen(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BrandTitle(isConnected = isConnected)
+            BrandTitle(isConnected = isConnected && state.vpn.connectionCheck()?.title == null)
             Spacer(Modifier.weight(1f))
             Surface(
                 onClick = onProfile,
@@ -2471,29 +2502,6 @@ private fun HomeScreen(
                 }
             }
         }
-        val blockedServerName = state.vpn.serverName
-        if (isConnected && !state.automaticServer && blockedServerName != null &&
-            state.vpn.trafficBlockedServerId != null && state.vpn.trafficBlockedServerId == state.vpn.serverId
-        ) {
-            Spacer(Modifier.height(12.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.errorContainer,
-            ) {
-                Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 2.dp)) {
-                    Text(
-                        text = stringResource(R.string.traffic_blocked_banner, blockedServerName),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                    )
-                    TextButton(onClick = onAutomaticServer, modifier = Modifier.align(Alignment.End)) {
-                        Text(stringResource(R.string.traffic_blocked_use_automatic))
-                    }
-                }
-            }
-        }
         val gameStatus = state.gameStatus
         if (isConnected && state.vpn.engine == TunnelEngineKind.LEVIK_GAME && gameStatus != null) {
             Spacer(Modifier.height(12.dp))
@@ -2542,6 +2550,36 @@ private fun HomeScreen(
             sharingChip()
         }
 
+        // Central Power Button with Glowing Ring and Status
+        Spacer(Modifier.height(28.dp))
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            PowerButton(
+                vpn = state.vpn,
+                busy = state.refreshing,
+                trialReady = state.trialReady,
+                onClick = onConnect,
+            )
+        }
+
+        val check = state.vpn.connectionCheck()
+        if (state.vpn.engine != TunnelEngineKind.LEVIK_GAME && !state.refreshing &&
+            (isConnected || state.vpn.state == VpnConnectionState.ERROR || state.vpn.state == VpnConnectionState.LOCKDOWN ||
+                state.vpn.internetCheck == InternetCheck.OFFLINE)) {
+            Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (!BuildConfig.IS_PLAY_DISTRIBUTION) ConnectionRepair(state.vpn, state.automaticServer, onRepair, onServers)
+                if (check == InternetCheck.UNKNOWN || check == InternetCheck.OFFLINE || check == InternetCheck.BLOCKED) {
+                    TextButton(onClick = onRecheckInternet) { Text(stringResource(R.string.internet_retry)) }
+                }
+                TextButton(onClick = onRunDiagnostics, enabled = !state.runningDiagnostics) {
+                    Text(stringResource(if (check == InternetCheck.VERIFIED || check == InternetCheck.CHECKING)
+                        R.string.internet_check else R.string.internet_help))
+                }
+            }
+        }
+
         if (trialAvailable) {
             Spacer(Modifier.height(22.dp))
             ElevatedCard(
@@ -2586,19 +2624,6 @@ private fun HomeScreen(
                     }
                 }
             }
-        }
-
-        // Central Power Button with Glowing Ring and Status
-        Spacer(Modifier.height(28.dp))
-        Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.Center,
-        ) {
-            PowerButton(
-                vpn = state.vpn,
-                busy = state.refreshing,
-                onClick = onConnect,
-            )
         }
 
         // Action Button (Pause / Resume)
@@ -2823,6 +2848,7 @@ private fun SignalBarsIndicator(
 private fun PowerButton(
     vpn: VpnSnapshot,
     busy: Boolean,
+    trialReady: Boolean,
     onClick: () -> Unit,
 ) {
     val isConnected = vpn.state == VpnConnectionState.CONNECTED
@@ -2835,8 +2861,12 @@ private fun PowerButton(
     val isError = vpn.state in setOf(VpnConnectionState.ERROR, VpnConnectionState.LOCKDOWN)
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
-    val localizedState = vpn.state.localized()
+    val check = if (vpn.state == VpnConnectionState.RECONNECTING && vpn.internetCheck == InternetCheck.OFFLINE)
+        InternetCheck.OFFLINE else vpn.connectionCheck()
+    val localizedState = check?.title?.let { stringResource(it) } ?: vpn.state.localized()
+    val impaired = check == InternetCheck.BLOCKED || check == InternetCheck.OFFLINE
     val primaryAccent = when {
+        impaired -> MaterialTheme.colorScheme.error
         isConnected -> if (isDark) LevikBrightBlue else LevikBlue
         isPaused -> if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
         isError -> MaterialTheme.colorScheme.error
@@ -2894,7 +2924,9 @@ private fun PowerButton(
                     )
                     .border(
                         width = if (isConnected) 2.5.dp else 1.5.dp,
-                        brush = if (isConnected) {
+                        brush = if (impaired) {
+                            Brush.linearGradient(listOf(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.errorContainer))
+                        } else if (isConnected) {
                             if (isDark) {
                                 Brush.sweepGradient(
                                     listOf(
@@ -2983,7 +3015,7 @@ private fun PowerButton(
             }
 
             // Shield check badge at bottom center of the circular border
-            if (isConnected) {
+            if (isConnected && check?.title == null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -3008,13 +3040,20 @@ private fun PowerButton(
         // Status title & subtitle
         val statusTitle = when {
             vpn.externalPoolProgress != null -> stringResource(R.string.external_pool_checking)
+            check?.title != null -> localizedState
+            check == InternetCheck.VERIFIED -> listOfNotNull(
+                stringResource(R.string.status_connected), localizedCountryName(vpn.serverCountryCode),
+            ).joinToString(" · ")
             isConnected -> stringResource(R.string.status_connected)
             isTransitioning -> stringResource(R.string.status_connecting)
             isPaused -> stringResource(R.string.status_paused, "")
             isError -> stringResource(R.string.status_error)
+            trialReady -> stringResource(R.string.trial_ready)
             else -> stringResource(R.string.status_disconnected)
         }
         val statusTitleColor = when {
+            impaired -> MaterialTheme.colorScheme.error
+            check?.title != null -> MaterialTheme.colorScheme.onSurface
             isConnected -> if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
             isPaused -> if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
             isError -> MaterialTheme.colorScheme.error
@@ -3026,6 +3065,9 @@ private fun PowerButton(
             isConnected && !vpn.mainSelectionCertain && vpn.hotSwitch?.phase == HotSwitchPhase.PREPARING ->
                 stringResource(R.string.hot_switch_preparing_unknown_desc)
             isConnected && !vpn.mainSelectionCertain -> stringResource(R.string.hot_switch_uncertain_desc)
+            check == InternetCheck.VERIFIED -> stringResource(R.string.internet_verified)
+            check == InternetCheck.OFFLINE -> stringResource(R.string.internet_network_hint)
+            check?.title != null -> stringResource(R.string.internet_still_on)
             isConnected -> stringResource(R.string.status_connected_desc)
             isTransitioning -> stringResource(
                 if (vpn.state == VpnConnectionState.STOPPING) R.string.status_stopping_desc else R.string.status_connecting_cancel_desc,

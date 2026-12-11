@@ -161,6 +161,10 @@ class AppSettings(context: Context) {
 
     private val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
 
+    var deviceTrialUsed: Boolean
+        get() = preferences.getBoolean("device_trial_used", false)
+        set(value) = preferences.edit().putBoolean("device_trial_used", value).apply()
+
     var notificationPermissionPrompted: Boolean
         get() = preferences.getBoolean("notification_permission_prompted", false)
         set(value) = preferences.edit { putBoolean("notification_permission_prompted", value) }

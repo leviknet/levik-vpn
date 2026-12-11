@@ -1,0 +1,16 @@
+<resources>
+    <string name="internet_checking">Checking internet…</string>
+    <string name="internet_unknown">VPN is on. Connection not verified</string>
+    <string name="internet_blocked">VPN is on but traffic is not getting through</string>
+    <string name="internet_offline">No internet connection</string>
+    <string name="internet_network_hint">Check Wi-Fi or mobile data</string>
+    <string name="internet_still_on">Tap the power button to disconnect</string>
+    <string name="internet_verified">Internet works through the VPN</string>
+    <string name="internet_retry">Check again</string>
+    <string name="internet_help">Fix connection</string>
+    <string name="internet_check">Check connection</string>
+    <string name="trial_device_already_used">The regular trial has already been used on this phone. Sign in to check mobile trial availability.</string>
+    <string name="trial_recommend_regular">Recommended · no restrictions detected on this network</string>
+    <string name="trial_recommend_lte">Recommended · your network appears to restrict access</string>
+    <string name="trial_ready">Connect</string>
+</resources>

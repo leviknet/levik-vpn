@@ -1,5 +1,7 @@
 package com.leviknet.vpn.vpn
 
+import com.leviknet.vpn.R
+
 import com.leviknet.vpn.core.network.WhitelistMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +30,19 @@ enum class VpnFailure {
 }
 
 enum class HotSwitchPhase { PREPARING, APPLIED, FAILED, UNCERTAIN }
+
+/** Separate from the lifecycle: the power button must still be able to stop a running core. */
+enum class InternetCheck { UNKNOWN, CHECKING, VERIFIED, BLOCKED, OFFLINE }
+
+enum class RepairState { TESTING, RESTORED, FAILED, NO_ALTERNATIVE, UNCONFIRMED, CANCELLED, SAVED }
+
+internal val InternetCheck.title: Int? get() = when (this) {
+    InternetCheck.CHECKING -> R.string.internet_checking
+    InternetCheck.UNKNOWN -> R.string.internet_unknown
+    InternetCheck.VERIFIED -> null
+    InternetCheck.BLOCKED -> R.string.internet_blocked
+    InternetCheck.OFFLINE -> R.string.internet_offline
+}
 
 data class HotSwitchSnapshot(
     val phase: HotSwitchPhase,
@@ -62,9 +77,25 @@ data class VpnSnapshot(
     val hotSwitchServerIds: Set<String> = emptySet(),
     /** The server the user chose sends but carries no traffic on this network: likely blocked by the operator. */
     val trafficBlockedServerId: String? = null,
+    val internetCheck: InternetCheck = InternetCheck.UNKNOWN,
+    val repair: RepairState? = null,
     internal val serviceRouteFingerprint: String? = null,
     internal val ownerGeneration: Long = 0,
     internal val ownerActive: Boolean = false,
+)
+
+internal fun VpnSnapshot.connectionCheck(): InternetCheck? = when {
+    state != VpnConnectionState.CONNECTED || engine == TunnelEngineKind.LEVIK_GAME -> null
+    !mainSelectionCertain -> InternetCheck.UNKNOWN
+    repair == RepairState.TESTING -> InternetCheck.CHECKING
+    hotSwitch?.phase == HotSwitchPhase.PREPARING -> InternetCheck.CHECKING
+    trafficBlockedServerId != null && trafficBlockedServerId == serverId -> InternetCheck.BLOCKED
+    else -> internetCheck
+}
+
+internal fun VpnSnapshot.checked(check: InternetCheck): VpnSnapshot = copy(
+    internetCheck = check,
+    trafficBlockedServerId = serverId.takeIf { check == InternetCheck.BLOCKED },
 )
 
 object VpnStateStore {

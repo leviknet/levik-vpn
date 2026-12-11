@@ -762,7 +762,7 @@ class AppPlatform(
      * The best server of the same kind outside maintenance: Smart Auto for
      * regular servers, the fastest answering one for mobile servers.
      */
-    private suspend fun fastestOfKind(
+    internal suspend fun fastestOfKind(
         current: TunnelServer,
         servers: List<TunnelServer>,
         nowMs: Long,

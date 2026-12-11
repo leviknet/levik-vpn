@@ -42,6 +42,7 @@ import com.leviknet.vpn.core.network.SubscriptionSummary
 import com.leviknet.vpn.core.network.TrafficSummary
 import com.leviknet.vpn.core.network.WhitelistDetector
 import com.leviknet.vpn.core.network.WhitelistMode
+import com.leviknet.vpn.ui.diagnosis.RepairAction
 import com.leviknet.vpn.data.AntiDpiPreset
 import com.leviknet.vpn.data.AppRepository
 import com.leviknet.vpn.data.AppSettings
@@ -154,7 +155,9 @@ class AppViewModel(
     private val appCatalog: StateFlow<AppCatalog?>? = null,
     private val adBlockCatalogAvailable: kotlinx.coroutines.flow.Flow<Boolean>? = null,
 ) : ViewModel() {
-    private val mutableState = MutableStateFlow(AppUiState(yandexSupported = repository.supportsYandex()))
+    private val mutableState = MutableStateFlow(AppUiState(
+        yandexSupported = repository.supportsYandex(), deviceTrialUsed = settings.deviceTrialUsed,
+    ))
     private val updateWelcome = appContext?.let(::UpdateWelcomeStore)
     private val effectChannel = Channel<AppEffect>(Channel.BUFFERED)
 
@@ -803,7 +806,19 @@ class AppViewModel(
         }
     }
 
-    fun activateDeviceTrial() = beginOnboarding(OnboardingAction.DEVICE_TRIAL)
+    fun trialRecommendation(): WhitelistMode {
+        val detector = whitelistDetector ?: return WhitelistMode.UNKNOWN
+        return detector.directNetwork()?.let(detector::cachedMode) ?: WhitelistMode.UNKNOWN
+    }
+
+    fun activateDeviceTrial() {
+        if (!settings.deviceTrialUsed) beginOnboarding(OnboardingAction.DEVICE_TRIAL)
+    }
+
+    private fun markDeviceTrialUsed() {
+        settings.deviceTrialUsed = true
+        mutableState.update { it.copy(deviceTrialUsed = true) }
+    }
 
     fun activateLteTrial() {
         if (mutableState.value.session == SessionStatus.Authenticated) {
@@ -881,6 +896,7 @@ class AppViewModel(
             mutableState.update { it.copy(login = LoginUiState.Loading, message = null) }
             try {
                 val account = repository.activateDeviceTrial()
+                markDeviceTrialUsed()
                 val profile = reconcileAuthenticatedProfile(
                     account = account,
                     hadCachedProfile = false,
@@ -889,10 +905,11 @@ class AppViewModel(
                 if (profile != null && settings.automaticServer.value) {
                     selectBestServer(profile)
                 }
-                mutableState.update { it.copy(login = LoginUiState.Idle) }
+                mutableState.update { it.copy(login = LoginUiState.Idle, trialReady = profile != null) }
                 pendingOnboardingAction = null
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
+                if (error is ApiException.Rejected && error.code == "trial_already_used") markDeviceTrialUsed()
                 mutableState.update {
                     it.copy(login = LoginUiState.Idle, problem = error.toAppProblem(ProblemOperation.LOGIN))
                 }
@@ -915,7 +932,7 @@ class AppViewModel(
                 if (profile != null && settings.automaticServer.value) {
                     selectBestServer(profile)
                 }
-                mutableState.update { it.copy(login = LoginUiState.Idle) }
+                mutableState.update { it.copy(login = LoginUiState.Idle, trialReady = profile != null) }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 mutableState.update {
@@ -1216,6 +1233,7 @@ class AppViewModel(
                 current.liveSpeedHistory
             }
             val withVpn = current.copy(
+                trialReady = current.trialReady && vpn.state == VpnConnectionState.DISCONNECTED,
                 problem = if (vpn.failure != null &&
                     (current.vpn.failure != vpn.failure || current.vpn.state != vpn.state)
                 ) vpn.failure.asProblem() else current.problem,
@@ -2298,7 +2316,8 @@ class AppViewModel(
                 }
                 LoginPollResult.Authenticated -> {
                     val hadCachedProfile = mutableState.value.profile != null
-                    val account = if (activateLteTrialAfterLogin) {
+                    val trialAllowed = activateLteTrialAfterLogin && repository.account.value?.trial?.eligible != false
+                    val account = if (trialAllowed) {
                         repository.activateMobileTrial()
                     } else {
                         repository.account.value
@@ -2310,7 +2329,10 @@ class AppViewModel(
                             forceProfileRefresh = true,
                         )
                     }
-                    mutableState.update { it.copy(login = LoginUiState.Idle, message = null) }
+                    mutableState.update { it.copy(login = LoginUiState.Idle, message = null,
+                        trialReady = trialAllowed && it.profile != null,
+                        problem = if (activateLteTrialAfterLogin && !trialAllowed)
+                            AppProblem(ProblemReason.TRIAL) else it.problem) }
                     pendingOnboardingAction = null
                     return
                 }
@@ -3180,6 +3202,14 @@ class AppViewModel(
         mutableState.update { it.copy(message = UiMessage.TRAFFIC_HISTORY_EXPORTED) }
     }
 
+    fun recheckInternet() = vpnController.recheckInternet()
+
+    fun repairConnection(action: RepairAction) = when (action) {
+        RepairAction.START -> vpnController.repairInternet()
+        RepairAction.CANCEL -> vpnController.cancelRepair()
+        RepairAction.KEEP -> vpnController.keepRepair()
+    }
+
     fun runDiagnostics() {
         if (mutableState.value.runningDiagnostics) return
         viewModelScope.launch {
@@ -3736,6 +3766,8 @@ data class AppUiState(
     val showLteWhitelistWarning: Boolean = false,
     val showAllowlistRequiredWarning: Boolean = false,
     val whitelistMode: WhitelistMode = WhitelistMode.UNKNOWN,
+    val deviceTrialUsed: Boolean = false,
+    val trialReady: Boolean = false,
     val routingPreset: RoutingPreset = RoutingPreset.BYPASS_RU,
     val advancedMode: Boolean = false,
     val bypassRussianTraffic: Boolean = true,

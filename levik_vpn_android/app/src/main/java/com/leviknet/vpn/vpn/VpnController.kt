@@ -86,6 +86,24 @@ class VpnController(
             .setAction(LevikVpnService.ACTION_AUTOMATIC_SELECTION))
     }
 
+    fun recheckInternet() {
+        requestCheck(LevikVpnService.ACTION_RECHECK)
+    }
+
+    fun repairInternet() = requestCheck(LevikVpnService.ACTION_REPAIR)
+    fun cancelRepair() = requestCheck(LevikVpnService.ACTION_CANCEL_REPAIR)
+    fun keepRepair() = requestCheck(LevikVpnService.ACTION_KEEP_REPAIR)
+
+    private fun requestCheck(action: String) {
+        val snapshot = state.value
+        if (snapshot.connectionCheck() == null) return
+        context.startService(Intent(context, LevikVpnService::class.java)
+            .setAction(action)
+            .putExtra(LevikVpnService.EXTRA_SERVER_ID, snapshot.serverId)
+            .putExtra(LevikVpnService.EXTRA_SUBSCRIPTION_ID, snapshot.subscriptionId)
+            .putExtra(LevikVpnService.EXTRA_CORE_OWNER, snapshot.ownerGeneration))
+    }
+
     fun pause(durationMinutes: Int) {
         ContextCompat.startForegroundService(
             context,

@@ -1,0 +1,11 @@
+<resources>
+    <string name="repair_try">Try another server</string>
+    <string name="repair_confirm">Try one other regular VPN server and check internet access. This keeps your mode and saved preferences. If the check fails we will try to restore the previous server.</string>
+    <string name="repair_testing">Checking another VPN server…</string>
+    <string name="repair_success">Switched servers and verified internet access.</string>
+    <string name="repair_keep">Remember this server</string>
+    <string name="repair_saved">Server choice saved</string>
+    <string name="repair_unconfirmed">The active route could not be verified. Check your connection again.</string>
+    <string name="repair_failed">The alternative did not pass the check. The original server is selected.</string>
+    <string name="repair_no_alternative">No alternative is available for a temporary switch. You can choose a server manually.</string>
+</resources>

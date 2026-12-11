@@ -1,0 +1,16 @@
+<resources>
+    <string name="internet_checking">Проверяем интернет…</string>
+    <string name="internet_unknown">VPN включён. Связь пока не проверена</string>
+    <string name="internet_blocked">VPN включён, интернет через него не проходит</string>
+    <string name="internet_offline">Нет подключения к интернету</string>
+    <string name="internet_network_hint">Проверьте Wi-Fi или мобильную сеть</string>
+    <string name="internet_still_on">Чтобы отключить VPN, нажмите кнопку питания</string>
+    <string name="internet_verified">Интернет через VPN работает</string>
+    <string name="internet_retry">Проверить ещё раз</string>
+    <string name="internet_help">Починить подключение</string>
+    <string name="internet_check">Проверить подключение</string>
+    <string name="trial_device_already_used">Пробный доступ к обычному VPN на этом телефоне уже использован. Войдите, чтобы проверить доступность мобильного тарифа.</string>
+    <string name="trial_recommend_regular">Рекомендуем для этой сети. Ограничений не обнаружено</string>
+    <string name="trial_recommend_lte">Рекомендуем для этой сети. Обнаружены ограничения</string>
+    <string name="trial_ready">Подключить</string>
+</resources>

@@ -1,0 +1,11 @@
+<resources>
+    <string name="repair_try">Подобрать другой сервер</string>
+    <string name="repair_confirm">Попробуем другой обычный VPN-сервер и проверим интернет. Режим и сохранённые настройки останутся прежними. Если проверка не пройдёт, попробуем вернуть исходный сервер.</string>
+    <string name="repair_testing">Проверяем другой VPN-сервер…</string>
+    <string name="repair_success">Сменили сервер и проверили доступ к интернету.</string>
+    <string name="repair_keep">Запомнить этот сервер</string>
+    <string name="repair_saved">Выбор сервера сохранён</string>
+    <string name="repair_unconfirmed">Не удалось подтвердить текущий маршрут. Проверьте соединение ещё раз.</string>
+    <string name="repair_failed">Другой сервер не прошёл проверку. Выбран исходный сервер.</string>
+    <string name="repair_no_alternative">Нет подходящего сервера для временного переключения. Вы можете выбрать сервер вручную.</string>
+</resources>
