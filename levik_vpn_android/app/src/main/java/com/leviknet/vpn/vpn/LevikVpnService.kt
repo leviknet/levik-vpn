@@ -640,17 +640,37 @@ class LevikVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: ACTION_CONNECT
+        if (action == ACTION_SWITCH_SERVER && intent?.hasExtra(EXTRA_MEASURED_REVISION) == true) {
+            // Repeat the guard at delivery. OFF, handover, another selection or a newer
+            // profile can invalidate an otherwise valid measurement queued by AppPlatform.
+            val snapshot = VpnStateStore.state.value
+            val targetId = intent.getStringExtra(EXTRA_SERVER_ID)
+            val profile = container.repository.tunnelProfile.value
+            val target = profile?.servers?.firstOrNull { it.id == targetId }
+            if (!coreRunning || serviceCommands.isStopping || serviceCommands.connectionGeneration == null ||
+                !snapshot.permitsMeasuredSwitch(intent.getLongExtra(EXTRA_CORE_OWNER, -1), intent.getLongExtra(EXTRA_MEASURED_REVISION, -1)) ||
+                snapshot.ownerGeneration != coreOwner || snapshot.serverId != currentServer?.id ||
+                networkChanges.hasPendingHandover() || reconnectJob?.isActive == true || target == null ||
+                profile.subscriptionId != snapshot.subscriptionId || target.id == snapshot.serverId ||
+                target.isMobileServer() != currentServer?.isMobileServer() || protocolDisabled(target) ||
+                container.appPlatform.underMaintenance(target)) {
+                if (!coreRunning && connectionJob?.isActive != true && !serviceCommands.isStopping) stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+        }
         if (action in CHECK_ACTIONS && intent != null) {
             val server = currentServer
             val network = currentNetwork
             val snapshot = VpnStateStore.state.value
             if (server != null && network != null && !serviceCommands.isStopping &&
                 intent.getLongExtra(EXTRA_CORE_OWNER, -1) == coreOwner &&
+                intent.getLongExtra(EXTRA_MEASURED_REVISION, -1) == snapshot.routeRevision &&
                 intent.getStringExtra(EXTRA_SUBSCRIPTION_ID) == currentSubscriptionId &&
                 intent.getStringExtra(EXTRA_SERVER_ID) == server.id && snapshot.state == VpnConnectionState.CONNECTED) {
                 when {
                     snapshot.repair == RepairState.TESTING -> if (action == ACTION_CANCEL_REPAIR) hotSwitchJob?.cancel()
-                    action == ACTION_REPAIR && snapshot.connectionCheck() == InternetCheck.BLOCKED -> repairInternet(server, network)
+                    action == ACTION_REPAIR && !BuildConfig.IS_PLAY_DISTRIBUTION &&
+                        snapshot.connectionCheck() == InternetCheck.BLOCKED -> repairInternet(server, network)
                     action == ACTION_KEEP_REPAIR && snapshot.repair == RepairState.RESTORED &&
                         snapshot.connectionCheck() == InternetCheck.VERIFIED && !container.settings.automaticServer.value -> {
                         val owner = hotSwitchOwner
@@ -696,6 +716,7 @@ class LevikVpnService : VpnService() {
                 intent?.getBooleanExtra(EXTRA_FORCE_RECONNECT, false) != true) serviceCommands.requestConnection(true)
         }
         if (action == ACTION_SWITCH_SERVER || action == ACTION_RECONFIGURE || action == ACTION_PAUSE) {
+            VpnStateStore.invalidateMeasurements(coreOwner)
             networkChanges.reset()
             handoverServer = null
         }
@@ -2044,7 +2065,8 @@ class LevikVpnService : VpnService() {
         if (owner == null || !owner.certain || owner.currentId != server.id || server.id !in ids ||
             profile == null || server.isMobileServer() || sharingHost != null || sharingGuest != null ||
             container.settings.routingPreset.value == RoutingPreset.BLOCKED_ONLY ||
-            ids.none { it != server.id } || reconnectJob?.isActive == true || hotSwitchJob?.isActive == true) {
+            ids.none { it != server.id } || reconnectJob?.isActive == true || hotSwitchJob?.isActive == true ||
+            networkChanges.hasPendingHandover() || mobileEvaluationMutex.isLocked) {
             VpnStateStore.update(coreOwner) { it.copy(repair = RepairState.NO_ALTERNATIVE) }
             return
         }
@@ -2055,7 +2077,7 @@ class LevikVpnService : VpnService() {
             coreLease == lease && coreRunning && !destroyed.get() && serviceCommands.permitsConnection(generation)
         fun eligible() = current() && container.repository.tunnelProfile.value === profile &&
             container.settings.automaticServer.value == automatic && sharingHost == null && sharingGuest == null &&
-            VpnStateStore.state.value.state == VpnConnectionState.CONNECTED
+            VpnStateStore.state.value.state == VpnConnectionState.CONNECTED && !networkChanges.hasPendingHandover()
         smartAutoLiveRuntime?.close()
         smartAutoLiveRuntime = null
         autoHealingJob?.cancel()
@@ -2590,6 +2612,7 @@ class LevikVpnService : VpnService() {
     private suspend fun evaluateMobileServerPolicy(candidateNetwork: Network?): Boolean =
         mobileEvaluationMutex.withLock {
             val generation = serviceCommands.connectionGeneration ?: return@withLock false
+            if (VpnStateStore.state.value.repair == RepairState.TESTING) return@withLock false
             val network = candidateNetwork ?: return@withLock false
             val server = connectionMutex.withLock {
                 currentServer?.takeIf {
@@ -2645,7 +2668,7 @@ class LevikVpnService : VpnService() {
             } ?: return@withLock true
             val accepted = connectionMutex.withLock {
                 serviceCommands.permitsAutomaticConnection(generation) && pendingRegularNetwork == null &&
-                    coreRunning && currentServer?.id == server.id
+                    coreRunning && currentServer?.id == server.id && VpnStateStore.state.value.repair != RepairState.TESTING
             }
             if (!accepted) return@withLock true
 
@@ -2920,6 +2943,8 @@ class LevikVpnService : VpnService() {
             immediate = debounceMs == 0L,
         ) ?: return
         handoverServer = source
+        VpnStateStore.invalidateMeasurements(coreOwner)
+        if (VpnStateStore.state.value.repair == RepairState.TESTING) hotSwitchJob?.cancel()
         if (debounceMs == 0L) {
             // The full SmartAuto startup is a connectionJob, unlike a legacy reconnectJob.
             // Cancel both before waiting for the connection lock held by their preparation.
@@ -4093,6 +4118,7 @@ class LevikVpnService : VpnService() {
 
     /** The stats saw a tunnel that sends but hardly receives: check it the same way. */
     private fun onFreezeSuspected() {
+        if (VpnStateStore.state.value.repair == RepairState.TESTING) return
         lastFreezeSuspectedAtMs = SystemClock.elapsedRealtime()
         autoHealingWake.trySend(Unit)
         smartAutoLiveRuntime?.let { live ->
@@ -4124,6 +4150,7 @@ class LevikVpnService : VpnService() {
     }
 
     private fun launchTrafficCheck(server: TunnelServer, network: Network, initialDelayMs: Long, observeOnly: Boolean = false) {
+        if (VpnStateStore.state.value.repair == RepairState.TESTING) return
         val allowlist = server.isMobileServer()
         if (server.engine == TunnelEngineKind.LEVIK_GAME) return
         // The user's own choice stays: a failed check only explains the block and feeds the history.
@@ -4135,7 +4162,8 @@ class LevikVpnService : VpnService() {
         }
         val smartAuto = container.appPlatform.smartAuto
         val lease = coreLease
-        fun current() = coreRunning && currentServer === server && currentNetwork == network && coreLease == lease
+        fun current() = coreRunning && currentServer === server && currentNetwork == network && coreLease == lease &&
+            VpnStateStore.state.value.repair != RepairState.TESTING && !serviceCommands.isStopping
         recordInternet(server, network, InternetCheck.CHECKING)
         trafficCheckJob = serviceScope.launch {
             delay(initialDelayMs)
@@ -4195,11 +4223,14 @@ class LevikVpnService : VpnService() {
             if (checkedNode != null) telemetry.record { it.trafficCheck(checkedNode, TrafficCheckSize.REGULAR.deadlineMs, ok = false) }
             if (!manual && returnAfterFalseAllowlistEnd(server, network)) return@launch
             if (networkMonitor.isCellular(network) && allowlistsActive(network)) {
+                if (!current()) return@launch
                 // Allowlists, not the protocol: every regular server fails here, a mobile one is next.
                 AppLogger.w(LOG_TAG, "Smart Auto: no traffic under allowlists; probing to move to a mobile server")
                 wakeAllowlistProbe()
                 return@launch
             }
+            coroutineContext.ensureActive()
+            if (!current()) return@launch
             smartAuto.recordFailure(server, network)
             if (manual) {
                 AppLogger.w(LOG_TAG, "Traffic check: the chosen server carries nothing on this network; kept, user told")
@@ -4965,6 +4996,7 @@ class LevikVpnService : VpnService() {
         internal const val ACTION_REPAIR = "com.leviknet.vpn.action.REPAIR"
         internal const val ACTION_CANCEL_REPAIR = "com.leviknet.vpn.action.CANCEL_REPAIR"
         internal const val ACTION_KEEP_REPAIR = "com.leviknet.vpn.action.KEEP_REPAIR"
+        internal const val EXTRA_MEASURED_REVISION = "measured_route_revision"
         private val CHECK_ACTIONS = setOf(ACTION_RECHECK, ACTION_REPAIR, ACTION_CANCEL_REPAIR, ACTION_KEEP_REPAIR)
         const val ACTION_DISCONNECT = "com.leviknet.vpn.action.DISCONNECT"
         const val ACTION_RECONNECT = "com.leviknet.vpn.action.RECONNECT"

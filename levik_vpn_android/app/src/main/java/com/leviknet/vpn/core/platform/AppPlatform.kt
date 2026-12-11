@@ -37,6 +37,8 @@ import com.leviknet.vpn.vpn.TunnelNetworkRequirement
 import com.leviknet.vpn.vpn.TunnelServer
 import com.leviknet.vpn.vpn.relayHosts
 import com.leviknet.vpn.vpn.VpnConnectionState
+import com.leviknet.vpn.vpn.VpnSnapshot
+import com.leviknet.vpn.vpn.permitsMeasuredSwitch
 import com.leviknet.vpn.vpn.VpnController
 import com.leviknet.vpn.vpn.countryServers
 import com.leviknet.vpn.vpn.isEligibleForAutomaticSelection
@@ -626,7 +628,7 @@ class AppPlatform(
         try {
             val now = System.currentTimeMillis()
             val snapshot = vpnController.state.value
-            if (snapshot.state != VpnConnectionState.CONNECTED) return
+            if (!snapshot.permitsMeasuredSwitch(snapshot.ownerGeneration, snapshot.routeRevision)) return
             val servers = repository.tunnelProfile.value?.servers ?: return
             val current = servers.firstOrNull { it.id == snapshot.serverId } ?: return
             val move = ServerMaintenance.move(
@@ -634,7 +636,7 @@ class AppPlatform(
                 now,
             )
             if (move == MaintenanceMove.STAY) {
-                checkOverload(current, servers, now)
+                checkOverload(current, servers, now, snapshot)
                 return
             }
             if (move == MaintenanceMove.WHEN_IDLE && !idleMeter.idle(now)) return
@@ -646,8 +648,7 @@ class AppPlatform(
                 return
             }
             AppLogger.i(TAG, "Moving off a server before its maintenance")
-            repository.selectServer(target.id)
-            vpnController.switchServer(target.id)
+            if (!vpnController.switchAfterMeasurement(snapshot, target.id)) return
             idleMeter.reset()
             mutableServerSwitches.tryEmit(MaintenanceSwitch(current.id, target.id))
             postMessage(
@@ -671,7 +672,7 @@ class AppPlatform(
      * every ten minutes while the screen is on, every two while the node is
      * full, and never otherwise.
      */
-    private suspend fun checkOverload(current: TunnelServer, servers: List<TunnelServer>, now: Long) {
+    private suspend fun checkOverload(current: TunnelServer, servers: List<TunnelServer>, now: Long, initial: VpnSnapshot) {
         if (smartAuto.liveMainManaged) return
         if (!settings.automaticServer.value || !current.isSmartAutoCandidate()) return
         val every = when {
@@ -709,9 +710,8 @@ class AppPlatform(
         val snapshot = vpnController.state.value
         if (snapshot.state != VpnConnectionState.CONNECTED || snapshot.serverId != current.id) return
         AppLogger.i(TAG, "Smart Auto: moving off a full node")
+        if (!settings.automaticServer.value || !vpnController.switchAfterMeasurement(initial, target.first.id)) return
         lastOverloadMoveAtMs = now
-        repository.selectServer(target.first.id)
-        vpnController.switchServer(target.first.id)
         idleMeter.reset()
         mutableServerSwitches.tryEmit(MaintenanceSwitch(current.id, target.first.id))
     }
@@ -748,13 +748,12 @@ class AppPlatform(
     /** The remote asked for the automatic server: move a running connection to the fastest one. */
     private suspend fun moveToFastestServer() {
         val snapshot = vpnController.state.value
-        if (snapshot.state != VpnConnectionState.CONNECTED) return
+        if (!snapshot.permitsMeasuredSwitch(snapshot.ownerGeneration, snapshot.routeRevision)) return
         val servers = repository.tunnelProfile.value?.servers ?: return
         val current = servers.firstOrNull { it.id == snapshot.serverId } ?: return
         val target = fastestOfKind(current, servers, System.currentTimeMillis(), includeCurrent = true) ?: return
         if (target.id == current.id) return
-        repository.selectServer(target.id)
-        vpnController.switchServer(target.id)
+        if (!settings.automaticServer.value || !vpnController.switchAfterMeasurement(snapshot, target.id)) return
         mutableServerSwitches.tryEmit(MaintenanceSwitch(current.id, target.id))
     }
 

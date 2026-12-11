@@ -3251,7 +3251,8 @@ class AppViewModel(
             )
             val signals = network?.await()
             val current = vpnController.state.value
-            val stale = initialVpn.ownerGeneration != current.ownerGeneration || initialVpn.serverId != current.serverId ||
+            val stale = initialVpn.ownerGeneration != current.ownerGeneration || initialVpn.routeRevision != current.routeRevision ||
+                initialVpn.serverId != current.serverId ||
                 initialVpn.state != current.state || initialNetwork != whitelistDetector?.directNetwork()
             val verdict = signals?.takeUnless { stale }?.let { (local, cellular, diagnose) ->
                 diagnosisVerdict(report, local, cellular, diagnose)

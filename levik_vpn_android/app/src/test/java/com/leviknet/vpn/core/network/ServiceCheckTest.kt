@@ -18,6 +18,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServiceCheckTest {
+    @Test fun telemetryConsentIsRequiredAtStartAndAtSubmission() {
+        assertFalse(canSendDiagnosticsStats(false) { true })
+        assertFalse(canSendDiagnosticsStats(true) { false })
+        assertTrue(canSendDiagnosticsStats(true) { true })
+    }
+
     @Test fun refusalsAreNotConnectivityFailures() {
         assertEquals(ServiceResult.ANSWERED, serviceResult(204))
         assertEquals(ServiceResult.ANSWERED, serviceResult(302))

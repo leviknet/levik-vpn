@@ -52,6 +52,8 @@ internal class NetworkChangeCoordinator<T> {
     /** True when a non-debounced (or already-committed) handover is still running. */
     @Synchronized fun isExecuting(): Boolean = request != null && !debouncing && job?.isCompleted != true
 
+    @Synchronized fun hasPendingHandover(): Boolean = request != null && job?.isCompleted != true
+
     @Synchronized fun current(value: Long): Boolean = value == revision && request != null
 
     @Synchronized fun track(value: Long, next: Job) {

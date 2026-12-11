@@ -54,15 +54,12 @@ import com.leviknet.vpn.vpn.TunnelEngineKind
 import com.leviknet.vpn.vpn.TunnelProfilePreparer
 import com.leviknet.vpn.vpn.createTunnelEngineRegistry
 import com.leviknet.vpn.core.logger.AppLogger
-import com.leviknet.vpn.core.network.MAX_SUPPORT_NOTE_BYTES
 import com.leviknet.vpn.core.network.NetworkDiagnostics
 import com.leviknet.vpn.core.network.SupportNoteClient
-import com.leviknet.vpn.core.network.supportNoteText
 import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
@@ -247,18 +244,15 @@ class AppContainer(application: Application) {
         interactive = powerState.interactive,
     )
 
-    /** The same report as "Diagnostics → share as a note", for the remote. */
+    /** A remote request authorizes a summary only. Logs require a local preview and explicit opt-in. */
     private suspend fun diagnosticsNote(): String {
         val report = NetworkDiagnostics.runDiagnostics(
             vpnSnapshot = vpnController.state.value,
             apiClient = apiClient,
-            sendTelemetry = settings.anonymousTelemetryEnabled.value,
-            telemetryStillAllowed = { !BuildConfig.IS_PLAY_DISTRIBUTION || settings.anonymousTelemetryEnabled.value },
+            sendTelemetry = false,
+            includeIp = false,
         )
-        val text = withContext(Dispatchers.IO) {
-            supportNoteText(report.toFormattedString(), AppLogger.readDiskLog(MAX_SUPPORT_NOTE_BYTES))
-        }
-        return SupportNoteClient().create(text)
+        return SupportNoteClient().create(report.supportSummary())
     }
 
     private val wifiAutoConnectMonitor = WifiAutoConnectMonitor(

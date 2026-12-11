@@ -57,6 +57,7 @@ import com.leviknet.vpn.ui.AppViewModel
 import com.leviknet.vpn.vpn.EffectiveRoutingProfile
 import com.leviknet.vpn.vpn.InternetCheck
 import com.leviknet.vpn.vpn.RepairState
+import com.leviknet.vpn.vpn.ServiceRouteRule
 import com.leviknet.vpn.vpn.TunnelEngineKind
 import com.leviknet.vpn.vpn.VpnConnectionState
 import com.leviknet.vpn.vpn.connectionCheck
@@ -215,6 +216,7 @@ private fun SiteChecks(
     var awaitingRule by remember(report) { mutableStateOf(false) }
     var ruleChanged by remember(report) { mutableStateOf(false) }
     var previousRules by remember(report) { mutableStateOf<String?>(null) }
+    var previousSiteRule by remember(report) { mutableStateOf<ServiceRouteRule?>(null) }
     fun test(id: String?, address: String?) {
         if (id != selected || address != target) ruleChanged = false
         select(id)
@@ -226,8 +228,11 @@ private fun SiteChecks(
     val confirmed = receipt?.takeIf { it.state == "applied" && it.fingerprint == routeChange &&
         routes?.fingerprint == it.fingerprint && routes?.revision == it.revision && routeState == "applied" }
     LaunchedEffect(confirmed, routeChange, awaitingRule) {
+        val appliedRule = host?.let { routes?.ruleForDiagnostic(it) }
         if (awaitingRule && routeChange != previousRules && routeChange != null &&
-            confirmed != null && state.vpn.state == VpnConnectionState.CONNECTED) {
+            appliedRule != null && appliedRule != previousSiteRule &&
+            confirmed?.routes?.any { it.id == appliedRule.id && it.state == "active" } == true &&
+            state.vpn.state == VpnConnectionState.CONNECTED) {
             ruleChanged = true
             test(selected, target)
         }
@@ -239,7 +244,7 @@ private fun SiteChecks(
         val before = state.vpn
         val observation = model.checkOneSite(selected, host)
         val after = model.state.value.vpn
-        update(if (before.ownerGeneration == after.ownerGeneration && before.serverId == after.serverId &&
+        update(if (before.ownerGeneration == after.ownerGeneration && before.routeRevision == after.routeRevision && before.serverId == after.serverId &&
             before.state == after.state && routeChange == after.serviceRouteFingerprint) observation else ServiceResult.UNKNOWN)
         running = false
     }
@@ -309,6 +314,7 @@ private fun SiteChecks(
             if (awaitingRule) Text(stringResource(R.string.help_route_pending))
             OutlinedButton(onClick = {
                 previousRules = routeChange
+                previousSiteRule = rule
                 awaitingRule = true
                 model.openCabinet(CabinetTarget.RULES)
             }) {

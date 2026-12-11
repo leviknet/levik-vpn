@@ -4,12 +4,39 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectionCheckTest {
     private val connected = VpnSnapshot(state = VpnConnectionState.CONNECTED, serverId = "current")
+
+    @Test fun queuedSelectionNeverRestartsAfterOffOrSwitchesAcrossARepair() {
+        val start = connected.copy(ownerGeneration = 11L, ownerActive = true, subscriptionId = "access", routeRevision = 42L)
+        fun allowed(next: VpnSnapshot) = next.permitsMeasuredSwitch(start.ownerGeneration, start.routeRevision)
+        assertTrue(allowed(start))
+        assertFalse(allowed(start.copy(ownerGeneration = 12L)))
+        assertFalse(allowed(start.copy(state = VpnConnectionState.STOPPING)))
+        assertFalse(allowed(start.copy(state = VpnConnectionState.DISCONNECTED)))
+        assertFalse(allowed(start.copy(state = VpnConnectionState.RECONNECTING)))
+        assertFalse(allowed(start.copy(mainSelectionCertain = false)))
+        assertFalse(allowed(start.copy(hotSwitch = HotSwitchSnapshot(HotSwitchPhase.PREPARING, "other"))))
+        val repairing = start.copy(repair = RepairState.TESTING)
+        assertFalse(allowed(repairing))
+        assertFalse(allowed(start.copy(routeRevision = start.nextRouteRevision(repairing))))
+        assertFalse(allowed(start.copy(routeRevision = start.nextRouteRevision(start.copy(state = VpnConnectionState.STOPPING)))))
+        assertTrue(allowed(start.copy(routeRevision = start.nextRouteRevision(start.copy(downloadedBytes = 512)))))
+    }
+
+    @Test fun measuredSwitchWaitsForDebouncedNetworkHandover() {
+        val changes = NetworkChangeCoordinator<String>()
+        assertFalse(changes.hasPendingHandover())
+        val revision = requireNotNull(changes.begin(1L, "new-network", immediate = false))
+        assertTrue(changes.hasPendingHandover())
+        changes.cancelPendingDebounce(revision)
+        assertFalse(changes.hasPendingHandover())
+    }
 
     @Test fun startupDoesNotMeanVerifiedAndARecoveryClearsTheFailure() {
         assertEquals(InternetCheck.UNKNOWN, connected.connectionCheck())

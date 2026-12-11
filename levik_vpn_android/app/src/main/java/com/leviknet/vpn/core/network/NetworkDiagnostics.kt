@@ -106,8 +106,9 @@ object NetworkDiagnostics {
     suspend fun runDiagnostics(
         vpnSnapshot: VpnSnapshot,
         apiClient: MobileApiClient,
-        sendTelemetry: Boolean = true,
-        telemetryStillAllowed: () -> Boolean = { true },
+        sendTelemetry: Boolean = false,
+        includeIp: Boolean = true,
+        telemetryStillAllowed: () -> Boolean = { false },
     ): DiagnosticReport = withContext(Dispatchers.IO) {
         val checksDeferred = async {
             supervisorScope {
@@ -118,7 +119,7 @@ object NetworkDiagnostics {
         }
 
         val ipInfoDeferred = async {
-            runCatching { apiClient.checkIp() }.getOrNull()
+            if (includeIp) runCatching { apiClient.checkIp() }.getOrNull() else null
         }
 
         val checks = checksDeferred.await()
@@ -136,7 +137,7 @@ object NetworkDiagnostics {
             timestamp = timestamp,
         )
 
-        if (sendTelemetry && telemetryStillAllowed()) {
+        if (canSendDiagnosticsStats(sendTelemetry, telemetryStillAllowed)) {
             runCatching {
                 val results = checks.map { check ->
                     BrowserCheckReportServiceResult(

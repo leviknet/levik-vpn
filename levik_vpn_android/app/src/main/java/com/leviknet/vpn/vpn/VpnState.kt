@@ -1,7 +1,6 @@
 package com.leviknet.vpn.vpn
 
 import com.leviknet.vpn.R
-
 import com.leviknet.vpn.core.network.WhitelistMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -81,8 +80,22 @@ data class VpnSnapshot(
     val repair: RepairState? = null,
     internal val serviceRouteFingerprint: String? = null,
     internal val ownerGeneration: Long = 0,
+    /** Changes on reconnect, manual selection or repair, even if the same server is retained. */
+    internal val routeRevision: Long = 0,
     internal val ownerActive: Boolean = false,
 )
+
+internal fun VpnSnapshot.permitsMeasuredSwitch(owner: Long, revision: Long): Boolean =
+    ownerActive && ownerGeneration == owner && routeRevision == revision &&
+        state == VpnConnectionState.CONNECTED && serverId != null && subscriptionId != null &&
+        mainSelectionCertain && hotSwitch?.phase != HotSwitchPhase.PREPARING && repair != RepairState.TESTING
+
+internal fun VpnSnapshot.nextRouteRevision(next: VpnSnapshot): Long {
+    val routeChanged = state != next.state || serverId != next.serverId || subscriptionId != next.subscriptionId ||
+        (next.repair == RepairState.TESTING && repair != next.repair) ||
+        (next.hotSwitch?.phase == HotSwitchPhase.PREPARING && hotSwitch != next.hotSwitch)
+    return if (routeChanged) routeRevision + 1 else routeRevision
+}
 
 internal fun VpnSnapshot.connectionCheck(): InternetCheck? = when {
     state != VpnConnectionState.CONNECTED || engine == TunnelEngineKind.LEVIK_GAME -> null
@@ -115,11 +128,21 @@ object VpnStateStore {
         }
     }
 
+    /** Invalidate queued observations before an asynchronous core transition starts. */
+    internal fun invalidateMeasurements(owner: Long) {
+        mutableState.update { current ->
+            if (current.ownerGeneration == owner && current.ownerActive)
+                current.copy(routeRevision = current.routeRevision + 1) else current
+        }
+    }
+
     internal fun update(owner: Long, transform: (VpnSnapshot) -> VpnSnapshot) {
         mutableState.update { current ->
             if (current.ownerGeneration == owner && current.ownerActive) {
-                transform(current).copy(
+                val next = transform(current)
+                next.copy(
                     ownerGeneration = owner,
+                    routeRevision = current.nextRouteRevision(next),
                     ownerActive = true,
                 )
             } else {

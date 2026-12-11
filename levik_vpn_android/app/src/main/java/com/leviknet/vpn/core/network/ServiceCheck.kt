@@ -17,6 +17,9 @@ import okhttp3.Request
 
 internal enum class ServiceResult { ANSWERED, REFUSED, NO_RESPONSE, UNKNOWN }
 
+internal fun canSendDiagnosticsStats(optedInAtStart: Boolean, stillAllowed: () -> Boolean): Boolean =
+    optedInAtStart && stillAllowed()
+
 internal fun serviceResult(code: Int?): ServiceResult = when (code) {
     null -> ServiceResult.NO_RESPONSE
     in 200..399 -> ServiceResult.ANSWERED

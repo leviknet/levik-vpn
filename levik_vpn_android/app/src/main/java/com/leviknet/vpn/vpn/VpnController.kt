@@ -86,6 +86,17 @@ class VpnController(
             .setAction(LevikVpnService.ACTION_AUTOMATIC_SELECTION))
     }
 
+    /** A measurement started on a running VPN must never act like a new user connection. */
+    internal fun switchAfterMeasurement(expected: VpnSnapshot, targetId: String): Boolean {
+        if (!state.value.permitsMeasuredSwitch(expected.ownerGeneration, expected.routeRevision)) return false
+        context.startService(Intent(context, LevikVpnService::class.java)
+            .setAction(LevikVpnService.ACTION_SWITCH_SERVER)
+            .putExtra(LevikVpnService.EXTRA_SERVER_ID, targetId)
+            .putExtra(LevikVpnService.EXTRA_CORE_OWNER, expected.ownerGeneration)
+            .putExtra(LevikVpnService.EXTRA_MEASURED_REVISION, expected.routeRevision))
+        return true
+    }
+
     fun recheckInternet() {
         requestCheck(LevikVpnService.ACTION_RECHECK)
     }
@@ -100,6 +111,7 @@ class VpnController(
         context.startService(Intent(context, LevikVpnService::class.java)
             .setAction(action)
             .putExtra(LevikVpnService.EXTRA_SERVER_ID, snapshot.serverId)
+            .putExtra(LevikVpnService.EXTRA_MEASURED_REVISION, snapshot.routeRevision)
             .putExtra(LevikVpnService.EXTRA_SUBSCRIPTION_ID, snapshot.subscriptionId)
             .putExtra(LevikVpnService.EXTRA_CORE_OWNER, snapshot.ownerGeneration))
     }
