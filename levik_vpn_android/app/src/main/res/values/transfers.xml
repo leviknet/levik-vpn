@@ -1,0 +1,22 @@
+<resources>
+    <string name="transfer_pick_device">Choose a device to send files to.</string>
+    <string name="transfer_received_files">Received files</string>
+    <string name="transfer_share_wifi">Share over Wi-Fi</string>
+    <string name="transfer_receive_wifi">Get internet access</string>
+    <string name="transfer_receive_hint">Connect to the Wi-Fi hotspot of the phone sharing its VPN.</string>
+    <string name="transfer_hotspot_settings">Set up hotspot</string>
+    <string name="transfer_host_duration">Sharing lasts one hour. Connect the other device to this Wi-Fi network and select Receive in Levik VPN.</string>
+    <string-array name="transfer_host_steps">
+        <item>Turn on mobile data and connect to a VPN server.</item>
+        <item>Enable your Wi-Fi hotspot and set a password.</item>
+        <item>Return here, select the hotspot address and start sharing.</item>
+    </string-array>
+    <string-array name="transfer_receive_steps">
+        <item>On the other phone, open Share VPN and choose With Levik.</item>
+        <item>Scan the QR code here or paste an invitation.</item>
+    </string-array>
+    <string name="transfer_confirm_hint">Confirm the connection and allow the Android VPN request. No account or subscription needed.</string>
+    <string name="transfer_host_manual">Connect without the app</string>
+    <string name="transfer_scan_hint">Camera access is needed to scan a QR code.</string>
+    <string name="transfer_scan">Scan QR code</string>
+</resources>

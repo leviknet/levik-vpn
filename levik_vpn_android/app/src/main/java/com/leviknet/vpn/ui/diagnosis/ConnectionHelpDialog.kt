@@ -6,23 +6,40 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
 import android.os.PersistableBundle
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,10 +50,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leviknet.vpn.BuildConfig
 import com.leviknet.vpn.R
@@ -50,11 +81,14 @@ import com.leviknet.vpn.core.network.serviceRouteId
 import com.leviknet.vpn.core.platform.CabinetTarget
 import com.leviknet.vpn.core.platform.Verdict
 import com.leviknet.vpn.core.platform.VerdictAction
-import com.leviknet.vpn.data.SplitTunnelMode
 import com.leviknet.vpn.data.RoutingPreset
+import com.leviknet.vpn.data.SplitTunnelMode
 import com.leviknet.vpn.ui.AppTab
 import com.leviknet.vpn.ui.AppUiState
 import com.leviknet.vpn.ui.AppViewModel
+import com.leviknet.vpn.ui.LevikGroup
+import com.leviknet.vpn.ui.LevikHeader
+import com.leviknet.vpn.ui.LevikRow
 import com.leviknet.vpn.vpn.EffectiveRoutingProfile
 import com.leviknet.vpn.vpn.InternetCheck
 import com.leviknet.vpn.vpn.RepairState
@@ -82,59 +116,102 @@ internal fun ConnectionHelpDialog(state: AppUiState, model: AppViewModel) {
             !state.isSharingNote -> model.dismissDiagnostics()
         }
     }
-    AlertDialog(
-        onDismissRequest = ::close,
-        title = { Text(stringResource(if (note != null) R.string.support_note_title else R.string.diagnostics_report_title)) },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(key(report, note != null, preview != null) { rememberScrollState() }),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                when {
-                    trial.step != SiteStep.IDLE -> SiteTrialPanel(trial, model)
-                    note != null -> NoteActions(note, model)
-                    state.helpRequested && report == null && !state.runningDiagnostics -> {
-                        Text(stringResource(R.string.diagnostics_description))
-                        Button(onClick = model::runDiagnostics) { Text(stringResource(R.string.internet_check)) }
-                        SupportChannels(model)
-                    }
-                    report == null -> {
-                        CircularProgressIndicator()
-                        Text(stringResource(R.string.diagnostics_running))
-                    }
-                    preview != null -> ReportPreview(requireNotNull(preview), state, model)
-                    else -> {
-                        Summary(state, report, model)
-                        HorizontalDivider()
-                        SiteChecks(state, report, model, selected, focusedResult,
-                            select = { selected = it; focusedResult = null }, update = { focusedResult = it })
-                        HorizontalDivider()
-                        Text(stringResource(R.string.help_support), fontWeight = FontWeight.Bold)
-                        OutlinedButton(onClick = {
-                            preview = buildString {
-                                append(report.supportSummary())
-                                state.vpn.repair?.let { appendLine("Repair · $it") }
-                                focusedResult?.let { result ->
-                                    val label = selected?.takeIf { id -> report.serviceChecks.any { it.id == id } } ?: "website"
-                                    appendLine("$label · $result")
-                                }
+    val canClose = !state.isSharingNote && trial.step != SiteStep.RESTORING
+    val isReport = report != null && trial.step == SiteStep.IDLE && note == null && preview == null
+    val title = when {
+        note != null -> R.string.support_note_title
+        preview != null -> R.string.diagnostics_report_title
+        trial.step != SiteStep.IDLE -> R.string.internet_help
+        else -> R.string.diagnostics_title
+    }
+    Dialog(
+        onDismissRequest = { if (canClose) close() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+                val scroll = key(report, note != null, preview != null, trial.step) { rememberScrollState() }
+                Column(
+                    Modifier.widthIn(max = 680.dp).fillMaxSize().verticalScroll(scroll)
+                        .padding(horizontal = 20.dp).padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    LevikHeader(stringResource(title), onBack = if (canClose) ::close else null) {
+                        if (isReport && state.vpn.repair != RepairState.TESTING) {
+                            IconButton(onClick = model::runDiagnostics, enabled = !state.runningDiagnostics) {
+                                Icon(painterResource(R.drawable.lv_refresh_cw), stringResource(R.string.internet_retry))
                             }
-                        }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.help_review)) }
-                        SupportChannels(model)
+                        }
+                    }
+                    when {
+                        trial.step != SiteStep.IDLE -> {
+                            SiteTrialPanel(trial, model)
+                            TextButton(onClick = ::close, enabled = canClose, modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(when (trial.step) {
+                                    SiteStep.CONFIRM, SiteStep.APPLYING, SiteStep.VERIFYING -> R.string.cancel
+                                    SiteStep.ANSWERED -> R.string.site_undo
+                                    else -> R.string.close
+                                }))
+                            }
+                        }
+                        note != null -> NoteActions(note, model)
+                        state.helpRequested && report == null && !state.runningDiagnostics -> {
+                            Text(stringResource(R.string.diagnostics_description))
+                            Button(
+                                onClick = model::runDiagnostics,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                                shape = RoundedCornerShape(18.dp),
+                            ) { Text(stringResource(R.string.internet_check)) }
+                            SupportChannels(model)
+                        }
+                        report == null -> {
+                            Column(
+                                Modifier.fillMaxWidth().padding(vertical = 56.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                CircularProgressIndicator()
+                                Text(stringResource(R.string.check_running), style = MaterialTheme.typography.headlineSmall)
+                                Text(stringResource(R.string.diagnostics_running), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        preview != null -> ReportPreview(requireNotNull(preview), state, model)
+                        else -> {
+                            Summary(state, report, model)
+                            SiteChecks(
+                                state, report, model, selected, focusedResult,
+                                select = { selected = it; focusedResult = null }, update = { focusedResult = it },
+                            )
+                            Surface(
+                                onClick = {
+                                    preview = buildString {
+                                        append(report.supportSummary())
+                                        state.vpn.repair?.let { appendLine("Repair · $it") }
+                                        focusedResult?.let { result ->
+                                            val label = selected?.takeIf { id -> report.serviceChecks.any { it.id == id } } ?: "website"
+                                            appendLine("$label · $result")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                            ) {
+                                Text(
+                                    stringResource(R.string.help_review),
+                                    Modifier.padding(horizontal = 12.dp, vertical = 16.dp),
+                                    textAlign = TextAlign.Center, fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            LocalDetails(report)
+                            Text(stringResource(R.string.help_support), fontWeight = FontWeight.Bold)
+                            SupportChannels(model)
+                        }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = ::close, enabled = !state.isSharingNote && trial.step != SiteStep.RESTORING) {
-                Text(stringResource(when (trial.step) {
-                    SiteStep.CONFIRM, SiteStep.APPLYING, SiteStep.VERIFYING -> R.string.cancel
-                    SiteStep.ANSWERED -> R.string.site_undo
-                    else -> R.string.close
-                }))
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -144,9 +221,9 @@ private fun Summary(state: AppUiState, report: DiagnosticReport, model: AppViewM
     val current = state.account?.subscriptions?.firstOrNull { it.uuid == (state.vpn.subscriptionId ?: state.selectedSubscriptionId) }
     val stale = state.diagnosisStale || report.vpnState != state.vpn.state.name || state.vpn.serverName != report.serverName
     when {
-        stale -> Text(stringResource(R.string.help_stale_result))
+        stale -> DiagnosisSummary(stringResource(R.string.help_stale_result), R.string.check_result_title)
         current?.lteExhausted == true -> {
-            Text(stringResource(if (current.status == "active" && current.tariffId == "multi") R.string.access_regular_only else R.string.help_limited))
+            DiagnosisSummary(stringResource(if (current.status == "active" && current.tariffId == "multi") R.string.access_regular_only else R.string.help_limited))
             if (BuildConfig.EXTERNAL_PURCHASES_ENABLED) {
                 TextButton(onClick = { model.openCabinet(CabinetTarget.SUBSCRIPTIONS) }) {
                     Text(stringResource(R.string.help_subscription))
@@ -154,7 +231,7 @@ private fun Summary(state: AppUiState, report: DiagnosticReport, model: AppViewM
             }
         }
         state.profile == null || current?.status.equals("expired", ignoreCase = true) -> {
-            Text(stringResource(R.string.help_profile_issue))
+            DiagnosisSummary(stringResource(R.string.help_profile_issue))
             if (BuildConfig.EXTERNAL_PURCHASES_ENABLED) {
                 TextButton(onClick = { model.openCabinet(CabinetTarget.SUBSCRIPTIONS) }) {
                     Text(stringResource(R.string.help_subscription))
@@ -166,16 +243,17 @@ private fun Summary(state: AppUiState, report: DiagnosticReport, model: AppViewM
         }
         check == InternetCheck.OFFLINE -> if (verdict?.verdict in listOf(Verdict.NO_NETWORK, Verdict.CAPTIVE_PORTAL)) {
             DiagnosisVerdictCard(requireNotNull(verdict), model::applyDiagnosisAction)
-        } else Text(stringResource(R.string.internet_network_hint))
-        check == InternetCheck.BLOCKED -> Text(stringResource(R.string.internet_blocked))
+        } else DiagnosisSummary(stringResource(R.string.internet_network_hint))
+        check == InternetCheck.BLOCKED -> DiagnosisSummary(stringResource(R.string.internet_blocked))
         verdict?.verdict in listOf(Verdict.ALL_OK, Verdict.ALL_OK_VPN_OFF) &&
             report.serviceChecks.any { serviceResult(it.statusCode) == ServiceResult.REFUSED } ->
-            Text(stringResource(R.string.help_denied_hint))
-        verdict?.verdict == Verdict.ALL_OK && check != InternetCheck.VERIFIED -> Text(stringResource(R.string.internet_unknown))
+            DiagnosisSummary(stringResource(R.string.help_denied_hint))
+        verdict?.verdict == Verdict.ALL_OK && check != InternetCheck.VERIFIED -> DiagnosisSummary(stringResource(R.string.internet_unknown))
         verdict != null -> {
             val safe = if (verdict.action == VerdictAction.BEST_SERVER) verdict.copy(action = VerdictAction.MOBILE_SERVERS) else verdict
             DiagnosisVerdictCard(safe, model::applyDiagnosisAction)
         }
+        else -> DiagnosisSummary(stringResource(R.string.check_summary), R.string.check_result_title)
     }
     if (!BuildConfig.IS_PLAY_DISTRIBUTION) {
         ConnectionRepair(state.vpn, state.automaticServer, model::repairConnection) {
@@ -183,9 +261,10 @@ private fun Summary(state: AppUiState, report: DiagnosticReport, model: AppViewM
             model.selectTab(AppTab.SERVERS)
         }
     }
-    if (state.vpn.repair != RepairState.TESTING) {
-        TextButton(onClick = model::runDiagnostics) { Text(stringResource(R.string.internet_retry)) }
-    }
+}
+
+@Composable
+private fun LocalDetails(report: DiagnosticReport) {
     var details by remember(report) { mutableStateOf(false) }
     TextButton(onClick = { details = !details }) { Text(stringResource(R.string.help_local_detail)) }
     if (details) {
@@ -203,6 +282,50 @@ private fun ServiceResult.label() = when (this) {
     ServiceResult.REFUSED -> R.string.help_refused
     ServiceResult.NO_RESPONSE -> R.string.help_offline
     ServiceResult.UNKNOWN -> R.string.help_unknown
+}
+
+@Composable
+private fun ServiceCheckRow(id: String, name: String, result: ServiceResult, enabled: Boolean, onCheck: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val icon = when (id) {
+        "telegram" -> R.drawable.lv_send
+        "youtube" -> R.drawable.lv_play
+        "chatgpt" -> R.drawable.lv_message_circle
+        "discord" -> R.drawable.lv_messages_square
+        "instagram" -> R.drawable.lv_clapperboard
+        "notion" -> R.drawable.lv_file_text
+        else -> R.drawable.lv_globe
+    }
+    val tint = when (result) {
+        ServiceResult.ANSWERED -> colors.tertiary
+        ServiceResult.NO_RESPONSE -> colors.error
+        ServiceResult.REFUSED, ServiceResult.UNKNOWN -> colors.onSurfaceVariant
+    }
+    val action = stringResource(R.string.help_retest)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.15f
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                .clickable(enabled = enabled, role = Role.Button, onClickLabel = action, onClick = onCheck)
+                .heightIn(min = 59.dp).padding(horizontal = 17.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(13.dp),
+        ) {
+            Icon(
+                painterResource(icon), null,
+                Modifier.size(35.dp).clip(RoundedCornerShape(12.dp))
+                    .background(colors.onSurfaceVariant.copy(alpha = 0.1f)).padding(8.dp),
+                tint = colors.onSurfaceVariant,
+            )
+            Column(Modifier.weight(1f)) {
+                Text(name, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                if (compact) Text(stringResource(result.label()), fontSize = 14.sp, color = tint)
+            }
+            if (!compact) {
+                Text(stringResource(result.label()), fontSize = 15.sp, color = tint, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
 }
 
 @Composable
@@ -259,27 +382,63 @@ private fun SiteChecks(
             before.state == after.state && routeChange == after.serviceRouteFingerprint) observation else ServiceResult.UNKNOWN)
         running = false
     }
-    Text(stringResource(R.string.help_check_service), fontWeight = FontWeight.Bold)
-    Text(stringResource(R.string.help_check_service_intro))
-    for (check in report.serviceChecks) {
-        TextButton(
-            onClick = { test(check.id, null) },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !running,
-        ) {
-            Text(check.name, modifier = Modifier.weight(1f))
-            Text(stringResource(serviceResult(check.statusCode).label()))
+    val colors = MaterialTheme.colorScheme
+    val checks = report.serviceChecks
+    val primaryServices = listOf("telegram", "youtube", "google", "chatgpt")
+    var showAll by remember(report) { mutableStateOf(false) }
+    if (checks.isNotEmpty()) {
+        Text(stringResource(R.string.check_services), fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        val visible = if (showAll) checks else checks.filter {
+            it.id in primaryServices || serviceResult(it.statusCode) != ServiceResult.ANSWERED || it.id == selected
+        }
+        LevikGroup {
+            visible.forEachIndexed { index, check ->
+                if (index > 0) HorizontalDivider(Modifier.padding(start = 64.dp, end = 16.dp))
+                val status = if (selected == check.id && result != null) result else serviceResult(check.statusCode)
+                ServiceCheckRow(check.id, check.name, status, !running) { test(check.id, null) }
+            }
+            if (visible.size < checks.size) {
+                TextButton(onClick = { showAll = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.check_more, checks.size))
+                }
+            }
         }
     }
-    OutlinedTextField(
-        value = domain, onValueChange = { domain = it.take(253) }, singleLine = true,
-        label = { Text(stringResource(R.string.help_custom_domain)) },
-        isError = invalidDomain, modifier = Modifier.fillMaxWidth(),
+    Text(
+        stringResource(R.string.check_other), Modifier.padding(top = 12.dp), fontSize = 17.sp,
+        fontWeight = FontWeight.Bold,
     )
-    if (invalidDomain) Text(stringResource(R.string.help_invalid_domain), color = MaterialTheme.colorScheme.error)
-    Text(stringResource(R.string.help_custom_private), style = MaterialTheme.typography.bodySmall)
-    OutlinedButton(onClick = { validatedDomain?.let { test(null, it) } }, enabled = !running && validatedDomain != null) {
-        Text(stringResource(R.string.help_check_site))
+    val focus = LocalFocusManager.current
+    fun checkDomain() {
+        if (running || validatedDomain == null) return
+        focus.clearFocus()
+        test(null, validatedDomain)
+    }
+    val domainLabel = stringResource(R.string.help_custom_domain)
+    TextField(
+        value = domain, onValueChange = { domain = it.take(253) }, singleLine = true,
+        placeholder = { Text("example.org") },
+        isError = invalidDomain,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(17.dp)).semantics { contentDescription = domainLabel },
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = colors.surfaceVariant,
+            unfocusedContainerColor = colors.surfaceVariant,
+            focusedIndicatorColor = colors.primary,
+            unfocusedIndicatorColor = Color.Transparent,
+        ),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+        keyboardActions = KeyboardActions(onGo = { checkDomain() }),
+        trailingIcon = {
+            IconButton(onClick = ::checkDomain, enabled = !running && validatedDomain != null) {
+                Icon(painterResource(R.drawable.lv_arrow_right), stringResource(R.string.help_check_site))
+            }
+        },
+    )
+    if (invalidDomain) Text(stringResource(R.string.help_invalid_domain), color = colors.error)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp)) {
+        Icon(painterResource(R.drawable.lv_lock_keyhole), null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+        Spacer(Modifier.width(10.dp))
+        Text(stringResource(R.string.check_short_privacy), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
     }
     if (attempt == 0 || host == null) return
     Text(site?.name ?: host, fontWeight = FontWeight.Bold)
@@ -389,11 +548,10 @@ private fun SiteTrialPanel(trial: SiteTrial, model: AppViewModel) {
 
 @Composable
 private fun SupportChannels(model: AppViewModel) {
-    OutlinedButton(onClick = model::openWebsiteSupport, modifier = Modifier.fillMaxWidth()) {
-        Text(stringResource(R.string.help_web_support))
-    }
-    TextButton(onClick = model::openSupport, modifier = Modifier.fillMaxWidth()) {
-        Text(stringResource(R.string.diagnostics_send_support))
+    LevikGroup {
+        LevikRow(R.drawable.lv_message_circle, stringResource(R.string.help_web_support), model::openWebsiteSupport)
+        HorizontalDivider(Modifier.padding(start = 64.dp, end = 16.dp))
+        LevikRow(R.drawable.lv_send, stringResource(R.string.diagnostics_send_support), model::openSupport)
     }
 }
 
@@ -408,7 +566,9 @@ private fun ReportPreview(summary: String, state: AppUiState, model: AppViewMode
         Text(stringResource(R.string.help_add_log))
     }
     val ready = text ?: return
-    Text(ready, modifier = Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall)
+    LevikGroup {
+        Text(ready, modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
+    }
     if (state.noteCreationFailed) Text(stringResource(R.string.help_note_failed), color = MaterialTheme.colorScheme.error)
     val title = stringResource(R.string.diagnostics_report_title)
     Button(onClick = { model.shareDiagnosticReportAsNote(ready) }, enabled = !state.isSharingNote, modifier = Modifier.fillMaxWidth()) {

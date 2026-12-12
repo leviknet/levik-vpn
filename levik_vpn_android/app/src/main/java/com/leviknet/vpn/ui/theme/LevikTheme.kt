@@ -1,8 +1,17 @@
 package com.leviknet.vpn.ui.theme
 
 import android.app.Activity
+import android.os.Build
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontVariation
+import com.leviknet.vpn.R
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -25,24 +34,24 @@ val LevikBlue = Color(0xFF2563EB)
 val LevikDarkBlue = Color(0xFF1D4ED8)
 val LevikBrightBlue = Color(0xFF0284C7)
 val LevikCyan = Color(0xFF06B6D4)
-val LevikGreen = Color(0xFF16A34A)
+val LevikGreen = Color(0xFF008677)
 val LevikGreenRingFill = Color(0x2422C55E)
 val LevikGreenRingBorder = Color(0xFF22C55E)
 val LevikPurple = Color(0xFF6366F1)
 val LevikPurpleContainer = Color(0xFF23204E)
 val LevikTextPrimary = Color(0xFF0F172A)
-val LevikTextSecondary = Color(0xFF475569)
+val LevikTextSecondary = Color(0xFF536581)
 
 // Reference UI specific colors
-val LevikDarkBg = Color(0xFF030817)
-val LevikDarkSurface = Color(0xFF081120)
-val LevikDarkSurfaceCard = Color(0xFF0C1627)
-val LevikDarkBorder = Color(0xFF263650)
+val LevikDarkBg = Color(0xFF090E18)
+val LevikDarkSurface = Color(0xFF0E1520)
+val LevikDarkSurfaceCard = Color(0xFF131C2A)
+val LevikDarkBorder = Color(0xFF304054)
 val LevikDarkBadgeBg = Color(0xFF0D192C)
-val LevikDarkMutedText = Color(0xFF9AA9C2)
-val LevikLightBg = Color(0xFFF8FAFC)
+val LevikDarkMutedText = Color(0xFF9AA8BE)
+val LevikLightBg = Color(0xFFF4F7FD)
 val LevikLightSurface = Color(0xFFFFFFFF)
-val LevikLightSurfaceCard = Color(0xFFF1F5F9)
+val LevikLightSurfaceCard = Color(0xFFE7EDF8)
 
 object LevikDimensions {
     val ScreenHorizontalPadding = 20.dp
@@ -57,13 +66,13 @@ object LevikDimensions {
 private val LightColors = lightColorScheme(
     primary = Color(0xFF2563EB),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFEFF6FF),
+    primaryContainer = Color(0xFFDEEAFE),
     onPrimaryContainer = Color(0xFF1D4ED8),
     secondary = Color(0xFF4F46E5),
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFEEF2FF),
     onSecondaryContainer = Color(0xFF3730A3),
-    tertiary = Color(0xFF16A34A),
+    tertiary = Color(0xFF008677),
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFDCFCE7),
     onTertiaryContainer = Color(0xFF14532D),
@@ -72,86 +81,98 @@ private val LightColors = lightColorScheme(
     surface = LevikLightSurface,
     onSurface = Color(0xFF0F172A),
     surfaceVariant = LevikLightSurfaceCard,
-    onSurfaceVariant = Color(0xFF475569),
+    onSurfaceVariant = Color(0xFF536581),
     surfaceTint = Color(0xFF2563EB),
     inverseSurface = Color(0xFF111827),
-    inverseOnSurface = Color(0xFFF8FAFC),
+    inverseOnSurface = Color(0xFFF4F7FD),
     inversePrimary = Color(0xFF93C5FD),
     outline = Color(0xFFCBD5E1),
-    outlineVariant = Color(0xFF94A3B8),
+    outlineVariant = Color(0xFFDCE4EF),
     error = Color(0xFFDC2626),
     onError = Color.White,
     errorContainer = Color(0xFFFEE2E2),
     onErrorContainer = Color(0xFF991B1B),
-    surfaceDim = Color(0xFFF1F5F9),
+    surfaceDim = Color(0xFFE7EDF8),
     surfaceBright = Color.White,
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF8FAFC),
+    surfaceContainerLow = Color(0xFFF4F7FD),
     surfaceContainer = Color(0xFFFFFFFF),
-    surfaceContainerHigh = Color(0xFFF1F5F9),
+    surfaceContainerHigh = Color(0xFFE7EDF8),
     surfaceContainerHighest = Color(0xFFE2E8F0),
     scrim = Color.Black,
 )
 
+@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+private val Onest = FontFamily(
+    listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold).map { weight ->
+        Font(R.font.onest, weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
+    },
+)
+
 private val LevikTypography = Typography(
+    displayLarge = TextStyle(fontFamily = Onest, fontWeight = FontWeight.Bold, fontSize = 48.sp, lineHeight = 56.sp),
+    displayMedium = TextStyle(fontFamily = Onest, fontWeight = FontWeight.Bold, fontSize = 40.sp, lineHeight = 48.sp),
+    headlineLarge = TextStyle(fontFamily = Onest, fontWeight = FontWeight.Bold, fontSize = 31.sp, lineHeight = 39.sp, letterSpacing = (-1).sp),
+    titleSmall = TextStyle(fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
+    labelSmall = TextStyle(fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
     displaySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Onest,
         fontWeight = FontWeight.Bold,
         fontSize = 34.sp,
         lineHeight = 40.sp,
         letterSpacing = (-0.6).sp,
     ),
     headlineMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Onest,
         fontWeight = FontWeight.Bold,
         fontSize = 27.sp,
         lineHeight = 33.sp,
         letterSpacing = (-0.35).sp,
     ),
     headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Onest,
         fontWeight = FontWeight.Bold,
         fontSize = 23.sp,
         lineHeight = 29.sp,
     ),
     titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Onest,
         fontWeight = FontWeight.Bold,
         fontSize = 20.sp,
         lineHeight = 26.sp,
     ),
     titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Onest,
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 22.sp,
     ),
     bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Onest,
         fontWeight = FontWeight.Normal,
         fontSize = 16.sp,
         lineHeight = 24.sp,
     ),
     bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Onest,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 21.sp,
     ),
     bodySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Onest,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 18.sp,
     ),
     labelLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Onest,
         fontWeight = FontWeight.SemiBold,
         fontSize = 15.sp,
         lineHeight = 20.sp,
     ),
     labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Onest,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 17.sp,
@@ -168,22 +189,22 @@ private val LevikShapes = Shapes(
 )
 
 private val DarkColors = darkColorScheme(
-    primary = LevikBlue,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF1D3258),
-    onPrimaryContainer = Color(0xFFBFDBFE),
-    secondary = Color(0xFF818CF8),
+    primary = Color(0xFF69ADFF),
+    onPrimary = Color(0xFF06192E),
+    primaryContainer = Color(0xFF173054),
+    onPrimaryContainer = Color(0xFFA6D0FF),
+    secondary = Color(0xFFB7A3FF),
     onSecondary = Color(0xFF1E1B4B),
     secondaryContainer = Color(0xFF2E2A6E),
     onSecondaryContainer = Color(0xFFE0E7FF),
-    tertiary = Color(0xFF4ADE80),
+    tertiary = Color(0xFF51DDC2),
     onTertiary = Color(0xFF032A17),
     tertiaryContainer = Color(0xFF0B3D28),
     onTertiaryContainer = Color(0xFF8FF0B8),
     background = LevikDarkBg,
-    onBackground = Color(0xFFF7FAFF),
+    onBackground = Color(0xFFF4F7FF),
     surface = LevikDarkSurface,
-    onSurface = Color(0xFFF7FAFF),
+    onSurface = Color(0xFFF4F7FF),
     surfaceVariant = LevikDarkSurfaceCard,
     onSurfaceVariant = LevikDarkMutedText,
     surfaceTint = LevikBlue,
@@ -191,7 +212,7 @@ private val DarkColors = darkColorScheme(
     inverseOnSurface = Color(0xFF0A1220),
     inversePrimary = LevikDarkBlue,
     outline = LevikDarkBorder,
-    outlineVariant = Color(0xFF1A2941),
+    outlineVariant = Color(0xFF263041),
     error = Color(0xFFF87171),
     onError = Color(0xFF3B0808),
     errorContainer = Color(0xFF531919),
@@ -200,64 +221,29 @@ private val DarkColors = darkColorScheme(
     surfaceBright = Color(0xFF111D30),
     surfaceContainerLowest = Color(0xFF020611),
     surfaceContainerLow = Color(0xFF06101E),
-    surfaceContainer = LevikDarkSurface,
+    surfaceContainer = LevikDarkSurfaceCard,
     surfaceContainerHigh = LevikDarkSurfaceCard,
     surfaceContainerHighest = Color(0xFF111E31),
-    scrim = Color.Black,
-)
-
-private val AmoledDarkColors = darkColorScheme(
-    primary = LevikBlue,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF122240),
-    onPrimaryContainer = Color(0xFFBFDBFE),
-    secondary = Color(0xFF818CF8),
-    onSecondary = Color(0xFF1E1B4B),
-    secondaryContainer = Color(0xFF1C1844),
-    onSecondaryContainer = Color(0xFFE0E7FF),
-    tertiary = Color(0xFF4ADE80),
-    onTertiary = Color(0xFF032A17),
-    tertiaryContainer = Color(0xFF0B3D28),
-    onTertiaryContainer = Color(0xFF8FF0B8),
-    background = Color(0xFF000000),
-    onBackground = Color(0xFFF7FAFF),
-    surface = Color(0xFF0A0E17),
-    onSurface = Color(0xFFF7FAFF),
-    surfaceVariant = Color(0xFF101724),
-    onSurfaceVariant = LevikDarkMutedText,
-    surfaceTint = LevikBlue,
-    inverseSurface = Color(0xFFEAF0FA),
-    inverseOnSurface = Color(0xFF0A1220),
-    inversePrimary = LevikDarkBlue,
-    outline = Color(0xFF1A263B),
-    outlineVariant = Color(0xFF162133),
-    error = Color(0xFFF87171),
-    onError = Color(0xFF3B0808),
-    errorContainer = Color(0xFF531919),
-    onErrorContainer = Color(0xFFFFCACA),
-    surfaceDim = Color.Black,
-    surfaceBright = Color(0xFF111927),
-    surfaceContainerLowest = Color.Black,
-    surfaceContainerLow = Color(0xFF050912),
-    surfaceContainer = Color(0xFF090E18),
-    surfaceContainerHigh = Color(0xFF0D1420),
-    surfaceContainerHighest = Color(0xFF121B2A),
     scrim = Color.Black,
 )
 
 @Composable
 fun LevikTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    useDynamicColors: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val systemInDark = isSystemInDarkTheme()
     val isDark = when (themeMode) {
         ThemeMode.SYSTEM -> systemInDark
-        ThemeMode.DARK, ThemeMode.AMOLED -> true
+        ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
     }
     val colorScheme = when {
-        themeMode == ThemeMode.AMOLED -> AmoledDarkColors
+        useDynamicColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            val context = LocalContext.current
+            if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
         isDark -> DarkColors
         else -> LightColors
     }
@@ -278,8 +264,9 @@ fun LevikTheme(
         colorScheme = colorScheme,
         typography = LevikTypography,
         shapes = LevikShapes,
-        content = content,
-    )
+    ) {
+        CompositionLocalProvider(LocalContentColor provides colorScheme.onBackground, content = content)
+    }
 }
 
 object LevikSwitchDefaults {

@@ -389,7 +389,6 @@
     <string name="theme_system">System default</string>
     <string name="theme_dark">Dark</string>
     <string name="theme_light">Light</string>
-    <string name="theme_amoled">AMOLED (Pure Black)</string>
     <string name="theme_dynamic_color">Dynamic Color (Material You)</string>
     <string name="theme_dynamic_color_desc">Match app colors to your system wallpaper</string>
 

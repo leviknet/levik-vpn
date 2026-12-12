@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_back">Back</string>
+    <string name="ui_on">VPN connected</string>
+    <string name="ui_off">VPN off</string>
+    <string name="ui_direct">Direct connection</string>
+    <string name="ui_paused">VPN paused</string>
+    <string name="ui_pause">Pause</string>
+    <string name="ui_resume">Resume</string>
+    <string name="ui_resumes_at">Resumes at %1$s</string>
+    <string name="ui_try_again">Try again</string>
+    <string name="ui_mode">VPN mode</string>
+    <string name="ui_connect">Connect</string>
+    <string name="ui_country_auto">Automatic server selection</string>
+    <string name="ui_receive">Download</string>
+    <string name="ui_send">Upload</string>
+    <string name="ui_welcome">Choose which sites and apps use your VPN.</string>
+    <string name="ui_sign_in">Sign in to Levik VPN</string>
+    <string name="ui_login_choice">How would you like to sign in?</string>
+    <string name="ui_trial">3 days free</string>
+    <string name="ui_city_auto">%1$s · Smart Auto</string>
+    <string name="ui_smart_auto">Smart Auto</string>
+    <string name="ui_short_stats">Stats</string>
+    <string name="ui_transfer_files">Transfer files</string>
+    <string name="ui_link">Levik account</string>
+    <string name="ui_connecting">Connecting</string>
+    <string name="ui_wait">Checking connection…</string>
+</resources>

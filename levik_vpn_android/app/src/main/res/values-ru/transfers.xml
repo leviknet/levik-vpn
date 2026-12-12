@@ -1,0 +1,22 @@
+<resources>
+    <string name="transfer_pick_device">Выберите устройство для отправки.</string>
+    <string name="transfer_received_files">Полученные файлы</string>
+    <string name="transfer_share_wifi">Раздать через Wi-Fi</string>
+    <string name="transfer_receive_wifi">Получить интернет</string>
+    <string name="transfer_receive_hint">Подключитесь к точке доступа телефона, на котором уже включена раздача VPN.</string>
+    <string name="transfer_hotspot_settings">Настроить точку доступа</string>
+    <string name="transfer_host_duration">Раздача действует один час. Подключите другое устройство к этой сети Wi-Fi и выберите «Получить» в Levik VPN.</string>
+    <string-array name="transfer_host_steps">
+        <item>Включите мобильный интернет и подключите VPN.</item>
+        <item>Включите точку доступа Wi-Fi и задайте пароль.</item>
+        <item>Вернитесь сюда, выберите адрес точки доступа и начните раздачу.</item>
+    </string-array>
+    <string-array name="transfer_receive_steps">
+        <item>На другом телефоне откройте «Поделиться VPN» и выберите «Через Levik».</item>
+        <item>На этом телефоне отсканируйте QR-код или вставьте приглашение.</item>
+    </string-array>
+    <string name="transfer_confirm_hint">Подтвердите подключение и разрешите создание VPN в Android. Свой аккаунт и подписка не нужны.</string>
+    <string name="transfer_host_manual">Подключение без приложения</string>
+    <string name="transfer_scan_hint">Для сканирования QR-кода потребуется доступ к камере.</string>
+    <string name="transfer_scan">Сканировать QR-код</string>
+</resources>

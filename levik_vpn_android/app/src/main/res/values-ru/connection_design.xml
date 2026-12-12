@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_back">Назад</string>
+    <string name="ui_on">VPN подключён</string>
+    <string name="ui_off">VPN выключен</string>
+    <string name="ui_direct">Трафик идёт напрямую</string>
+    <string name="ui_paused">VPN на паузе</string>
+    <string name="ui_pause">Приостановить</string>
+    <string name="ui_resume">Возобновить</string>
+    <string name="ui_resumes_at">Включится в %1$s</string>
+    <string name="ui_try_again">Повторить</string>
+    <string name="ui_mode">Режим VPN</string>
+    <string name="ui_connect">Подключить</string>
+    <string name="ui_country_auto">Автовыбор сервера</string>
+    <string name="ui_receive">Загрузка</string>
+    <string name="ui_send">Отдача</string>
+    <string name="ui_welcome">Выберите, какие сайты и приложения будут работать через VPN.</string>
+    <string name="ui_sign_in">Вход в Levik VPN</string>
+    <string name="ui_login_choice">Как вам удобнее подтвердить вход?</string>
+    <string name="ui_trial">3 дня бесплатно</string>
+    <string name="ui_city_auto">%1$s · Smart Auto</string>
+    <string name="ui_smart_auto">Smart Auto</string>
+    <string name="ui_short_stats">Данные</string>
+    <string name="ui_transfer_files">Передать файлы</string>
+    <string name="ui_link">Личный кабинет</string>
+    <string name="ui_connecting">Подключение</string>
+    <string name="ui_wait">Проверяем соединение…</string>
+</resources>

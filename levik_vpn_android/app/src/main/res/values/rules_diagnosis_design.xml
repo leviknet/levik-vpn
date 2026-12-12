@@ -1,0 +1,27 @@
+<resources>
+    <string name="rules_sync_note">Saved to your account and applied across your devices.</string>
+    <string name="rules_priority_note">A website rule overrides categories and your VPN mode. It also covers subdomains.</string>
+    <string name="rules_add_site">Add a website</string>
+    <string name="rules_default_mode">Use mode</string>
+    <string name="rules_routes_limit">The limit of 100 saved subscriptions has been reached. The change is unconfirmed. Contact support.</string>
+    <string name="rules_routes_applied">Applied. View individual routes in your account.</string>
+    <string name="rules_routes_suspended">Inactive on this connection.</string>
+    <string name="rules_routes_pending">Waiting for changes to take effect.</string>
+    <string name="rules_routes_error">Could not apply the changes. Previous routes remain active.</string>
+    <string name="rules_routes_unsupported">Service routes are unavailable for this client or connection type.</string>
+    <string name="rules_routes_default">Saved to the cloud and applied by the regular VPN.</string>
+    <string name="rules_routes_title">Service routes</string>
+    <string name="rules_review_apps">Review app exclusions</string>
+    <string name="rules_excluded_apps">Site rules do not apply to apps excluded from the VPN.</string>
+    <string name="rules_routes_account">Open Service routes in your account to select a country or server for a website, use patterns like *.ru or choose devices.</string>
+    <string name="check_connection_ok">Connection working</string>
+    <string name="check_summary">Internet access and services checked.</string>
+    <string name="check_result_title">Check complete</string>
+    <string name="check_problem_title">Connection needs attention</string>
+    <string name="check_no_vpn">VPN is off</string>
+    <string name="check_services">Service checks</string>
+    <string name="check_other">Another website</string>
+    <string name="check_short_privacy">The address is excluded from reports and Levik statistics.</string>
+    <string name="check_running">Checking connectivity</string>
+    <string name="check_more">Show all services (%1$d)</string>
+</resources>

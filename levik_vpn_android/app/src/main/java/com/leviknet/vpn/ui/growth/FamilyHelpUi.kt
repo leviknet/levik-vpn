@@ -10,13 +10,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -30,8 +30,9 @@ import com.leviknet.vpn.core.network.FamilyHelpCommand
 import com.leviknet.vpn.core.network.FamilyHelpDevice
 import com.leviknet.vpn.core.network.FamilyHelpResponse
 import com.leviknet.vpn.core.platform.RemoteCommands
-import com.leviknet.vpn.ui.theme.LevikDimensions
-import com.leviknet.vpn.ui.theme.LevikGreen
+import com.leviknet.vpn.ui.LevikRow
+import com.leviknet.vpn.ui.ProfileTone
+import com.leviknet.vpn.ui.theme.LevikSwitchDefaults
 
 /** The member's own switch: lets the family owner help with their apps. */
 @Composable
@@ -40,9 +41,11 @@ internal fun FamilyHelpSwitch(allowed: Boolean, busy: Boolean, onChange: (Boolea
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = 60.dp)
+            .clip(MaterialTheme.shapes.medium)
             .toggleable(value = allowed, enabled = !busy, role = Role.Switch, onValueChange = onChange)
-            .semantics { stateDescription = state },
+            .semantics { stateDescription = state }
+            .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
@@ -54,7 +57,7 @@ internal fun FamilyHelpSwitch(allowed: Boolean, busy: Boolean, onChange: (Boolea
             )
         }
         // The row is the control; the switch only shows its state.
-        Switch(checked = allowed, onCheckedChange = null, enabled = !busy)
+        Switch(checked = allowed, onCheckedChange = null, enabled = !busy, colors = LevikSwitchDefaults.colors())
     }
 }
 
@@ -111,13 +114,13 @@ private fun HelpDevice(
     sending: String?,
     onSend: (String) -> Unit,
 ) {
-    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+    Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(device.name, fontWeight = FontWeight.Medium)
             Text(
                 "${platformLabel(device.platform)} · ${stringResource(presenceText(device))}",
                 style = MaterialTheme.typography.bodySmall,
-                color = if (device.online) LevikGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (device.online) ProfileTone.TEAL.color() else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (!device.remote) {
                 HelpNote(R.string.family_help_update_app)
@@ -125,14 +128,16 @@ private fun HelpDevice(
             }
             val waiting = latest != null && !latest.final
             GrowthController.HELP_COMMANDS.forEach { command ->
-                OutlinedButton(
+                LevikRow(
+                    icon = when (command) {
+                        "refresh_profile" -> R.drawable.lv_refresh_cw
+                        "auto_server" -> R.drawable.lv_globe
+                        else -> R.drawable.lv_download
+                    },
+                    title = stringResource(if (sending == device.ref) R.string.remote_sending else commandLabel(command)),
                     onClick = { onSend(command) },
                     enabled = sending == null && !waiting,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = LevikDimensions.ButtonHeight),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text(stringResource(if (sending == device.ref) R.string.remote_sending else commandLabel(command)))
-                }
+                )
             }
             latest?.let { command ->
                 Text(

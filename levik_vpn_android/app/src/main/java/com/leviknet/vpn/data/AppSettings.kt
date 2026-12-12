@@ -139,8 +139,14 @@ enum class DnsProvider(
 enum class ThemeMode {
     SYSTEM,
     DARK,
-    LIGHT,
-    AMOLED,
+    LIGHT;
+
+    companion object {
+        internal fun fromStored(value: String?): ThemeMode = when (value) {
+            "AMOLED" -> DARK
+            else -> entries.firstOrNull { it.name == value } ?: SYSTEM
+        }
+    }
 }
 
 class AppSettings(context: Context) {
@@ -306,12 +312,7 @@ class AppSettings(context: Context) {
         preferences.getString(CUSTOM_DNS_IPV4, "1.1.1.1") ?: "1.1.1.1",
     )
     private val mutableThemeMode = MutableStateFlow(
-        runCatching {
-            ThemeMode.valueOf(
-                preferences.getString(THEME_MODE, ThemeMode.SYSTEM.name)
-                    ?: ThemeMode.SYSTEM.name,
-            )
-        }.getOrDefault(ThemeMode.SYSTEM),
+        ThemeMode.fromStored(preferences.getString(THEME_MODE, null)),
     )
     private val mutableUseDynamicColors = MutableStateFlow(
         preferences.getBoolean(USE_DYNAMIC_COLORS, false),

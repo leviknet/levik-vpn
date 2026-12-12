@@ -18,20 +18,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -44,7 +40,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -56,10 +51,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,12 +60,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -86,7 +76,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -101,41 +90,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -155,7 +137,6 @@ import com.leviknet.vpn.core.auth.DeepLinkRouter
 import com.leviknet.vpn.core.auth.ActivationCodeParser
 import com.leviknet.vpn.core.logger.LogEntry
 import com.leviknet.vpn.core.logger.AppLogger
-import com.leviknet.vpn.core.network.LevikStatusSnapshot
 import com.leviknet.vpn.core.network.MobileAccountResponse
 import com.leviknet.vpn.core.network.SubscriptionSummary
 import com.leviknet.vpn.core.network.TrafficSummary
@@ -163,7 +144,6 @@ import com.leviknet.vpn.core.network.WhitelistMode
 import com.leviknet.vpn.core.platform.AnnouncementLevel
 import com.leviknet.vpn.core.platform.AppAnnouncement
 import com.leviknet.vpn.data.AntiDpiPreset
-import com.leviknet.vpn.data.DailyTraffic
 import com.leviknet.vpn.data.DnsProvider
 import com.leviknet.vpn.data.RoutingPreset
 import com.leviknet.vpn.data.SessionStatus
@@ -174,16 +154,11 @@ import com.leviknet.vpn.data.SplitTunnelPackageList
 import com.leviknet.vpn.data.AppIcon
 import com.leviknet.vpn.data.ThemeMode
 import com.leviknet.vpn.data.isActiveAt
-import com.leviknet.vpn.data.hasUsableYandexAuth
-import kotlinx.serialization.json.JsonObject
 import com.leviknet.vpn.ui.theme.*
 import com.leviknet.vpn.vpn.PreparedTunnelProfile
 import com.leviknet.vpn.vpn.EffectiveRoutingProfile
-import com.leviknet.vpn.vpn.TunnelServer
-import com.leviknet.vpn.vpn.TunnelServerCategory
 import com.leviknet.vpn.vpn.VpnConnectionState
 import com.leviknet.vpn.vpn.VpnFailure
-import com.leviknet.vpn.vpn.EXTERNAL_AUTO_ID
 import com.leviknet.vpn.vpn.ExternalPoolProgress
 import com.leviknet.vpn.vpn.VpnSnapshot
 import com.leviknet.vpn.vpn.InternetCheck
@@ -192,20 +167,12 @@ import com.leviknet.vpn.vpn.title
 import com.leviknet.vpn.ui.diagnosis.ConnectionRepair
 import com.leviknet.vpn.ui.diagnosis.RepairAction
 import com.leviknet.vpn.vpn.HotSwitchPhase
-import com.leviknet.vpn.vpn.countryFlag
 import com.leviknet.vpn.vpn.SmartSwitchReason
 import com.leviknet.vpn.vpn.smartProtocolLabel
 import com.leviknet.vpn.vpn.TunnelEngineKind
 import com.leviknet.vpn.vpn.createYandexGuestIntent
 import com.leviknet.vpn.vpn.isMobileServer
-import com.leviknet.vpn.vpn.hasUnlimitedTraffic
-import com.leviknet.vpn.vpn.CountryServerGroup
-import com.leviknet.vpn.vpn.CountryServerNode
-import com.leviknet.vpn.vpn.ServerProtocolGroup
-import com.leviknet.vpn.vpn.groupByCountry
-import com.leviknet.vpn.vpn.localizedCountryName
 import com.leviknet.vpn.vpn.localizedName
-import com.leviknet.vpn.vpn.protocol
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -249,7 +216,6 @@ fun LevikVpnApp(viewModel: AppViewModel) {
     var showGameAppSelectorDialog by remember { mutableStateOf(false) }
     var showDnsDialog by remember { mutableStateOf(false) }
     var showAppIconDialog by remember { mutableStateOf(false) }
-    var showThemeDialog by remember { mutableStateOf(false) }
     var showCustomRoutingDialog by remember { mutableStateOf(false) }
     var showRoutingPresetDialog by remember { mutableStateOf(false) }
     var showWifiProtectionDialog by remember { mutableStateOf(false) }
@@ -458,7 +424,10 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                         }
                     },
                     onOpenDns = { showDnsDialog = true },
-                    onOpenTheme = { showThemeDialog = true },
+                    onThemeSelected = viewModel::setThemeMode,
+                    onDynamicColorsChanged = viewModel::setUseDynamicColors,
+                    onWifiProtectionChanged = viewModel::setAutoConnectUntrustedWifi,
+                    onWebsiteSupport = viewModel::openWebsiteSupport,
                     onOpenAppIcon = { showAppIconDialog = true },
                     onOpenCustomRouting = { showCustomRoutingDialog = true },
                     onAutoConnectBootChanged = viewModel::setAutoConnectOnBoot,
@@ -503,28 +472,19 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                             )
                         }
                     },
-                    sharingChip = {
-                        if (!BuildConfig.IS_PLAY_DISTRIBUTION && sharingVpnConnected && sharing.host == null) {
-                            com.leviknet.vpn.ui.sharing.SharingChip { showSharing = true }
-                        }
-                    },
-                    remoteDevices = {
-                        if (!BuildConfig.IS_PLAY_DISTRIBUTION) {
-                            com.leviknet.vpn.ui.sharing.SharingProfileEntry(sharing) { showSharing = true }
-                        }
-                        if (viewModel.rules.enabled) {
-                            com.leviknet.vpn.ui.rules.RulesEntryCard(onClick = viewModel.rules::open)
-                        }
-                        if (viewModel.remoteAvailable) {
-                            RemoteDevicesCard(
-                                remote = state.remote,
-                                loading = state.remoteLoading,
-                                failed = state.remoteFailed,
-                                onRefresh = viewModel::refreshRemote,
-                                onOpen = viewModel::openRemote,
-                            )
-                        }
-                        viewModel.drop?.let { drop ->
+                    onOpenSharing = if (BuildConfig.IS_PLAY_DISTRIBUTION) null else ({ showSharing = true }),
+                    onOpenRules = if (viewModel.rules.enabled) viewModel.rules::open else null,
+                    remoteDevices = if (!viewModel.remoteAvailable) null else ({
+                        RemoteDevicesCard(
+                            remote = state.remote,
+                            loading = state.remoteLoading,
+                            failed = state.remoteFailed,
+                            onRefresh = viewModel::refreshRemote,
+                            onOpen = viewModel::openRemote,
+                        )
+                    }),
+                    dropContent = viewModel.drop?.let { drop ->
+                        @Composable {
                             val dropState by drop.state.collectAsStateWithLifecycle()
                             com.leviknet.vpn.ui.drop.DropCard(state = dropState, controller = drop)
                         }
@@ -635,6 +595,8 @@ fun LevikVpnApp(viewModel: AppViewModel) {
     if (rulesState.open) {
         com.leviknet.vpn.ui.rules.RulesScreen(
             state = rulesState,
+            routingPreset = state.routingPreset,
+            onOpenRouting = { viewModel.rules.close(); showRoutingPresetDialog = true },
             onClose = viewModel.rules::close,
             onRefresh = viewModel.rules::refresh,
             onSetCategory = viewModel.rules::setCategory,
@@ -679,22 +641,17 @@ fun LevikVpnApp(viewModel: AppViewModel) {
 
     if (state.showAppDataDisclosure) {
         var allowVpn by rememberSaveable { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = viewModel::declineAppDataDisclosure,
-            title = { Text(stringResource(R.string.app_data_disclosure_title)) },
-            text = {
-                Column(
-                    modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.app_data_disclosure_body),
-                    )
+        LevikSheet(viewModel::declineAppDataDisclosure) {
+            SheetTitle(stringResource(R.string.app_data_disclosure_title))
+            LevikGroup {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(stringResource(R.string.app_data_disclosure_body))
                     if (state.offerVpnDisclosureWithData) {
                         HorizontalDivider()
                         Text(stringResource(R.string.vpn_disclosure_body))
                         Row(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .clip(MaterialTheme.shapes.medium)
                                 .toggleable(allowVpn, role = Role.Checkbox, onValueChange = { allowVpn = it }),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -703,40 +660,33 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                             Text(stringResource(R.string.vpn_disclosure_allow_alongside))
                         }
                     }
-                    TextButton(onClick = viewModel::openPrivacyPolicy) {
-                        Text(stringResource(R.string.profile_privacy_policy))
-                    }
                 }
-            },
-            confirmButton = {
-                Button(onClick = { viewModel.acceptAppDataDisclosure(allowVpn) }) {
-                    Text(stringResource(R.string.app_data_disclosure_accept))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = viewModel::declineAppDataDisclosure) {
-                    Text(stringResource(R.string.app_data_disclosure_decline))
-                }
-            },
-        )
+            }
+            TextButton(onClick = viewModel::openPrivacyPolicy) {
+                Text(stringResource(R.string.profile_privacy_policy))
+            }
+            LevikButton(stringResource(R.string.app_data_disclosure_accept), { viewModel.acceptAppDataDisclosure(allowVpn) })
+            TextButton(onClick = viewModel::declineAppDataDisclosure, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.app_data_disclosure_decline))
+            }
+        }
     }
 
     if (state.showVpnDisclosure) {
-        AlertDialog(
-            onDismissRequest = viewModel::declineVpnDisclosure,
-            title = { Text(stringResource(R.string.vpn_disclosure_title)) },
-            text = { Text(stringResource(R.string.vpn_disclosure_body)) },
-            confirmButton = {
-                Button(onClick = viewModel::acceptVpnDisclosure) {
-                    Text(stringResource(R.string.vpn_disclosure_accept))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = viewModel::declineVpnDisclosure) {
-                    Text(stringResource(R.string.vpn_disclosure_decline))
-                }
-            },
-        )
+        LevikSheet(viewModel::declineVpnDisclosure) {
+            ProfileHero(R.drawable.lv_shield_check, stringResource(R.string.vpn_disclosure_title), compact = true)
+            LevikGroup {
+                Text(
+                    stringResource(R.string.vpn_disclosure_body), Modifier.padding(18.dp),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            LevikButton(stringResource(R.string.vpn_disclosure_accept), viewModel::acceptVpnDisclosure)
+            TextButton(onClick = viewModel::declineVpnDisclosure, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.vpn_disclosure_decline))
+            }
+        }
     }
 
     if (state.showRelayIntroduction) {
@@ -837,6 +787,12 @@ fun LevikVpnApp(viewModel: AppViewModel) {
     if (showRoutingPresetDialog) {
         RoutingPresetDialog(
             currentPreset = state.routingPreset,
+            onRules = if (viewModel.rules.enabled && state.session == SessionStatus.Authenticated) {
+                {
+                    showRoutingPresetDialog = false
+                    viewModel.rules.open()
+                }
+            } else null,
             isMobileServer = isMobileServer,
             onPresetSelected = {
                 viewModel.setRoutingPreset(it)
@@ -960,6 +916,7 @@ fun LevikVpnApp(viewModel: AppViewModel) {
             status = state.gameStatus.takeIf { gameConnected },
             onSelectApps = { showGameAppSelectorDialog = true },
             onExitSelected = viewModel::setGameExit,
+            onServers = { showGameDialog = false; viewModel.selectTab(AppTab.SERVERS) },
             onDismiss = { showGameDialog = false },
         )
     }
@@ -1022,14 +979,6 @@ fun LevikVpnApp(viewModel: AppViewModel) {
             currentIcon = state.appIcon,
             onIconSelected = viewModel::setAppIcon,
             onDismiss = { showAppIconDialog = false },
-        )
-    }
-
-    if (showThemeDialog) {
-        ThemeDialog(
-            currentTheme = state.themeMode,
-            onThemeSelected = viewModel::setThemeMode,
-            onDismiss = { showThemeDialog = false },
         )
     }
 
@@ -1115,17 +1064,20 @@ fun LevikVpnApp(viewModel: AppViewModel) {
         state.optionalDataDisclosure == null && pendingInstalledAppsAction == null && !shouldShowConnectionTelemetryNotice(state)
     ) {
         val language = LocalConfiguration.current.locales[0].language
-        AlertDialog(
-            onDismissRequest = viewModel::dismissInstalledReleaseNotes,
-            title = { Text(stringResource(R.string.update_whats_new_title, BuildConfig.VERSION_NAME)) },
-            text = {
-                Text(
-                    installedNotes.localized(language) ?: stringResource(R.string.update_whats_new_summary),
-                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                )
-            },
-            confirmButton = { Button(onClick = viewModel::dismissInstalledReleaseNotes) { Text(stringResource(R.string.close)) } },
-        )
+        LevikSheet(viewModel::dismissInstalledReleaseNotes) {
+            ProfileHero(
+                R.drawable.lv_layers,
+                stringResource(R.string.update_whats_new_title, BuildConfig.VERSION_NAME),
+                compact = true,
+            )
+            Text(
+                installedNotes.localized(language) ?: stringResource(R.string.update_whats_new_summary),
+                modifier = Modifier.padding(vertical = 18.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            LevikButton(stringResource(R.string.close), viewModel::dismissInstalledReleaseNotes)
+        }
     }
 
     val liveDeviceSubscription = state.account?.subscriptions
@@ -1394,7 +1346,8 @@ fun LevikVpnApp(viewModel: AppViewModel) {
 @Composable
 private fun LoadingScreen() {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator()
+        Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(130.dp))
+        CircularProgressIndicator(Modifier.size(112.dp), strokeWidth = 2.dp)
     }
 }
 
@@ -1429,7 +1382,7 @@ internal fun shouldShowActivationQr(
 ): Boolean = waitingForQr || (!hasCamera && waitingForWebsite)
 
 @Composable
-private fun LoginScreen(
+internal fun LoginScreen(
     appIcon: AppIcon,
     login: LoginUiState,
     snackbarHostState: SnackbarHostState,
@@ -1484,391 +1437,286 @@ private fun LoginScreen(
                 }
             }
         }
-        AlertDialog(
-            onDismissRequest = { showTrialChoice = false },
-            title = { Text(stringResource(R.string.trial_choice_title)) },
-            text = {
-                Column(
-                    modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.trial_choice_description),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (trialUsed) {
-                        Text(stringResource(R.string.trial_device_already_used))
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                showTrialChoice = false
-                                onDeviceTrial()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_shield),
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    stringResource(R.string.trial_regular_title),
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                if (recommendation == WhitelistMode.INACTIVE) Text(stringResource(R.string.trial_recommend_regular))
-                                Text(
-                                    stringResource(R.string.trial_regular_description),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showTrialChoice = false
-                            onLteTrial()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_speed),
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                stringResource(R.string.trial_lte_title),
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            if (recommendation == WhitelistMode.ACTIVE) Text(stringResource(R.string.trial_recommend_lte))
-                            Text(
-                                stringResource(R.string.trial_lte_description),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+        var selectedMobile by rememberSaveable { mutableStateOf(trialUsed) }
+        LevikSheet({ showTrialChoice = false }) {
+            SheetTitle(stringResource(R.string.ui_trial), stringResource(R.string.trial_choice_description))
+            if (trialUsed) {
+                Text(stringResource(R.string.trial_device_already_used), Modifier.padding(bottom = 14.dp))
+            }
+            Column(Modifier.selectableGroup()) {
+                if (!trialUsed) {
+                    LevikChoice(
+                        R.drawable.lv_wifi, stringResource(R.string.trial_regular_title),
+                        stringResource(R.string.trial_regular_description) +
+                            if (recommendation == WhitelistMode.INACTIVE) "\n" + stringResource(R.string.trial_recommend_regular) else "",
+                        !selectedMobile,
+                    ) { selectedMobile = false }
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showTrialChoice = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-        )
+                LevikChoice(
+                    R.drawable.lv_radio_tower, stringResource(R.string.trial_lte_title),
+                    stringResource(R.string.trial_lte_description) +
+                        if (recommendation == WhitelistMode.ACTIVE) "\n" + stringResource(R.string.trial_recommend_lte) else "",
+                    selectedMobile,
+                ) { selectedMobile = true }
+            }
+            Spacer(Modifier.height(10.dp))
+            LevikButton(
+                stringResource(if (selectedMobile) R.string.login_confirm_telegram else R.string.login_try_free),
+                onClick = {
+                    showTrialChoice = false
+                    if (selectedMobile || trialUsed) onLteTrial() else onDeviceTrial()
+                },
+            )
+        }
     }
 
     if (showSignInChoice) {
-        AlertDialog(
-            onDismissRequest = { showSignInChoice = false },
-            title = { Text(stringResource(R.string.login_sign_in)) },
-            text = {
-                Column(
-                    modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            showSignInChoice = false
-                            onWebsiteLogin()
-                        },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = LevikDimensions.ButtonHeight),
-                    ) {
-                        Text(stringResource(R.string.login_website))
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showSignInChoice = false
-                            onTelegramLogin()
-                        },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = LevikDimensions.ButtonHeight),
-                    ) {
-                        Text(stringResource(R.string.login_confirm_telegram))
-                    }
-                    Text(
-                        stringResource(R.string.login_telegram_privacy_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            showSignInChoice = false
-                            onQrLogin()
-                        },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = LevikDimensions.ButtonHeight),
-                    ) {
-                        Text(stringResource(R.string.login_qr))
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showSignInChoice = false }) { Text(stringResource(R.string.cancel)) }
-            },
-        )
+        LevikSheet({ showSignInChoice = false }) {
+            SheetTitle(stringResource(R.string.ui_sign_in), stringResource(R.string.ui_login_choice))
+            LevikGroup {
+                LevikRow(R.drawable.lv_user_round, stringResource(R.string.ui_link), {
+                    showSignInChoice = false
+                    onWebsiteLogin()
+                })
+                ProfileDivider()
+                LevikRow(R.drawable.lv_send, stringResource(R.string.login_confirm_telegram), {
+                    showSignInChoice = false
+                    onTelegramLogin()
+                }, tint = MaterialTheme.colorScheme.tertiary)
+                ProfileDivider()
+                LevikRow(R.drawable.lv_qr_code, stringResource(R.string.login_qr), {
+                    showSignInChoice = false
+                    onQrLogin()
+                }, tint = MaterialTheme.colorScheme.secondary)
+            }
+            Spacer(Modifier.height(16.dp))
+            ProfileNote(R.drawable.lv_lock_keyhole, R.string.login_telegram_privacy_note)
+        }
     }
 
     Scaffold(
-        containerColor = Color.Transparent,
+        containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 28.dp, vertical = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Surface(
-                modifier = Modifier.size(96.dp),
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 2.dp,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Image(
-                        painter = painterResource(appIcon.previewResource),
-                        contentDescription = null,
-                        modifier = Modifier.size(96.dp),
-                    )
-                }
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+            val idle = login == LoginUiState.Idle
+            val wide = maxWidth >= 600.dp && maxHeight < 520.dp && idle
+            val artHeight = when {
+                wide -> (maxHeight * .54f).coerceIn(100.dp, 256.dp)
+                idle -> (maxHeight - 475.dp * LocalDensity.current.fontScale).coerceIn(144.dp, 338.dp)
+                else -> 90.dp
             }
-            Spacer(Modifier.height(24.dp))
-            BrandTitle(isConnected = false)
-            Spacer(Modifier.height(20.dp))
-            Text(
-                text = when (login) {
-                    is LoginUiState.Waiting -> stringResource(
-                        if (waitingForQr) {
-                            R.string.login_waiting_qr
-                        } else if (waitingForApproval) {
-                            R.string.login_waiting_approval
-                        } else if (waitingForWebsite) {
-                            R.string.login_waiting_website
-                        } else {
-                            R.string.login_waiting_telegram
-                        },
-                    )
-                    LoginUiState.Expired -> stringResource(R.string.login_expired)
-                    else -> stringResource(R.string.login_title)
-                },
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = if (login is LoginUiState.Waiting) {
-                    stringResource(
-                        if (waitingForQr) {
-                            R.string.login_waiting_qr_description
-                        } else if (waitingForApproval) {
-                            R.string.login_waiting_approval_description
-                        } else if (waitingForWebsite) {
-                            R.string.login_waiting_website_description
-                        } else {
-                            R.string.login_waiting_telegram_description
-                        },
-                    )
-                } else {
-                    stringResource(R.string.login_description)
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                lineHeight = 20.sp,
-            )
-            if (login is LoginUiState.Waiting) {
-                Spacer(Modifier.height(18.dp))
-                if (showActivationQr) {
-                    val qrBitmap = remember(login.authorization.uri) {
-                        activationQrBitmap(login.authorization.uri)
-                    }
-                    Image(
-                        bitmap = qrBitmap.asImageBitmap(),
-                        contentDescription = stringResource(R.string.login_qr_code_description),
-                        modifier = Modifier
-                            .widthIn(max = 240.dp)
-                            .fillMaxWidth()
-                            .aspectRatio(1f)
-                            .clip(RoundedCornerShape(16.dp)),
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-                login.matchNumber?.let { number ->
-                    LoginMatchNumber(
-                        number = number,
-                        hint = stringResource(
-                            if (waitingForApproval) R.string.login_waiting_approval_description else R.string.login_match_hint,
-                        ),
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
+            val inset = if (maxWidth < 360.dp) 16.dp else 24.dp
+            val title: @Composable () -> Unit = {
+                WelcomeMark(appIcon, artHeight, idle)
+                Column(Modifier.padding(horizontal = inset), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = login.authorization.code,
-                        style = MaterialTheme.typography.titleLarge,
+                        text = when (login) {
+                            is LoginUiState.Waiting -> stringResource(
+                                if (waitingForQr) {
+                                    R.string.login_waiting_qr
+                                } else if (waitingForApproval) {
+                                    R.string.login_waiting_approval
+                                } else if (waitingForWebsite) {
+                                    R.string.login_waiting_website
+                                } else {
+                                    R.string.login_waiting_telegram
+                                },
+                            )
+                            LoginUiState.Expired -> stringResource(R.string.login_expired)
+                            else -> stringResource(R.string.app_name)
+                        },
+                        style = if (idle) MaterialTheme.typography.displayMedium else MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 3.sp,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                        color = LevikBlue,
-                    )
-                }
-                if (showActivationQr) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = stringResource(R.string.login_qr_caption),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
-                }
-            }
-            Spacer(Modifier.height(28.dp))
-            when (login) {
-                LoginUiState.Loading -> CircularProgressIndicator()
-                is LoginUiState.Waiting -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (login.telegramUri != null) OutlinedButton(
-                        onClick = onOpenTelegram,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_telegram),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.login_match_telegram), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    if (!waitingForQr) OutlinedButton(
-                        onClick = onOpenAgain,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(
-                            stringResource(
-                                if (waitingForApproval) {
-                                    R.string.login_confirm_website
-                                } else if (waitingForWebsite) {
-                                    R.string.login_open_website_again
-                                } else {
-                                    R.string.login_open_telegram_again
-                                },
-                            ),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    // A TV that shows its QR can still be signed in another way.
-                    TextButton(onClick = onOtherWay, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.login_other_way))
-                    }
-                }
-                LoginUiState.Expired -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = onRetry,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(stringResource(R.string.login_retry), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    TextButton(onClick = onOtherWay, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.login_other_way))
-                    }
-                }
-                LoginUiState.Idle -> {
-                    Button(
-                        onClick = { showTrialChoice = true },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_shield),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            stringResource(R.string.login_try_free),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
                     Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = { showSignInChoice = true },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(
-                            stringResource(R.string.login_sign_in),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                    Text(
+                        text = if (login is LoginUiState.Waiting) {
+                            stringResource(
+                                if (waitingForQr) {
+                                    R.string.login_waiting_qr_description
+                                } else if (waitingForApproval) {
+                                    R.string.login_waiting_approval_description
+                                } else if (waitingForWebsite) {
+                                    R.string.login_waiting_website_description
+                                } else {
+                                    R.string.login_waiting_telegram_description
+                                },
+                            )
+                        } else {
+                            stringResource(if (idle) R.string.ui_welcome else R.string.login_description)
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 23.sp,
+                    )
+                }
+            }
+            val actions: @Composable () -> Unit = {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = inset).padding(bottom = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (login is LoginUiState.Waiting) {
+                        Spacer(Modifier.height(18.dp))
+                        if (showActivationQr) {
+                            val qrBitmap = remember(login.authorization.uri) {
+                                activationQrBitmap(login.authorization.uri)
+                            }
+                            Image(
+                                bitmap = qrBitmap.asImageBitmap(),
+                                contentDescription = stringResource(R.string.login_qr_code_description),
+                                modifier = Modifier
+                                    .widthIn(max = 240.dp)
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(16.dp)),
+                            )
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        login.matchNumber?.let { number ->
+                            LoginMatchNumber(
+                                number = number,
+                                hint = stringResource(
+                                    if (waitingForApproval) R.string.login_waiting_approval_description else R.string.login_match_hint,
+                                ),
+                            )
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        ) {
+                            Text(
+                                text = login.authorization.code,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 3.sp,
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        if (showActivationQr) {
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = stringResource(R.string.login_qr_caption),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(if (wide) 10.dp else 28.dp))
+                    when (login) {
+                        LoginUiState.Loading -> CircularProgressIndicator()
+                        is LoginUiState.Waiting -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (login.telegramUri != null) OutlinedButton(
+                                onClick = onOpenTelegram,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = LevikDimensions.ButtonHeight),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_telegram),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.login_match_telegram), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            if (!waitingForQr) OutlinedButton(
+                                onClick = onOpenAgain,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = LevikDimensions.ButtonHeight),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text(
+                                    stringResource(
+                                        if (waitingForApproval) {
+                                            R.string.login_confirm_website
+                                        } else if (waitingForWebsite) {
+                                            R.string.login_open_website_again
+                                        } else {
+                                            R.string.login_open_telegram_again
+                                        },
+                                    ),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            // A TV that shows its QR can still be signed in another way.
+                            TextButton(onClick = onOtherWay, modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.login_other_way))
+                            }
+                        }
+                        LoginUiState.Expired -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = onRetry,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = LevikDimensions.ButtonHeight),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text(stringResource(R.string.login_retry), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            TextButton(onClick = onOtherWay, modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.login_other_way))
+                            }
+                        }
+                        LoginUiState.Idle -> {
+                            LevikButton(stringResource(R.string.login_try_free), { showTrialChoice = true })
+                            Spacer(Modifier.height(12.dp))
+                            LevikButton(stringResource(R.string.login_sign_in), { showSignInChoice = true }, secondary = true)
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    if (!BuildConfig.IS_PLAY_DISTRIBUTION) {
+                        TextButton(onClick = onReceiveInternet) {
+                            Icon(painterResource(R.drawable.lv_wifi), null, Modifier.size(19.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(stringResource(R.string.sharing_receive), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center)
+                        }
+                    }
+                    TextButton(onClick = onFreeProxy) {
+                        Icon(painterResource(R.drawable.lv_send), null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(stringResource(R.string.free_proxy_button), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center)
+                    }
+                    TextButton(onClick = onPrivacyPolicy) {
+                        Text(stringResource(R.string.profile_privacy_policy), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                    }
+                    if (onBackToOffline != null && login == LoginUiState.Idle) {
+                        TextButton(
+                            onClick = onBackToOffline,
+                            modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
+                        ) {
+                            Text(stringResource(R.string.close))
+                        }
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            if (!BuildConfig.IS_PLAY_DISTRIBUTION) {
-                TextButton(onClick = onReceiveInternet) {
-                    Text(stringResource(R.string.sharing_receive))
+            if (wide) {
+                Row(Modifier.widthIn(max = 980.dp).fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) { title() }
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { actions() }
                 }
-            }
-            TextButton(onClick = onFreeProxy) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_servers),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.free_proxy_button))
-            }
-            TextButton(
-                onClick = onPrivacyPolicy,
-                modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_privacy),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.profile_privacy_policy), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (onBackToOffline != null && login == LoginUiState.Idle) {
-                TextButton(
-                    onClick = onBackToOffline,
-                    modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
+            } else {
+                Column(
+                    modifier = Modifier.widthIn(max = 520.dp).fillMaxSize().verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    Text(stringResource(R.string.close))
+                    title()
+                    actions()
                 }
             }
         }
@@ -1923,7 +1771,10 @@ private fun MainContent(
     onOpenAdBlock: () -> Unit,
     onOpenGame: () -> Unit,
     onOpenDns: () -> Unit,
-    onOpenTheme: () -> Unit,
+    onThemeSelected: (ThemeMode) -> Unit,
+    onDynamicColorsChanged: (Boolean) -> Unit,
+    onWifiProtectionChanged: (Boolean) -> Unit,
+    onWebsiteSupport: () -> Unit,
     onOpenAppIcon: () -> Unit,
     onOpenCustomRouting: () -> Unit,
     onAutoConnectBootChanged: (Boolean) -> Unit,
@@ -1949,13 +1800,27 @@ private fun MainContent(
     onSharePresenceChanged: (Boolean) -> Unit,
     onSleepAtHomeChanged: (Boolean) -> Unit,
     sharingBanner: @Composable () -> Unit = {},
-    sharingChip: @Composable () -> Unit = {},
-    remoteDevices: @Composable () -> Unit = {},
+    onOpenSharing: (() -> Unit)? = null,
+    onOpenRules: (() -> Unit)? = null,
+    remoteDevices: (@Composable () -> Unit)? = null,
+    dropContent: (@Composable () -> Unit)? = null,
     /** LevikDrop above the tab bar, on every tab. */
     dropDock: @Composable () -> Unit = {},
 ) {
     val isTelevision = LocalConfiguration.current.uiMode and
         Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION
+    val profileState = androidx.compose.runtime.key(state.tab) {
+        androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    }
+    var showProfileSettings by rememberSaveable { mutableStateOf(false) }
+    var showDrop by rememberSaveable { mutableStateOf(false) }
+    var profileNested by remember { mutableStateOf(false) }
+    var statsNested by remember { mutableStateOf(false) }
+    val nested = when (state.tab) {
+        AppTab.PROFILE -> profileNested || state.subscriptionManagementOpen
+        AppTab.STATS -> statsNested
+        else -> false
+    }
     BackHandler(
         enabled = state.tab == AppTab.PROFILE && state.subscriptionManagementOpen,
         onBack = onCloseSubscriptionManagement,
@@ -1970,7 +1835,7 @@ private fun MainContent(
             }
         },
         bottomBar = {
-            if (!isTelevision) {
+            if (!isTelevision && !nested) {
                 AppNavigationBar(
                     selected = state.tab,
                     onSelected = onTabSelected,
@@ -1991,14 +1856,15 @@ private fun MainContent(
                 onTrial = onTrial,
                 onOpenPauseVpn = onOpenPauseVpn,
                 onResumeVpn = onResumeVpn,
-                onProfile = { onTabSelected(AppTab.PROFILE) },
+                onSettings = { showProfileSettings = true; onTabSelected(AppTab.PROFILE) },
+                onDrop = if (state.session != SessionStatus.Authenticated || dropContent == null) null else ({ showDrop = true; onTabSelected(AppTab.PROFILE) }),
+                onStats = { onTabSelected(AppTab.STATS) },
                 onServers = { onTabSelected(AppTab.SERVERS) },
                 onOpenRoutingPreset = onOpenRoutingPreset,
                 onDismissAnnouncement = onDismissAnnouncement,
                 onOpenAnnouncementLink = onOpenAnnouncementLink,
                 batteryHint = batteryHint,
                 sharingBanner = sharingBanner,
-                sharingChip = sharingChip,
             )
             AppTab.SERVERS -> ServersScreen(
                 modifier = contentModifier,
@@ -2039,6 +1905,8 @@ private fun MainContent(
                 trafficHistory = state.trafficHistory,
                 perAppTraffic = state.perAppTraffic,
                 onRunDiagnostics = onRunDiagnostics,
+                onHome = { onTabSelected(AppTab.HOME) },
+                onStatsNestedChanged = { statsNested = it },
                 onAnalyzeAppTraffic = onAnalyzeAppTraffic,
                 onResetPerAppTrafficBaseline = onResetPerAppTrafficBaseline,
                 onClearTrafficHistory = onClearTrafficHistory,
@@ -2055,89 +1923,108 @@ private fun MainContent(
                     onPurchase = onPurchase,
                     onContinueOrder = onContinueOrder,
                 )
-            } else ProfileScreen(
-                appIcon = state.appIcon,
-                modifier = contentModifier,
-                account = state.account,
-                profile = state.profile,
-                session = state.session,
-                login = state.login,
-                loading = state.refreshing,
-                onRefresh = onRefresh,
-                onSupport = onSupport,
-                onFreeProxy = onFreeProxy,
-                onPrivacyPolicy = onPrivacyPolicy,
-                onDeleteAccount = onDeleteAccount,
-                onRelinkAccount = onRelinkAccount,
-                onLogout = onLogout,
-                routingPreset = state.routingPreset,
-                isMobileServer = (state.vpn.state == VpnConnectionState.CONNECTED &&
-                    state.vpn.effectiveRoutingProfile == EffectiveRoutingProfile.LTE) ||
-                    state.profile?.servers?.firstOrNull { it.id == displayedServerId(state) }?.isMobileServer() == true,
-                onOpenRoutingPreset = onOpenRoutingPreset,
-                advancedMode = state.advancedMode,
-                onAdvancedModeChanged = onAdvancedModeChanged,
-                antiDpiPreset = state.antiDpiPreset,
-                antiDpiEnabled = state.antiDpiEnabled,
-                onOpenAntiDpi = onOpenAntiDpi,
-                onAntiDpiChanged = onAntiDpiChanged,
-                autoHealingEnabled = state.autoHealingEnabled,
-                onAutoHealingChanged = onAutoHealingChanged,
-                onOpenKillSwitch = onOpenKillSwitch,
-                onOpenWifiProtection = onOpenWifiProtection,
-                selectedSubscriptionId = state.selectedSubscriptionId,
-                subscriptionSelectionEnabled = state.vpn.state in setOf(
-                    VpnConnectionState.DISCONNECTED,
-                    VpnConnectionState.ERROR,
-                ),
-                onSubscriptionSelected = onSubscriptionSelected,
-                onSubscriptionShieldChanged = onSubscriptionShieldChanged,
-                onOpenDevices = onOpenDevices,
-                onScanActivation = onScanActivation,
-                splitTunnelMode = state.splitTunnelMode,
-                splitTunnelSelectedCount = state.splitTunnelPackages.size,
-                onOpenSplitTunneling = onOpenSplitTunneling,
-                onOpenAdBlock = onOpenAdBlock,
-                adBlockMode = state.appAdBlock.mode,
-                gameAvailable = state.profile?.servers?.any { it.engine == TunnelEngineKind.LEVIK_GAME } == true,
-                gameSelectedCount = state.gamePackages.size,
-                onOpenGame = onOpenGame,
-                dnsProvider = state.dnsProvider,
-                useDoh = state.useDoh,
-                onOpenDns = onOpenDns,
-                themeMode = state.themeMode,
-                onOpenTheme = onOpenTheme,
-                onOpenAppIcon = onOpenAppIcon,
-                onOpenCustomRouting = onOpenCustomRouting,
-                customDirectCount = state.customDirectDomains.size,
-                customProxyCount = state.customProxyDomains.size,
-                autoConnectOnBoot = state.autoConnectOnBoot,
-                onAutoConnectBootChanged = onAutoConnectBootChanged,
-                autoFallbackServer = state.autoFallbackServer,
-                onAutoFallbackChanged = onAutoFallbackChanged,
-                anonymousTelemetryEnabled = state.anonymousTelemetryEnabled,
-                whitelistMapEnabled = state.whitelistMapEnabled,
-                onWhitelistMapChanged = onWhitelistMapChanged,
-                onOpenWhitelistMap = onOpenWhitelistMap,
-                onAnonymousTelemetryChanged = onAnonymousTelemetryChanged,
-                connectionTelemetryEnabled = state.connectionTelemetryEnabled,
-                onConnectionTelemetryChanged = onConnectionTelemetryChanged,
-                onShareReferralLink = onShareReferralLink,
-                onOpenFamily = onOpenFamily,
-                onOpenPlans = onOpenPlans,
-                onRequestBatteryOptimization = onRequestBatteryOptimization,
-                onCheckForUpdates = onCheckForUpdates,
-                onOpenLogs = onOpenLogs,
-                settingsSyncEnabled = state.settingsSyncEnabled,
-                settingsSyncedAt = state.settingsSyncedAt,
-                onSettingsSyncChanged = onSettingsSyncChanged,
-                sharePresence = state.sharePresence,
-                onSharePresenceChanged = onSharePresenceChanged,
-                sleepAtHome = state.sleepAtHome,
-                onSleepAtHomeChanged = onSleepAtHomeChanged,
-                onOpenCabinet = onOpenCabinet,
-                remoteDevices = remoteDevices,
-            )
+            } else profileState.SaveableStateProvider("profile") {
+                ProfileScreen(
+                    appIcon = state.appIcon,
+                    modifier = contentModifier,
+                    account = state.account,
+                    profile = state.profile,
+                    session = state.session,
+                    login = state.login,
+                    loading = state.refreshing,
+                    onRefresh = onRefresh,
+                    onSupport = onSupport,
+                    onFreeProxy = onFreeProxy,
+                    onPrivacyPolicy = onPrivacyPolicy,
+                    onDeleteAccount = onDeleteAccount,
+                    onRelinkAccount = onRelinkAccount,
+                    onLogout = onLogout,
+                    routingPreset = state.routingPreset,
+                    isMobileServer = (state.vpn.state == VpnConnectionState.CONNECTED &&
+                        state.vpn.effectiveRoutingProfile == EffectiveRoutingProfile.LTE) ||
+                        state.profile?.servers?.firstOrNull { it.id == displayedServerId(state) }?.isMobileServer() == true,
+                    onOpenRoutingPreset = onOpenRoutingPreset,
+                    advancedMode = state.advancedMode,
+                    onAdvancedModeChanged = onAdvancedModeChanged,
+                    antiDpiPreset = state.antiDpiPreset,
+                    antiDpiEnabled = state.antiDpiEnabled,
+                    onOpenAntiDpi = onOpenAntiDpi,
+                    onAntiDpiChanged = onAntiDpiChanged,
+                    autoHealingEnabled = state.autoHealingEnabled,
+                    onAutoHealingChanged = onAutoHealingChanged,
+                    onOpenKillSwitch = onOpenKillSwitch,
+                    onOpenWifiProtection = onOpenWifiProtection,
+                    selectedSubscriptionId = state.selectedSubscriptionId,
+                    subscriptionSelectionEnabled = state.vpn.state in setOf(
+                        VpnConnectionState.DISCONNECTED,
+                        VpnConnectionState.ERROR,
+                    ),
+                    onSubscriptionSelected = onSubscriptionSelected,
+                    onSubscriptionShieldChanged = onSubscriptionShieldChanged,
+                    onOpenDevices = onOpenDevices,
+                    onScanActivation = onScanActivation,
+                    splitTunnelMode = state.splitTunnelMode,
+                    splitTunnelSelectedCount = state.splitTunnelPackages.size,
+                    onOpenSplitTunneling = onOpenSplitTunneling,
+                    onOpenAdBlock = onOpenAdBlock,
+                    adBlockMode = state.appAdBlock.mode,
+                    gameAvailable = state.profile?.servers?.any { it.engine == TunnelEngineKind.LEVIK_GAME } == true,
+                    gameSelectedCount = state.gamePackages.size,
+                    onOpenGame = onOpenGame,
+                    dnsProvider = state.dnsProvider,
+                    useDoh = state.useDoh,
+                    onOpenDns = onOpenDns,
+                    themeMode = state.themeMode,
+                    onThemeSelected = onThemeSelected,
+                    useDynamicColors = state.useDynamicColors,
+                    onDynamicColorsChanged = onDynamicColorsChanged,
+                    onProfileNestedChanged = { profileNested = it },
+                    initialSettings = showProfileSettings,
+                    onSettingsConsumed = { showProfileSettings = false },
+                    initialDrop = showDrop,
+                    onDropConsumed = { showDrop = false },
+                    onWebsiteSupport = onWebsiteSupport,
+                    onRunDiagnostics = onRunDiagnostics,
+                    onHome = { onTabSelected(AppTab.HOME) },
+                    killSwitchEnabled = state.killSwitchEnabled,
+                    wifiProtectionEnabled = state.autoConnectUntrustedWifi,
+                    trustedWifiCount = state.trustedWifiSsids.size,
+                    onWifiProtectionChanged = onWifiProtectionChanged,
+                    onOpenRules = onOpenRules,
+                    onOpenSharing = onOpenSharing,
+                    dropContent = dropContent,
+                    onOpenAppIcon = onOpenAppIcon,
+                    onOpenCustomRouting = onOpenCustomRouting,
+                    customDirectCount = state.customDirectDomains.size,
+                    customProxyCount = state.customProxyDomains.size,
+                    autoConnectOnBoot = state.autoConnectOnBoot,
+                    onAutoConnectBootChanged = onAutoConnectBootChanged,
+                    autoFallbackServer = state.autoFallbackServer,
+                    onAutoFallbackChanged = onAutoFallbackChanged,
+                    anonymousTelemetryEnabled = state.anonymousTelemetryEnabled,
+                    whitelistMapEnabled = state.whitelistMapEnabled,
+                    onWhitelistMapChanged = onWhitelistMapChanged,
+                    onOpenWhitelistMap = onOpenWhitelistMap,
+                    onAnonymousTelemetryChanged = onAnonymousTelemetryChanged,
+                    connectionTelemetryEnabled = state.connectionTelemetryEnabled,
+                    onConnectionTelemetryChanged = onConnectionTelemetryChanged,
+                    onShareReferralLink = onShareReferralLink,
+                    onOpenFamily = onOpenFamily,
+                    onOpenPlans = onOpenPlans,
+                    onRequestBatteryOptimization = onRequestBatteryOptimization,
+                    onCheckForUpdates = onCheckForUpdates,
+                    onOpenLogs = onOpenLogs,
+                    settingsSyncEnabled = state.settingsSyncEnabled,
+                    settingsSyncedAt = state.settingsSyncedAt,
+                    onSettingsSyncChanged = onSettingsSyncChanged,
+                    sharePresence = state.sharePresence,
+                    onSharePresenceChanged = onSharePresenceChanged,
+                    sleepAtHome = state.sleepAtHome,
+                    onSleepAtHomeChanged = onSleepAtHomeChanged,
+                    onOpenCabinet = onOpenCabinet,
+                    remoteDevices = remoteDevices,
+                )
+            }
             }
         }
         if (isTelevision) {
@@ -2165,7 +2052,12 @@ private fun MainContent(
                 }
             }
         } else {
-            tabContent(Modifier.padding(padding).consumeWindowInsets(padding))
+            Box(
+                Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                tabContent(Modifier.widthIn(max = 680.dp))
+            }
         }
     }
 }
@@ -2231,74 +2123,6 @@ private fun TvNavigationRail(
                         indicatorColor = LevikBlue.copy(alpha = 0.12f),
                     ),
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AppNavigationBar(
-    selected: AppTab,
-    onSelected: (AppTab) -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color.Transparent)
-            .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(LevikDimensions.CardRadius),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-            tonalElevation = 0.dp,
-            shadowElevation = 4.dp,
-            border = androidx.compose.foundation.BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.outline,
-            ),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 72.dp)
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                NavigationDestination.entries.forEach { destination ->
-                    val isSelected = selected == destination.tab
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 56.dp)
-                            .selectable(
-                                selected = isSelected,
-                                role = Role.Tab,
-                                onClick = { onSelected(destination.tab) },
-                            )
-                            .padding(horizontal = 2.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        val color = if (isSelected) LevikBlue else MaterialTheme.colorScheme.onSurfaceVariant
-                        Icon(
-                            painter = painterResource(destination.icon),
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                            tint = color,
-                        )
-                        Text(
-                            text = stringResource(destination.label),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 3,
-                            textAlign = TextAlign.Center,
-                            color = color,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
             }
         }
     }
@@ -2385,7 +2209,9 @@ private fun HomeScreen(
     onTrial: () -> Unit,
     onOpenPauseVpn: () -> Unit,
     onResumeVpn: () -> Unit,
-    onProfile: () -> Unit,
+    onSettings: () -> Unit,
+    onDrop: (() -> Unit)?,
+    onStats: () -> Unit,
     onServers: () -> Unit,
     onOpenRoutingPreset: () -> Unit,
     onDismissAnnouncement: (String) -> Unit,
@@ -2393,14 +2219,8 @@ private fun HomeScreen(
     batteryHint: @Composable () -> Unit,
     /** Hotspot hint or active-sharing status; emits nothing (not even spacing) otherwise. */
     sharingBanner: @Composable () -> Unit = {},
-    sharingChip: @Composable () -> Unit = {},
 ) {
-    val selectedServer = state.profile?.servers?.firstOrNull {
-        it.id == displayedServerId(state)
-    }
     val isConnected = state.vpn.state == VpnConnectionState.CONNECTED
-    val isMobileServer = (isConnected && state.vpn.effectiveRoutingProfile == EffectiveRoutingProfile.LTE) ||
-        selectedServer?.isMobileServer() == true
     val account = state.account
     val trialAvailable = account?.trial?.eligible == true
     val activeSubscriptions = account?.subscriptions.orEmpty().filter { it.isActiveAt(Instant.now()) }
@@ -2408,355 +2228,193 @@ private fun HomeScreen(
     val currentSubscription = activeSubscriptions.firstOrNull { it.uuid == currentSubscriptionId }
         ?: activeSubscriptions.singleOrNull()
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp),
-    ) {
-        Spacer(Modifier.height(14.dp))
-        // Top Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BrandTitle(isConnected = isConnected && state.vpn.connectionCheck()?.title == null)
-            Spacer(Modifier.weight(1f))
-            Surface(
-                onClick = onProfile,
-                modifier = Modifier.size(48.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_crown),
-                        contentDescription = stringResource(R.string.content_plan),
-                        modifier = Modifier.size(24.dp),
-                        tint = LevikBlue,
-                    )
-                }
+    ConnectionOverview(
+        state, modifier, onSettings, onDrop, onConnect, onResumeVpn, onOpenPauseVpn, onServers,
+        onOpenRoutingPreset, onStats,
+        notices = {
+            sharingBanner()
+            state.announcements.forEach { announcement ->
+                Spacer(Modifier.height(12.dp))
+                AnnouncementBanner(
+                    announcement = announcement,
+                    onDismiss = { onDismissAnnouncement(announcement.id) },
+                    onOpenLink = onOpenAnnouncementLink,
+                )
             }
-        }
-        sharingBanner()
-        state.announcements.forEach { announcement ->
-            Spacer(Modifier.height(12.dp))
-            AnnouncementBanner(
-                announcement = announcement,
-                onDismiss = { onDismissAnnouncement(announcement.id) },
-                onOpenLink = onOpenAnnouncementLink,
-            )
-        }
-        if (state.whitelistMode == WhitelistMode.ACTIVE) {
-            Spacer(Modifier.height(12.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    LevikBlue.copy(alpha = 0.35f),
-                ),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            if (state.whitelistMode == WhitelistMode.ACTIVE) {
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        LevikBlue.copy(alpha = 0.35f),
+                    ),
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_shield),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = LevikBlue,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(
-                            if (currentSubscription?.capabilities?.whitelistRelay == false) {
-                                R.string.whitelist_plan_unsupported_banner
-                            } else {
-                                R.string.whitelist_active_banner
-                            },
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
-            }
-        }
-        val gameStatus = state.gameStatus
-        if (isConnected && state.vpn.engine == TunnelEngineKind.LEVIK_GAME && gameStatus != null) {
-            Spacer(Modifier.height(12.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                border = androidx.compose.foundation.BorderStroke(1.dp, LevikBlue.copy(alpha = 0.35f)),
-            ) {
-                GameStatusText(gameStatus, Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
-            }
-        }
-
-        batteryHint()
-        Spacer(Modifier.height(18.dp))
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Surface(
-                onClick = onOpenRoutingPreset,
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_shield),
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(routingModeLabel(state.routingPreset, isMobileServer)),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-            sharingChip()
-        }
-
-        // Central Power Button with Glowing Ring and Status
-        Spacer(Modifier.height(28.dp))
-        Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.Center,
-        ) {
-            PowerButton(
-                vpn = state.vpn,
-                busy = state.refreshing,
-                trialReady = state.trialReady,
-                onClick = onConnect,
-            )
-        }
-
-        val check = state.vpn.connectionCheck()
-        if (state.vpn.engine != TunnelEngineKind.LEVIK_GAME && !state.refreshing &&
-            (isConnected || state.vpn.state == VpnConnectionState.ERROR || state.vpn.state == VpnConnectionState.LOCKDOWN ||
-                state.vpn.internetCheck == InternetCheck.OFFLINE)) {
-            Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (!BuildConfig.IS_PLAY_DISTRIBUTION) ConnectionRepair(state.vpn, state.automaticServer, onRepair, onServers)
-                if (state.routingPreset != RoutingPreset.BLOCKED_ONLY &&
-                    (check == InternetCheck.UNKNOWN || check == InternetCheck.OFFLINE || check == InternetCheck.BLOCKED)) {
-                    TextButton(onClick = onRecheckInternet) { Text(stringResource(R.string.internet_retry)) }
-                }
-                TextButton(onClick = onRunDiagnostics, enabled = !state.runningDiagnostics) {
-                    Text(stringResource(if (check == InternetCheck.VERIFIED || check == InternetCheck.CHECKING)
-                        R.string.internet_check else R.string.internet_help))
-                }
-            }
-        }
-
-        if (trialAvailable) {
-            Spacer(Modifier.height(22.dp))
-            ElevatedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
-                elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
-            ) {
-                Column(Modifier.padding(18.dp)) {
-                    Text(
-                        text = stringResource(R.string.trial_mobile_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = stringResource(R.string.trial_mobile_description),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Button(
-                        onClick = onTrial,
-                        enabled = !state.refreshing && state.login !is LoginUiState.Loading,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                        shape = RoundedCornerShape(14.dp),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_shield),
                             contentDescription = null,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(18.dp),
+                            tint = LevikBlue,
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            stringResource(R.string.trial_mobile_activate),
+                            text = stringResource(
+                                if (currentSubscription?.capabilities?.whitelistRelay == false) {
+                                    R.string.whitelist_plan_unsupported_banner
+                                } else {
+                                    R.string.whitelist_active_banner
+                                },
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                     }
                 }
             }
-        }
-
-        // Action Button (Pause / Resume)
-        if (state.vpn.state == VpnConnectionState.PAUSED) {
-            Spacer(Modifier.height(22.dp))
-            ElevatedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
-                elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+            val gameStatus = state.gameStatus
+            if (isConnected && state.vpn.engine == TunnelEngineKind.LEVIK_GAME && gameStatus != null) {
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, LevikBlue.copy(alpha = 0.35f)),
                 ) {
-                    val home = state.vpn.pausedAtHome
-                    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                    val formatted = String.format(
-                        java.util.Locale.US,
-                        "%02d:%02d",
-                        state.vpn.pausedRemainingSeconds / 60,
-                        state.vpn.pausedRemainingSeconds % 60,
-                    )
-                    Text(
-                        text = if (home != null) stringResource(R.string.status_home) else stringResource(R.string.status_paused, formatted),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706),
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = if (home != null) stringResource(R.string.home_sleep_desc, home) else stringResource(R.string.pause_vpn_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Button(
-                        onClick = onResumeVpn,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isDark) LevikGreen else Color(0xFF16A34A),
-                        ),
-                    ) {
-                        Text(
-                            stringResource(if (home != null) R.string.home_sleep_resume else R.string.resume_vpn_btn),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                        )
-                    }
+                    GameStatusText(gameStatus, Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
                 }
             }
-        } else if (state.vpn.state == VpnConnectionState.CONNECTED) {
-            Spacer(Modifier.height(22.dp))
-            Surface(
-                onClick = onOpenPauseVpn,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = LevikDimensions.ButtonHeight),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_pause),
-                        contentDescription = null,
-                        tint = LevikBlue,
-                        modifier = Modifier.size(24.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = stringResource(R.string.pause_vpn_btn),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
-        }
+        },
+        details = {
+            HotSwitchNotice(state.vpn, onReconnectAll, Modifier.padding(top = 14.dp))
 
-        // Server Summary and Traffic Card
-        Spacer(Modifier.height(24.dp))
-        ServerSummaryCard(
-            server = selectedServer,
-            vpn = state.vpn,
-            lteTraffic = state.lteTraffic,
-            pingMs = state.pingMs,
-            automaticServer = state.automaticServer,
-            onClick = onServers,
-        )
-        HotSwitchNotice(state.vpn, onReconnectAll, Modifier.padding(top = 14.dp))
-
-        state.vpn.failure?.let { failure ->
-            Spacer(Modifier.height(14.dp))
-            Text(
-                text = failure.localized(),
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            state.vpn.failureDetail?.let { detail ->
-                Spacer(Modifier.height(4.dp))
+            state.vpn.failure?.let { failure ->
+                Spacer(Modifier.height(14.dp))
                 Text(
-                    text = stringResource(R.string.failure_detail_label, detail),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
+                    text = failure.localized(),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                state.vpn.failureDetail?.let { detail ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.failure_detail_label, detail),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
-        }
-        Spacer(Modifier.height(20.dp))
-    }
+            val check = state.vpn.connectionCheck()
+            if (check != InternetCheck.VERIFIED && state.vpn.engine != TunnelEngineKind.LEVIK_GAME && !state.refreshing &&
+                (isConnected || state.vpn.state == VpnConnectionState.ERROR || state.vpn.state == VpnConnectionState.LOCKDOWN ||
+                    state.vpn.internetCheck == InternetCheck.OFFLINE)) {
+                Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (!BuildConfig.IS_PLAY_DISTRIBUTION) ConnectionRepair(state.vpn, state.automaticServer, onRepair, onServers)
+                    if (state.routingPreset != RoutingPreset.BLOCKED_ONLY &&
+                        (check == InternetCheck.UNKNOWN || check == InternetCheck.OFFLINE || check == InternetCheck.BLOCKED)) {
+                        TextButton(onClick = onRecheckInternet) { Text(stringResource(R.string.internet_retry)) }
+                    }
+                    TextButton(onClick = onRunDiagnostics, enabled = !state.runningDiagnostics) {
+                        Text(stringResource(if (check == InternetCheck.CHECKING)
+                            R.string.internet_check else R.string.internet_help))
+                    }
+                }
+            }
+            if (check == InternetCheck.VERIFIED && !BuildConfig.IS_PLAY_DISTRIBUTION && state.vpn.repair != null) {
+                ConnectionRepair(state.vpn, state.automaticServer, onRepair, onServers)
+            }
+            if (trialAvailable) {
+                Spacer(Modifier.height(22.dp))
+                ElevatedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.elevatedCardColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                    elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
+                ) {
+                    Column(Modifier.padding(18.dp)) {
+                        Text(
+                            text = stringResource(R.string.trial_mobile_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.trial_mobile_description),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Button(
+                            onClick = onTrial,
+                            enabled = !state.refreshing && state.login !is LoginUiState.Loading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = LevikDimensions.ButtonHeight),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_shield),
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                stringResource(R.string.trial_mobile_activate),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+            batteryHint()
+        },
+    )
 }
 
 @Composable
-private fun BrandTitle(isConnected: Boolean = false) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = "Levik",
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground,
-            letterSpacing = (-0.5).sp,
+private fun WelcomeMark(icon: AppIcon, height: androidx.compose.ui.unit.Dp, showRibbon: Boolean) {
+    val light = MaterialTheme.colorScheme.background.luminance() > .5f
+    val background = MaterialTheme.colorScheme.background
+    val colorFilter = remember(light) {
+        if (!light) null else ColorFilter.colorMatrix(
+            ColorMatrix(floatArrayOf(
+                0f, 0f, -1f, 0f, 255f,
+                0f, -.8f, 0f, 0f, 255f,
+                -.4f, 0f, 0f, 0f, 255f,
+                0f, 0f, 0f, 1f, 0f,
+            )),
         )
-        Text(
-            text = " VPN",
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-            letterSpacing = (-0.5).sp,
+    }
+    Box(Modifier.fillMaxWidth().height(height), contentAlignment = Alignment.Center) {
+        if (showRibbon) {
+            Image(
+                painterResource(R.drawable.levik_ribbon), null,
+                modifier = Modifier.fillMaxSize().drawWithCache {
+                    val mask = Brush.verticalGradient(
+                        0f to background, .37f to Color.Transparent, .78f to Color.Transparent, 1f to background,
+                    )
+                    onDrawWithContent { drawContent(); drawRect(mask) }
+                },
+                contentScale = ContentScale.FillBounds,
+                colorFilter = colorFilter,
+                alpha = if (light) .62f else .94f,
+            )
+        }
+        Image(
+            painterResource(icon.foregroundResource), null,
+            Modifier.size(height * .43f).scale(2.12f),
         )
     }
 }
@@ -2787,14 +2445,14 @@ private fun BatteryOptimizationHint(onOpen: () -> Unit, onDismiss: () -> Unit) {
 }
 
 @StringRes
-private fun routingModeLabel(preset: RoutingPreset, mobile: Boolean): Int = when (preset) {
+internal fun routingModeLabel(preset: RoutingPreset, mobile: Boolean): Int = when (preset) {
     RoutingPreset.GLOBAL -> R.string.routing_preset_global_short
     RoutingPreset.BYPASS_RU -> if (mobile) R.string.routing_preset_mobile_short else R.string.routing_preset_bypass_short
     RoutingPreset.BLOCKED_ONLY -> R.string.routing_preset_blocked_short
 }
 
 @Composable
-private fun SignalBarsIndicator(
+internal fun SignalBarsIndicator(
     pingMs: Long?,
     modifier: Modifier = Modifier,
 ) {
@@ -2811,12 +2469,12 @@ private fun SignalBarsIndicator(
         horizontalArrangement = Arrangement.spacedBy(2.5.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        val heights = listOf(6.dp, 10.dp, 14.dp, 18.dp)
+        val heights = listOf(5.dp, 8.dp, 11.dp, 14.dp)
         heights.forEachIndexed { index, height ->
             val isBarActive = index < bars
             Box(
                 modifier = Modifier
-                    .width(3.5.dp)
+                    .width(3.dp)
                     .height(height)
                     .clip(RoundedCornerShape(1.dp))
                     .background(
@@ -2829,261 +2487,7 @@ private fun SignalBarsIndicator(
 }
 
 @Composable
-private fun PowerButton(
-    vpn: VpnSnapshot,
-    busy: Boolean,
-    trialReady: Boolean,
-    onClick: () -> Unit,
-) {
-    val isConnected = vpn.state == VpnConnectionState.CONNECTED
-    val isTransitioning = busy || vpn.state in setOf(
-        VpnConnectionState.CONNECTING,
-        VpnConnectionState.RECONNECTING,
-        VpnConnectionState.STOPPING,
-    )
-    val isPaused = vpn.state == VpnConnectionState.PAUSED
-    val isError = vpn.state in setOf(VpnConnectionState.ERROR, VpnConnectionState.LOCKDOWN)
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-
-    val check = if (vpn.state == VpnConnectionState.RECONNECTING && vpn.internetCheck == InternetCheck.OFFLINE)
-        InternetCheck.OFFLINE else vpn.connectionCheck()
-    val localizedState = check?.title?.let { stringResource(it) } ?: vpn.state.localized()
-    val impaired = check == InternetCheck.BLOCKED || check == InternetCheck.OFFLINE
-    val primaryAccent = when {
-        impaired -> MaterialTheme.colorScheme.error
-        isConnected -> if (isDark) LevikBrightBlue else LevikBlue
-        isPaused -> if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
-        isError -> MaterialTheme.colorScheme.error
-        isTransitioning -> LevikBlue
-        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-    }
-
-    val glowAlpha by animateFloatAsState(
-        targetValue = if (isConnected) (if (isDark) 0.35f else 0.16f) else if (isTransitioning) (if (isDark) 0.2f else 0.10f) else 0.04f,
-        animationSpec = tween(500),
-        label = "glowAlpha",
-    )
-
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .widthIn(max = 240.dp)
-                .fillMaxWidth()
-                .aspectRatio(1f),
-            contentAlignment = Alignment.Center,
-        ) {
-            val sizeScale = maxWidth.value / 240f
-            // Ambient outer glow
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val radius = size.minDimension / 2
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            primaryAccent.copy(alpha = glowAlpha),
-                            primaryAccent.copy(alpha = glowAlpha * 0.4f),
-                            Color.Transparent,
-                        ),
-                        center = center,
-                        radius = radius,
-                    ),
-                    radius = radius,
-                    center = center,
-                )
-            }
-
-            // Outer circular ring with neon/vibrant stroke
-            Box(
-                modifier = Modifier
-                    .size(200.dp * sizeScale)
-                    .clip(CircleShape)
-                    .background(
-                        if (isConnected) {
-                            if (isDark) Color(0xFF0C162A) else Color(0xFFEFF6FF)
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        }
-                    )
-                    .border(
-                        width = if (isConnected) 2.5.dp else 1.5.dp,
-                        brush = if (impaired) {
-                            Brush.linearGradient(listOf(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.errorContainer))
-                        } else if (isConnected) {
-                            if (isDark) {
-                                Brush.sweepGradient(
-                                    listOf(
-                                        Color(0xFF38BDF8),
-                                        Color(0xFF22D3EE),
-                                        Color(0xFF3B82F6),
-                                        Color(0xFF38BDF8),
-                                    )
-                                )
-                            } else {
-                                Brush.sweepGradient(
-                                    listOf(
-                                        Color(0xFF2563EB),
-                                        Color(0xFF06B6D4),
-                                        Color(0xFF3B82F6),
-                                        Color(0xFF2563EB),
-                                    )
-                                )
-                            }
-                        } else {
-                            Brush.linearGradient(
-                                listOf(
-                                    MaterialTheme.colorScheme.outline,
-                                    MaterialTheme.colorScheme.outlineVariant,
-                                )
-                            )
-                        },
-                        shape = CircleShape,
-                    )
-                    // A connection that is still being set up can always be cancelled.
-                    .clickable(
-                        enabled = vpn.state != VpnConnectionState.STOPPING,
-                        onClickLabel = if (isTransitioning && !isConnected) stringResource(R.string.status_connecting_cancel) else null,
-                        role = Role.Button,
-                        onClick = onClick,
-                    )
-                    .semantics {
-                        role = Role.Button
-                        stateDescription = localizedState
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                // Inner button surface
-                Surface(
-                    modifier = Modifier.size(150.dp * sizeScale),
-                    shape = CircleShape,
-                    color = if (isConnected) {
-                        if (isDark) Color(0xFF0F172A) else Color.White
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                    border = androidx.compose.foundation.BorderStroke(
-                        if (isConnected && !isDark) 1.5.dp else 1.dp,
-                        if (isConnected) {
-                            if (isDark) Color(0xFF1E293B) else Color(0xFFBFDBFE)
-                        } else {
-                            MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-                        },
-                    ),
-                    shadowElevation = if (!isDark && isConnected) 2.dp else 0.dp,
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (isTransitioning) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(54.dp * sizeScale),
-                                color = LevikBlue,
-                                strokeWidth = 4.dp,
-                            )
-                        } else {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_power),
-                                contentDescription = stringResource(R.string.content_power_button),
-                                modifier = Modifier.size(54.dp * sizeScale),
-                                tint = if (isConnected) {
-                                    if (isDark) Color(0xFF38BDF8) else Color(0xFF2563EB)
-                                } else {
-                                    primaryAccent
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Shield check badge at bottom center of the circular border
-            if (isConnected && check?.title == null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .size(30.dp * sizeScale)
-                        .clip(CircleShape)
-                        .background(Color(0xFF2563EB))
-                        .border(2.dp, if (isDark) Color(0xFF0B0F19) else Color.White, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_shield_check),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp * sizeScale),
-                        tint = Color.White,
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        // Status title & subtitle
-        val statusTitle = when {
-            vpn.externalPoolProgress != null -> stringResource(R.string.external_pool_checking)
-            check?.title != null -> localizedState
-            check == InternetCheck.VERIFIED -> listOfNotNull(
-                stringResource(R.string.status_connected), localizedCountryName(vpn.serverCountryCode),
-            ).joinToString(" · ")
-            isConnected -> stringResource(R.string.status_connected)
-            isTransitioning -> stringResource(R.string.status_connecting)
-            isPaused -> stringResource(R.string.status_paused, "")
-            isError -> stringResource(R.string.status_error)
-            trialReady -> stringResource(R.string.trial_ready)
-            else -> stringResource(R.string.status_disconnected)
-        }
-        val statusTitleColor = when {
-            impaired -> MaterialTheme.colorScheme.error
-            check?.title != null -> MaterialTheme.colorScheme.onSurface
-            isConnected -> if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
-            isPaused -> if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
-            isError -> MaterialTheme.colorScheme.error
-            isTransitioning -> LevikBlue
-            else -> MaterialTheme.colorScheme.onSurface
-        }
-        val statusSubtitle = when {
-            vpn.externalPoolProgress != null -> stringResource(R.string.external_pool_checking_hint)
-            isConnected && !vpn.mainSelectionCertain && vpn.hotSwitch?.phase == HotSwitchPhase.PREPARING ->
-                stringResource(R.string.hot_switch_preparing_unknown_desc)
-            isConnected && !vpn.mainSelectionCertain -> stringResource(R.string.hot_switch_uncertain_desc)
-            check == InternetCheck.VERIFIED -> stringResource(R.string.internet_verified)
-            check == InternetCheck.OFFLINE -> stringResource(R.string.internet_network_hint)
-            check?.title != null -> stringResource(R.string.internet_still_on)
-            isConnected -> stringResource(R.string.status_connected_desc)
-            isTransitioning -> stringResource(
-                if (vpn.state == VpnConnectionState.STOPPING) R.string.status_stopping_desc else R.string.status_connecting_cancel_desc,
-            )
-            isPaused -> stringResource(R.string.pause_vpn_desc)
-            isError -> stringResource(R.string.status_error_desc)
-            else -> stringResource(R.string.status_disconnected_desc)
-        }
-
-        Text(
-            text = statusTitle,
-            color = statusTitleColor,
-            fontWeight = FontWeight.Bold,
-            fontSize = 22.sp,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = statusSubtitle,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 14.sp,
-            textAlign = TextAlign.Center,
-        )
-        vpn.externalPoolProgress?.let { progress ->
-            Spacer(Modifier.height(16.dp))
-            ExternalPoolCheck(progress)
-        }
-    }
-}
-
-@Composable
-private fun ExternalPoolCheck(progress: ExternalPoolProgress) {
+internal fun ExternalPoolCheck(progress: ExternalPoolProgress) {
     val fraction by animateFloatAsState(
         targetValue = progress.checked.toFloat() / progress.total.coerceAtLeast(1),
         animationSpec = tween(240), label = "externalPoolProgress",
@@ -3151,1784 +2555,10 @@ internal fun HotSwitchNotice(vpn: VpnSnapshot, onReconnectAll: () -> Unit, modif
     }
 }
 
-@Composable
-private fun ServerSummaryCard(
-    server: TunnelServer?,
-    vpn: VpnSnapshot,
-    lteTraffic: TrafficSummary?,
-    pingMs: Long?,
-    automaticServer: Boolean,
-    onClick: () -> Unit,
-) {
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shadowElevation = 1.dp,
-    ) {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
-            val flagDescriptionText = flagDescription(server?.countryCode)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = countryFlag(server?.countryCode),
-                    fontSize = 32.sp,
-                    modifier = Modifier.semantics {
-                        contentDescription = flagDescriptionText
-                    },
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    val isAllowlist = server?.isMobileServer() == true && !automaticServer
-                    val subtitleColor = when {
-                        isAllowlist -> if (isDark) Color(0xFF60A5FA) else LevikBlue
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Text(
-                        text = when {
-                            automaticServer -> stringResource(R.string.selected_server_automatic)
-                            server?.isMobileServer() == true -> {
-                                stringResource(R.string.selected_server_mobile_allowlist)
-                            }
-                            else -> stringResource(R.string.selected_server_regular)
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = subtitleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = if (!vpn.mainSelectionCertain) stringResource(R.string.hot_switch_uncertain_title)
-                                else server?.localizedName(LocalResources.current)?.displayName() ?: stringResource(R.string.select_server),
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (!automaticServer && server?.isMobileServer() == true) {
-                            val badgeColor = if (isDark) Color(0xFF60A5FA) else LevikBlue
-                            val badgeBg = badgeColor.copy(alpha = 0.15f)
-                            Spacer(Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = badgeBg,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.server_badge_mobile_allowlist),
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = badgeColor,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            painter = painterResource(R.drawable.ic_chevron_down),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                Spacer(Modifier.width(12.dp))
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(54.dp)
-                        .background(MaterialTheme.colorScheme.outline),
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = stringResource(R.string.ping),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = pingMs?.takeIf { vpn.mainSelectionCertain }?.let { stringResource(R.string.ping_ms, it.toInt()) }
-                                ?: stringResource(R.string.not_available),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = pingMs?.let { ping ->
-                                when {
-                                    ping < 100 -> if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
-                                    ping < 250 -> if (isDark) Color(0xFF38BDF8) else Color(0xFF2563EB)
-                                    else -> MaterialTheme.colorScheme.error
-                                }
-                            } ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        SignalBarsIndicator(pingMs = pingMs)
-                    }
-                }
-            }
-
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 16.dp),
-                color = MaterialTheme.colorScheme.outline,
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_usage),
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = stringResource(
-                                if (lteTraffic != null) {
-                                    R.string.lte_traffic_usage
-                                } else {
-                                    R.string.profile_traffic
-                                },
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.height(5.dp))
-                    val sessionBytes = vpn.downloadedBytes + vpn.uploadedBytes
-                    Text(
-                        text = when {
-                            lteTraffic != null -> trafficLimitValue(lteTraffic.usedBytes, lteTraffic.limitBytes)
-                            sessionBytes <= 0L -> unlimitedTrafficValue()
-                            else -> trafficLimitValue(sessionBytes, 0L)
-                        },
-                    )
-                }
-                Spacer(Modifier.width(14.dp))
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(58.dp)
-                        .background(MaterialTheme.colorScheme.outline),
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1.2f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_speed),
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = stringResource(R.string.speed),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.height(5.dp))
-                    Text(
-                        text = speedValue(
-                            vpn.downloadBytesPerSecond,
-                            vpn.uploadBytesPerSecond,
-                        ),
-                    )
-                }
-            }
-            if (lteTraffic != null && lteTraffic.limitBytes > 0L) {
-                Spacer(Modifier.height(14.dp))
-                LinearProgressIndicator(
-                    progress = {
-                        (lteTraffic.usedBytes.toDouble() / lteTraffic.limitBytes.toDouble())
-                            .coerceIn(0.0, 1.0)
-                            .toFloat()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun dataUsageValue(bytes: Long): AnnotatedString {
-    val formatted = formatBytes(bytes)
-    val separator = formatted.lastIndexOf(' ')
-    if (separator <= 0) return AnnotatedString(formatted)
-    val numberStyle = SpanStyle(
-        fontSize = 21.sp,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.onSurface,
-    )
-    val unitStyle = SpanStyle(
-        fontSize = 14.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    return buildAnnotatedString {
-        withStyle(numberStyle) {
-            append(formatted.substring(0, separator))
-        }
-        append(" ")
-        withStyle(unitStyle) {
-            append(formatted.substring(separator + 1))
-        }
-    }
-}
-
-@Composable
-private fun unlimitedTrafficValue(): AnnotatedString {
-    val symbolStyle = SpanStyle(
-        fontSize = 24.sp,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.onSurface,
-    )
-    return buildAnnotatedString {
-        withStyle(symbolStyle) { append("∞") }
-    }
-}
-
-@Composable
-private fun trafficLimitValue(usedBytes: Long, limitBytes: Long): AnnotatedString {
-    val valueStyle = SpanStyle(
-        fontSize = 17.sp,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.onSurface,
-    )
-    val separatorStyle = SpanStyle(
-        fontSize = 13.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    val limitText = formatLimitBytes(limitBytes)
-    return buildAnnotatedString {
-        withStyle(valueStyle) { append(formatBytes(usedBytes)) }
-        withStyle(separatorStyle) { append(" / ") }
-        withStyle(valueStyle) { append(limitText) }
-    }
-}
-
-@Composable
-private fun speedValue(downloadBytesPerSecond: Long, uploadBytesPerSecond: Long): AnnotatedString {
-    val useMegabits = maxOf(downloadBytesPerSecond, uploadBytesPerSecond) * 8.0 >= 1_000_000
-    val unit = if (useMegabits) {
-        stringResource(R.string.rate_unit_mbps)
-    } else {
-        stringResource(R.string.rate_unit_kbps)
-    }
-    val divisor = if (useMegabits) 1_000_000.0 else 1_000.0
-    val numberStyle = speedNumberStyle()
-    val symbolStyle = speedSymbolStyle()
-    return buildAnnotatedString {
-        withStyle(numberStyle) {
-            append(formatRateNumber(downloadBytesPerSecond * 8.0 / divisor))
-        }
-        withStyle(symbolStyle) { append(" ↓ / ") }
-        withStyle(numberStyle) {
-            append(formatRateNumber(uploadBytesPerSecond * 8.0 / divisor))
-        }
-        withStyle(symbolStyle) { append(" ↑ ") }
-        withStyle(symbolStyle) { append(unit) }
-    }
-}
-
-@Composable
-private fun speedNumberStyle() = SpanStyle(
-    fontSize = 21.sp,
-    fontWeight = FontWeight.Bold,
-    color = MaterialTheme.colorScheme.onSurface,
-)
-
-@Composable
-private fun speedSymbolStyle() = SpanStyle(
-    fontSize = 14.sp,
-    fontWeight = FontWeight.SemiBold,
-    color = MaterialTheme.colorScheme.onSurfaceVariant,
-)
-
-private fun formatRateNumber(bitsPerSecond: Double): String = when {
-    bitsPerSecond >= 9.95 -> "%.0f".format(Locale.US, bitsPerSecond)
-    bitsPerSecond >= 0.05 -> "%.1f".format(Locale.US, bitsPerSecond)
-    else -> "0"
-}
-
 private fun String.displayName(): String = removePrefix("🚀").trimStart().ifBlank { this }
 
 @Composable
-private fun flagDescription(countryCode: String?): String =
-    stringResource(R.string.content_server_code, countryCode ?: "XX")
-
-@Composable
-private fun ServersScreen(
-    modifier: Modifier,
-    mobileTraffic: TrafficSummary?,
-    profile: PreparedTunnelProfile?,
-    advancedMode: Boolean,
-    selectedServerId: String?,
-    vpn: VpnSnapshot,
-    onReconnectAll: () -> Unit,
-    loading: Boolean,
-    selectingAutomatic: Boolean,
-    canRefresh: Boolean,
-    onRefresh: () -> Unit,
-    onServerSelected: (String) -> Unit,
-    onCountrySelected: (String) -> Unit,
-    onYandexSetup: (Boolean) -> Unit,
-    yandexAvailable: Boolean,
-    automaticServer: Boolean,
-    onAutomaticServer: () -> Unit,
-    serverPings: Map<String, Long?>,
-    serverMaintenance: Map<String, Long>,
-    serverLoad: Map<String, Double>,
-    pingingServers: Boolean,
-    favoriteServerIds: Set<String>,
-    onToggleFavorite: (String) -> Unit,
-    searchQuery: String,
-    onSearchQueryChanged: (String) -> Unit,
-    filterType: ServerFilterType,
-    onFilterChanged: (ServerFilterType) -> Unit,
-    levikStatus: LevikStatusSnapshot? = null,
-) {
-    val connectionState = vpn.state
-    val yandexName = stringResource(R.string.yandex_title)
-    // Setup is a server choice even before its first encrypted profile exists.
-    // This placeholder stays in the UI and is never persisted or connected.
-    val servers = profile?.servers.orEmpty().let { existing ->
-        if (yandexAvailable && existing.none { it.engine == TunnelEngineKind.LEVIK_YANDEX }) {
-            existing + TunnelServer(
-                id = "yandex:document", tag = "yandex:document", name = yandexName,
-                countryCode = "XX", outbound = JsonObject(emptyMap()),
-                engine = TunnelEngineKind.LEVIK_YANDEX,
-                category = TunnelServerCategory.MOBILE_ALLOWLIST,
-            )
-        } else existing
-    }
-    val onServerSelection: (String) -> Unit = { id ->
-        val server = servers.firstOrNull { it.id == id }
-        if (server?.engine == TunnelEngineKind.LEVIK_YANDEX && !server.hasUsableYandexAuth()) {
-            onServerSelected(id)
-        } else onServerSelected(id)
-    }
-    Column(modifier.fillMaxSize()) {
-        ScreenHeader(
-            title = stringResource(R.string.servers_title),
-            subtitle = stringResource(R.string.servers_description),
-            action = {
-                val refreshDescription = stringResource(R.string.servers_refresh)
-                IconButton(
-                    onClick = onRefresh,
-                    enabled = canRefresh && !loading,
-                    modifier = Modifier.semantics { contentDescription = refreshDescription },
-                ) {
-                    if (loading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_refresh),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            },
-        )
-
-        if (connectionState == VpnConnectionState.CONNECTED) {
-            Text(
-                stringResource(R.string.hot_switch_explainer),
-                Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        HotSwitchNotice(vpn, onReconnectAll, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-
-        levikStatus?.let { status ->
-            val incidents = status.servers.count { it.state != "online" }
-            val online = status.servers.count { it.state == "online" }
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = if (incidents == 0) {
-                    LevikGreen.copy(alpha = 0.10f)
-                } else {
-                    MaterialTheme.colorScheme.errorContainer
-                },
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    if (incidents == 0) LevikGreen.copy(alpha = 0.35f)
-                    else MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
-                ),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        painter = painterResource(
-                            if (incidents == 0) R.drawable.ic_shield else R.drawable.ic_anti_dpi,
-                        ),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = if (incidents == 0) LevikGreen else MaterialTheme.colorScheme.error,
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = if (incidents == 0) {
-                                stringResource(R.string.levik_status_operational)
-                            } else {
-                                stringResource(R.string.levik_status_incidents, incidents)
-                            },
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = stringResource(
-                                R.string.levik_status_servers,
-                                online,
-                                status.servers.size,
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-        }
-
-        // Search and Filter Bar
-        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-        ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchQueryChanged,
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text(stringResource(R.string.search_servers)) },
-                shape = RoundedCornerShape(16.dp),
-                singleLine = true,
-                leadingIcon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_servers),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                buildList {
-                    add(ServerFilterType.ALL to stringResource(R.string.filter_all))
-                    add(ServerFilterType.REGULAR to stringResource(R.string.filter_regular))
-                    add(ServerFilterType.MOBILE_ALLOWLIST to stringResource(R.string.filter_mobile_allowlist))
-                    add(ServerFilterType.FAVORITES to stringResource(R.string.filter_favorites))
-                    add(ServerFilterType.FASTEST to stringResource(R.string.filter_fastest))
-                }.forEach { (type, label) ->
-                    val isSelected = filterType == type
-                    Surface(
-                        onClick = { onFilterChanged(type) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) LevikBlue else MaterialTheme.colorScheme.surface,
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (isSelected) LevikBlue else MaterialTheme.colorScheme.outline,
-                        ),
-                    ) {
-                        Text(
-                            text = label,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                            fontSize = 13.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-        }
-
-        if (loading && !profile?.servers.isNullOrEmpty()) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-
-        when {
-            showInitialServerLoading(loading, !profile?.servers.isNullOrEmpty()) -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            servers.isEmpty() -> Box(
-                Modifier
-                    .fillMaxSize()
-                    .padding(28.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(R.string.servers_empty),
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            else -> {
-                val query = searchQuery.trim().lowercase()
-                val resources = LocalResources.current
-                var filtered = servers.filter { server ->
-                    val matchesQuery = query.isEmpty() ||
-                        server.localizedName(resources).lowercase().contains(query) ||
-                        server.countryCode.lowercase().contains(query)
-                    val matchesFilter = filterType.matches(server, favoriteServerIds)
-                    matchesQuery && matchesFilter
-                }
-
-                if (filterType == ServerFilterType.FASTEST) {
-                    filtered = filtered.sortedBy { serverPings[it.id] ?: Long.MAX_VALUE }
-                }
-
-                LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (filterType == ServerFilterType.ALL && searchQuery.isEmpty()) {
-                        item(key = "automatic") {
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .selectable(
-                                        selected = automaticServer,
-                                        role = Role.RadioButton,
-                                        onClick = onAutomaticServer,
-                                    ),
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = androidx.compose.foundation.BorderStroke(
-                                    if (automaticServer) 1.5.dp else 1.dp,
-                                    if (automaticServer) LevikBlue else MaterialTheme.colorScheme.outline,
-                                ),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = LevikBlue.copy(alpha = 0.15f),
-                                        modifier = Modifier.size(40.dp),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                painter = painterResource(R.drawable.ic_stats),
-                                                contentDescription = null,
-                                                tint = LevikBlue,
-                                                modifier = Modifier.size(20.dp),
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.width(14.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = stringResource(R.string.server_automatic),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                        Text(
-                                            text = if (!automaticServer) stringResource(R.string.server_automatic_description)
-                                            else when (smartAutoUiStatus(vpn, selectingAutomatic)) {
-                                                SmartAutoUiStatus.READY -> stringResource(R.string.smart_auto_ready)
-                                                SmartAutoUiStatus.PREPARING -> stringResource(R.string.smart_auto_preparing)
-                                                SmartAutoUiStatus.CONNECTING -> stringResource(R.string.smart_auto_connecting)
-                                                SmartAutoUiStatus.CONNECTED -> stringResource(R.string.smart_auto_connected)
-                                                SmartAutoUiStatus.RECOVERING -> stringResource(R.string.smart_auto_recovering)
-                                                SmartAutoUiStatus.PAUSED -> stringResource(R.string.smart_auto_paused)
-                                            },
-                                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            style = MaterialTheme.typography.bodySmall,
-                                        )
-                                    }
-                                    RadioButton(
-                                        selected = automaticServer,
-                                        onClick = null,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (filtered.isEmpty()) {
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(32.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (filterType == ServerFilterType.FAVORITES) {
-                                        stringResource(R.string.no_favorite_servers)
-                                    } else {
-                                        stringResource(R.string.servers_empty)
-                                    },
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                        }
-                    } else {
-                        val regularServers = filtered.filter { !it.isMobileServer() }
-                        val allowlistServers = filtered.filter(TunnelServer::isMobileServer)
-                        if (regularServers.isNotEmpty()) {
-                            if (allowlistServers.isNotEmpty()) {
-                                item(key = "section_regular_header") {
-                                    ServerCategoryHeader(
-                                        title = R.string.servers_category_regular,
-                                        description = R.string.servers_category_regular_desc,
-                                        topPadding = 8,
-                                    )
-                                }
-                            }
-                            items(groupByCountry(regularServers), key = CountryServerGroup::id) { country ->
-                                CountryServerCard(
-                                    country = country,
-                                    advancedMode = advancedMode,
-                                    switchSnapshot = vpn,
-                                    onCountrySelected = onCountrySelected,
-                                    automaticServer = automaticServer,
-                                    selectedServerId = selectedServerId,
-                                    favoriteServerIds = favoriteServerIds,
-                                    serverPings = serverPings,
-                                    serverMaintenance = serverMaintenance,
-                                    serverLoad = serverLoad,
-                                    pingingServers = pingingServers,
-                                    isDark = isDark,
-                                    onServerSelected = onServerSelection,
-                                    onYandexSetup = if (yandexAvailable) onYandexSetup else null,
-                                    onToggleFavorite = onToggleFavorite,
-                                )
-                            }
-                        }
-                        if (allowlistServers.isNotEmpty()) {
-                            item(key = "section_mobile_allowlist_header") {
-                                ServerCategoryHeader(
-                                    title = R.string.servers_category_mobile_allowlist,
-                                    description = R.string.servers_category_mobile_allowlist_desc,
-                                    accent = if (isDark) Color(0xFF60A5FA) else LevikBlue,
-                                )
-                            }
-                            // All metered nodes spend the same mobile subscription allowance.
-                            listOf(false, true).forEach { unlimited ->
-                                val trafficServers = allowlistServers.filter { it.hasUnlimitedTraffic() == unlimited }
-                                if (trafficServers.isNotEmpty()) {
-                                    item(key = "section_mobile_traffic_$unlimited") {
-                                        ServerCategoryHeader(
-                                            title = if (unlimited) {
-                                                R.string.servers_traffic_unlimited
-                                            } else {
-                                                R.string.servers_traffic_limited
-                                            },
-                                            description = if (unlimited) {
-                                                R.string.servers_traffic_unlimited_desc
-                                            } else {
-                                                R.string.servers_traffic_limited_desc
-                                            },
-                                            topPadding = 8,
-                                        )
-                                    }
-                                    items(trafficServers, key = TunnelServer::id) { server ->
-                                        if (server.id == EXTERNAL_AUTO_ID) {
-                                            Surface(onClick = { onServerSelection(EXTERNAL_AUTO_ID) },
-                                                shape = RoundedCornerShape(18.dp),
-                                                color = if (!automaticServer && selectedServerId == EXTERNAL_AUTO_ID) LevikBlue.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surface,
-                                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
-                                                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    Icon(painterResource(R.drawable.ic_servers), null, tint = LevikBlue, modifier = Modifier.size(28.dp))
-                                                    Spacer(Modifier.width(14.dp))
-                                                    Column(Modifier.weight(1f)) {
-                                                        Text(stringResource(R.string.external_pool_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                                        Text(stringResource(R.string.external_pool_description), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                    }
-                                                    RadioButton(selected = !automaticServer && selectedServerId == EXTERNAL_AUTO_ID, onClick = null)
-                                                }
-                                            }
-                                        } else ServerItemCard(
-                                            server = server,
-                                            trafficDescription = if (unlimited) {
-                                                stringResource(R.string.servers_traffic_unlimited_label)
-                                            } else {
-                                                mobileTrafficRemainingText(mobileTraffic)
-                                            },
-                                            switchSnapshot = vpn,
-                                            selected = !automaticServer && server.id == selectedServerId,
-                                            isFav = favoriteServerIds.contains(server.id),
-                                            pingValue = serverPings[server.id],
-                                            maintenanceEndsAt = serverMaintenance[server.id],
-                                            pingingServers = pingingServers,
-                                            isDark = isDark,
-                                            onServerSelected = onServerSelection,
-                                            onYandexSetup = if (yandexAvailable) onYandexSetup else null,
-                                            onToggleFavorite = onToggleFavorite,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun mobileTrafficRemainingText(traffic: TrafficSummary?): String = when {
-    traffic == null -> stringResource(R.string.servers_traffic_unknown)
-    traffic.limitBytes <= 0L -> stringResource(R.string.servers_traffic_no_limit)
-    else -> stringResource(
-        R.string.servers_traffic_remaining,
-        formatBytes(traffic.remainingBytes()),
-        formatBytes(traffic.limitBytes),
-    )
-}
-
-@Composable
-private fun ServerCategoryHeader(
-    @StringRes title: Int,
-    @StringRes description: Int,
-    @StringRes badge: Int? = null,
-    accent: Color? = null,
-    topPadding: Int = 16,
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = topPadding.dp, bottom = 2.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = stringResource(title),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = accent ?: MaterialTheme.colorScheme.onSurface,
-            )
-            if (badge != null && accent != null) {
-                Spacer(Modifier.width(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = accent.copy(alpha = 0.15f),
-                ) {
-                    Text(
-                        text = stringResource(badge),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = accent,
-                    )
-                }
-            }
-        }
-        Text(
-            text = stringResource(description),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-/** Free, busy or full, from the website's node load; Smart Auto prefers free servers. */
-@Composable
-private fun ServerLoadBadge(load: Double, isDark: Boolean) {
-    val (label, color) = when {
-        load < SERVER_LOAD_BUSY -> R.string.server_load_free to if (isDark) Color(0xFF34D399) else Color(0xFF059669)
-        load < SERVER_LOAD_FULL -> R.string.server_load_busy to if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
-        else -> R.string.server_load_full to if (isDark) Color(0xFFF87171) else Color(0xFFDC2626)
-    }
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = color.copy(alpha = 0.15f),
-        modifier = Modifier.padding(top = 4.dp),
-    ) {
-        Text(
-            text = stringResource(label),
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            color = color,
-        )
-    }
-}
-
-private const val SERVER_LOAD_BUSY = 0.4
-private const val SERVER_LOAD_FULL = 0.75
-
-@Composable
-private fun serverSwitchHintText(hint: ServerSwitchHint?): String? = when (hint) {
-    ServerSwitchHint.HOT_SWITCH -> stringResource(R.string.hot_switch_label)
-    ServerSwitchHint.RECONNECT -> stringResource(R.string.server_switch_reconnect)
-    ServerSwitchHint.MAY_RECONNECT -> stringResource(R.string.server_switch_may_reconnect)
-    null -> null
-}
-
-/**
- * docs/app-platform.md "Server list": a country with several servers opens into
- * them; choosing the country takes its best server.
- */
-@Composable
-private fun CountryServerCard(
-    country: CountryServerGroup,
-    advancedMode: Boolean,
-    onCountrySelected: (String) -> Unit,
-    automaticServer: Boolean,
-    selectedServerId: String?,
-    favoriteServerIds: Set<String>,
-    serverPings: Map<String, Long?>,
-    serverMaintenance: Map<String, Long>,
-    serverLoad: Map<String, Double>,
-    pingingServers: Boolean,
-    isDark: Boolean,
-    onServerSelected: (String) -> Unit,
-    onToggleFavorite: (String) -> Unit,
-    onYandexSetup: ((Boolean) -> Unit)?,
-    switchSnapshot: VpnSnapshot? = null,
-) {
-    val code = country.countryCode
-    val countryName = code?.let(::localizedCountryName)
-    val single = country.nodes.singleOrNull()
-    if (code == null || countryName == null || single != null) {
-        val node = single ?: country.nodes.first()
-        ServerGroupCard(
-            group = node.group,
-            advancedMode = advancedMode,
-            switchSnapshot = switchSnapshot,
-            automaticServer = automaticServer,
-            selectedServerId = selectedServerId,
-            favoriteServerIds = favoriteServerIds,
-            serverPings = serverPings,
-            serverMaintenance = serverMaintenance,
-            serverLoad = serverLoad,
-            pingingServers = pingingServers,
-            isDark = isDark,
-            onServerSelected = onServerSelected,
-            onToggleFavorite = onToggleFavorite,
-            onYandexSetup = onYandexSetup,
-            title = countryName,
-            subtitle = if (code != null) node.label else null,
-        )
-        return
-    }
-    var expanded by rememberSaveable(country.id) { mutableStateOf(false) }
-    val chevronRotation by animateFloatAsState(if (expanded) 180f else 0f, label = "countryChevron")
-    val selectedNode = if (automaticServer) null else country.nodes.firstOrNull { node ->
-        node.group.variants.any { it.id == selectedServerId }
-    }
-    val favorite = country.nodes.any { node -> node.group.variants.any { it.id in favoriteServerIds } }
-    val selectedPing = selectedNode?.let { serverPings[it.group.active(selectedServerId).id] }
-    val fastestPing = country.nodes.mapNotNull { serverPings[it.group.active(selectedServerId).id] }.minOrNull()
-    val summary = listOfNotNull(
-        pluralStringResource(R.plurals.server_country_count, country.nodes.size, country.nodes.size),
-        selectedNode?.let { countryNodeName(it) },
-        when {
-            selectedNode != null -> selectedPing?.let { stringResource(R.string.ping_ms, it.toInt()) }
-            fastestPing != null -> stringResource(R.string.server_country_from_ping, fastestPing.toInt())
-            else -> null
-        },
-        serverSwitchHintText(switchSnapshot?.let { snapshot ->
-            countrySwitchHint(snapshot, country.nodes.flatMap { it.group.variants }.map(TunnelServer::id))
-        }),
-    ).joinToString(" · ")
-    val flagDescriptionText = flagDescription(code)
-    val toggleDescription = stringResource(R.string.server_country_servers, countryName)
-    val toggleState = stringResource(if (expanded) R.string.server_country_expanded else R.string.server_country_collapsed)
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(
-            if (selectedNode != null) 1.5.dp else 1.dp,
-            if (selectedNode != null) LevikBlue else MaterialTheme.colorScheme.outline,
-        ),
-    ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .selectable(
-                        selected = selectedNode != null,
-                        role = Role.RadioButton,
-                        onClick = { onCountrySelected(code) },
-                    )
-                    .padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = countryFlag(code),
-                    fontSize = 28.sp,
-                    modifier = Modifier.semantics { contentDescription = flagDescriptionText },
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = countryName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (favorite) {
-                            Spacer(Modifier.width(6.dp))
-                            Icon(
-                                painter = painterResource(R.drawable.ic_star_filled),
-                                contentDescription = null,
-                                tint = LevikBlue,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                    Text(
-                        text = summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                RadioButton(selected = selectedNode != null, onClick = null)
-                IconButton(
-                    onClick = { expanded = !expanded },
-                    modifier = Modifier
-                        .size(LevikDimensions.IconButtonSize)
-                        .semantics {
-                            contentDescription = toggleDescription
-                            stateDescription = toggleState
-                        },
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_down),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .rotate(chevronRotation),
-                    )
-                }
-            }
-            AnimatedVisibility(visible = expanded) {
-                Column(
-                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    country.nodes.forEach { node ->
-                        ServerGroupCard(
-                            group = node.group,
-                            advancedMode = advancedMode,
-                            switchSnapshot = switchSnapshot,
-                            automaticServer = automaticServer,
-                            selectedServerId = selectedServerId,
-                            favoriteServerIds = favoriteServerIds,
-                            serverPings = serverPings,
-                            serverMaintenance = serverMaintenance,
-                            serverLoad = serverLoad,
-                            pingingServers = pingingServers,
-                            isDark = isDark,
-                            onServerSelected = onServerSelected,
-                            onToggleFavorite = onToggleFavorite,
-                            onYandexSetup = onYandexSetup,
-                            title = countryNodeName(node),
-                            showFlag = false,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** «Франкфурт», or «Сервер 2» when the host remark names no server. */
-@Composable
-private fun countryNodeName(node: CountryServerNode): String =
-    node.label ?: stringResource(R.string.server_number, node.number)
-
-/** One card per server; protocol variants of the same server switch inside the card. */
-@Composable
-private fun ServerGroupCard(
-    group: ServerProtocolGroup,
-    advancedMode: Boolean,
-    automaticServer: Boolean,
-    selectedServerId: String?,
-    favoriteServerIds: Set<String>,
-    serverPings: Map<String, Long?>,
-    serverMaintenance: Map<String, Long>,
-    serverLoad: Map<String, Double>,
-    pingingServers: Boolean,
-    isDark: Boolean,
-    onServerSelected: (String) -> Unit,
-    onToggleFavorite: (String) -> Unit,
-    onYandexSetup: ((Boolean) -> Unit)?,
-    title: String? = null,
-    subtitle: String? = null,
-    showFlag: Boolean = true,
-    switchSnapshot: VpnSnapshot? = null,
-) {
-    val server = group.active(selectedServerId)
-    val favoriteIds = group.variants.map(TunnelServer::id).filter(favoriteServerIds::contains)
-    ServerItemCard(
-        server = server,
-        switchSnapshot = switchSnapshot,
-        selected = !automaticServer && group.variants.any { it.id == selectedServerId },
-        isFav = favoriteIds.isNotEmpty(),
-        pingValue = serverPings[server.id],
-        maintenanceEndsAt = serverMaintenance[server.id],
-        load = serverLoad[server.id],
-        pingingServers = pingingServers,
-        isDark = isDark,
-        onServerSelected = onServerSelected,
-        onToggleFavorite = { id ->
-            // A card stands for every protocol of the server: clear all, or mark the active one.
-            if (favoriteIds.isEmpty()) onToggleFavorite(id) else favoriteIds.forEach(onToggleFavorite)
-        },
-        onYandexSetup = onYandexSetup,
-        showProtocolLabels = advancedMode,
-        protocolVariants = if (group.variants.size > 1) group.variants else emptyList(),
-        title = title,
-        subtitle = subtitle,
-        showFlag = showFlag,
-    )
-}
-
-@Composable
-private fun ServerItemCard(
-    server: TunnelServer,
-    selected: Boolean,
-    isFav: Boolean,
-    pingValue: Long?,
-    pingingServers: Boolean,
-    isDark: Boolean,
-    onServerSelected: (String) -> Unit,
-    onToggleFavorite: (String) -> Unit,
-    onYandexSetup: ((Boolean) -> Unit)? = null,
-    protocolVariants: List<TunnelServer> = emptyList(),
-    showProtocolLabels: Boolean = false,
-    /** When planned work on the server ends; the app moves off it beforehand. */
-    maintenanceEndsAt: Long? = null,
-    /** How busy the server is, 0..1, docs/app-platform.md "Node load". */
-    load: Double? = null,
-    /** Overrides the name, docs/app-platform.md "Server list". */
-    title: String? = null,
-    /** The server's label inside its country. */
-    subtitle: String? = null,
-    /** Mobile allowance shared by all metered servers, or an unlimited relay label. */
-    trafficDescription: String? = null,
-    /** False inside a country card, whose header carries the flag. */
-    showFlag: Boolean = true,
-    switchSnapshot: VpnSnapshot? = null,
-) {
-    var showGuide by remember(server.id) { mutableStateOf(false) }
-    if (showGuide) {
-        RelayConnectionGuideDialog(onDismiss = { showGuide = false })
-    }
-    val flagDescriptionText = flagDescription(server.countryCode)
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectable(
-                selected = selected,
-                role = Role.RadioButton,
-                onClick = { onServerSelected(server.id) },
-            ),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(
-            if (selected) 1.5.dp else 1.dp,
-            if (selected) LevikBlue else MaterialTheme.colorScheme.outline,
-        ),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (server.engine == TunnelEngineKind.LEVIK_YANDEX) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_web),
-                        contentDescription = stringResource(R.string.yandex_title),
-                        tint = LevikBlue,
-                        modifier = Modifier.size(34.dp),
-                    )
-                } else if (showFlag) {
-                    Text(
-                        text = countryFlag(server.countryCode),
-                        fontSize = 28.sp,
-                        modifier = Modifier.semantics {
-                            contentDescription = flagDescriptionText
-                        },
-                    )
-                }
-                if (showFlag || server.engine == TunnelEngineKind.LEVIK_YANDEX) Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = title ?: if (protocolVariants.isNotEmpty()) {
-                            localizedCountryName(server.countryCode) ?: server.localizedName(LocalResources.current).displayName()
-                        } else {
-                            server.localizedName(LocalResources.current).displayName()
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (subtitle != null) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (trafficDescription != null) {
-                        Text(
-                            text = trafficDescription,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (server.isMobileServer()) {
-                        val badgeColor = if (isDark) Color(0xFF60A5FA) else LevikBlue
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = badgeColor.copy(alpha = 0.15f),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.server_badge_mobile_allowlist),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = badgeColor,
-                            )
-                        }
-                    }
-                    if (maintenanceEndsAt != null) {
-                        val warning = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = warning.copy(alpha = 0.15f),
-                            modifier = Modifier.padding(top = 4.dp),
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    R.string.server_maintenance_until,
-                                    MAINTENANCE_TIME_FORMATTER.format(
-                                        Instant.ofEpochMilli(maintenanceEndsAt).atZone(ZoneId.systemDefault()),
-                                    ),
-                                ),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = warning,
-                            )
-                        }
-                    } else if (load != null) {
-                        ServerLoadBadge(load, isDark)
-                    }
-                }
-                IconButton(
-                    onClick = { onToggleFavorite(server.id) },
-                    modifier = Modifier.size(LevikDimensions.IconButtonSize),
-                ) {
-                    Icon(
-                        painter = painterResource(
-                            if (isFav) R.drawable.ic_star_filled else R.drawable.ic_star_outline,
-                        ),
-                        contentDescription = stringResource(if (isFav) R.string.favorite_remove else R.string.favorite_toggle),
-                        tint = if (isFav) LevikBlue else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                RadioButton(selected = selected, onClick = null)
-            }
-            serverSwitchHintText(switchSnapshot?.let { serverSwitchHint(it, server.id) })?.let { hint ->
-                Text(hint, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (showProtocolLabels && protocolVariants.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    protocolVariants.forEach { variant ->
-                        val active = variant.id == server.id
-                        Surface(
-                            modifier = Modifier.selectable(
-                                selected = active,
-                                role = Role.RadioButton,
-                                onClick = { onServerSelected(variant.id) },
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (active) LevikBlue else MaterialTheme.colorScheme.surface,
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (active) LevikBlue else MaterialTheme.colorScheme.outline,
-                            ),
-                        ) {
-                            Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                                Text(
-                                    text = variant.protocol().label,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
-                                )
-                                serverSwitchHintText(switchSnapshot?.let { serverSwitchHint(it, variant.id) })?.let { hint ->
-                                    Text(hint, fontSize = 10.sp,
-                                        color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if (server.engine == TunnelEngineKind.LEVIK_RELAY) {
-                TextButton(onClick = { showGuide = true }) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_web),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.relay_guide_open))
-                }
-            }
-            if (server.engine == TunnelEngineKind.LEVIK_YANDEX && onYandexSetup != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(false to R.string.yandex_documents, true to R.string.yandex_telemost).forEach { (telemost, label) ->
-                        val active = (server.id == "yandex:telemost") == telemost
-                        Surface(
-                            modifier = Modifier.selectable(selected = active, role = Role.RadioButton,
-                                onClick = { onServerSelected(if (telemost) "yandex:telemost" else "yandex:document") }),
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (active) LevikBlue else MaterialTheme.colorScheme.surface,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (active) LevikBlue else MaterialTheme.colorScheme.outline),
-                        ) {
-                            Text(stringResource(label), Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                fontSize = 13.sp, color = if (active) Color.White else MaterialTheme.colorScheme.onSurface)
-                        }
-                    }
-                }
-                TextButton(onClick = { onYandexSetup(server.id == "yandex:telemost") }) {
-                    Text(stringResource(R.string.yandex_manage_link))
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = when {
-                        pingValue == null && pingingServers ->
-                            stringResource(R.string.server_ping_checking_short)
-                        pingValue != null -> stringResource(
-                            R.string.ping_ms,
-                            pingValue.toInt(),
-                        )
-                        else -> stringResource(R.string.not_available)
-                    },
-                    color = pingValue?.let { ping ->
-                        when {
-                            ping < 100 -> if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
-                            ping < 250 -> if (isDark) Color(0xFF38BDF8) else Color(0xFF2563EB)
-                            else -> MaterialTheme.colorScheme.error
-                        }
-                    } ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.width(6.dp))
-                SignalBarsIndicator(pingMs = pingValue)
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatsScreen(
-    modifier: Modifier,
-    vpn: VpnSnapshot,
-    liveSpeedHistory: List<SpeedSample>,
-    trafficHistory: List<DailyTraffic>,
-    perAppTraffic: List<AppTrafficUsage>,
-    onRunDiagnostics: () -> Unit,
-    onAnalyzeAppTraffic: () -> Unit,
-    onResetPerAppTrafficBaseline: () -> Unit,
-    onClearTrafficHistory: () -> Unit,
-    onExportTrafficHistory: () -> Unit,
-) {
-    var historyDaysMode by remember { mutableStateOf(7) }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-    ) {
-        ScreenHeader(title = stringResource(R.string.stats_title))
-        Column(
-            modifier = Modifier.padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            // Live Real-Time Speed Graph
-            Text(
-                text = stringResource(R.string.live_traffic_chart_title),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-            )
-            LiveSpeedChartCard(
-                history = liveSpeedHistory,
-                currentDown = vpn.downloadBytesPerSecond,
-                currentUp = vpn.uploadBytesPerSecond,
-            )
-
-            Text(
-                text = stringResource(R.string.stats_session),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-            )
-            StatsCard(
-                icon = painterResource(R.drawable.ic_stats),
-                label = stringResource(R.string.stats_downloaded),
-                value = formatBytes(vpn.downloadedBytes),
-            )
-            StatsCard(
-                icon = painterResource(R.drawable.ic_servers),
-                label = stringResource(R.string.stats_uploaded),
-                value = formatBytes(vpn.uploadedBytes),
-            )
-            StatsCard(
-                icon = painterResource(R.drawable.ic_home),
-                label = stringResource(R.string.stats_duration),
-                value = formatDuration(vpn.connectedDurationSeconds),
-            )
-
-            // Per-App Network Activity Breakdown
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Column {
-                    Text(
-                        text = stringResource(R.string.per_app_traffic_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = stringResource(R.string.per_app_traffic_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (perAppTraffic.isNotEmpty()) {
-                    TextButton(
-                        onClick = onResetPerAppTrafficBaseline,
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.per_app_reset_baseline_btn),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Column(Modifier.padding(18.dp)) {
-                    if (perAppTraffic.isEmpty()) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.per_app_traffic_empty),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
-                                textAlign = TextAlign.Justify,
-                            )
-                            Button(
-                                onClick = onAnalyzeAppTraffic,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = LevikDimensions.ButtonHeight),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text(stringResource(R.string.per_app_load_btn), fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    } else {
-                        perAppTraffic.take(8).forEach { app ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (app.icon != null) {
-                                    Image(
-                                        bitmap = app.icon.toBitmap(32, 32).asImageBitmap(),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(32.dp),
-                                    )
-                                } else {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_shield),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(32.dp),
-                                        tint = LevikBlue,
-                                    )
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = app.label,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Text(
-                                    text = formatBytes(app.rxBytes + app.txBytes),
-                                    fontWeight = FontWeight.Bold,
-                                    color = LevikBlue,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Usage History Card (7d / 30d toggle, export, clear)
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.traffic_history_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                if (trafficHistory.isNotEmpty()) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(
-                            onClick = onExportTrafficHistory,
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.traffic_history_export_btn),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        TextButton(
-                            onClick = onClearTrafficHistory,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.traffic_history_clear_btn),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
-            }
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Column(Modifier.padding(18.dp)) {
-                    if (trafficHistory.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.traffic_history_empty),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    } else {
-                        FlowRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilterChip(
-                                selected = historyDaysMode == 7,
-                                onClick = { historyDaysMode = 7 },
-                                label = { Text(stringResource(R.string.traffic_history_7d)) },
-                            )
-                            FilterChip(
-                                selected = historyDaysMode == 30,
-                                onClick = { historyDaysMode = 30 },
-                                label = { Text(stringResource(R.string.traffic_history_30d)) },
-                            )
-                        }
-
-                        val displayedHistory = if (historyDaysMode == 7) {
-                            trafficHistory.takeLast(7).reversed()
-                        } else {
-                            trafficHistory.takeLast(30).reversed()
-                        }
-
-                        displayedHistory.forEach { item ->
-                            FlowRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = item.date,
-                                    fontWeight = FontWeight.Medium,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                Text(
-                                    text = "${formatBytes(item.downloadedBytes)} ↓ / ${formatBytes(item.uploadedBytes)} ↑",
-                                    fontWeight = FontWeight.Bold,
-                                    color = LevikBlue,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Diagnostics Button Card
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.diagnostics_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = stringResource(R.string.diagnostics_description),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Button(
-                        onClick = onRunDiagnostics,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text(stringResource(R.string.diagnostics_btn), fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-
-            Text(
-                text = stringResource(R.string.stats_privacy_note),
-                modifier = Modifier.padding(top = 4.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Spacer(Modifier.height(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun LiveSpeedChartCard(
-    history: List<SpeedSample>,
-    currentDown: Long,
-    currentUp: Long,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shadowElevation = 1.dp,
-    ) {
-        Column(Modifier.padding(18.dp)) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(LevikGreen))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Down: ${formatBytes(currentDown)}/s",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = LevikGreen,
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(LevikBlue))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Up: ${formatBytes(currentUp)}/s",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = LevikBlue,
-                    )
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-            val samples = if (history.isEmpty()) listOf(SpeedSample(0, 0)) else history
-            val maxSpeed = samples.maxOf { maxOf(it.downloadBps, it.uploadBps) }.coerceAtLeast(10_000L).toFloat()
-
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(115.dp),
-            ) {
-                val w = size.width
-                val h = size.height
-                val step = if (samples.size > 1) w / (samples.size - 1) else w
-
-                val downPath = Path()
-                val upPath = Path()
-                val downFillPath = Path()
-
-                samples.forEachIndexed { i, sample ->
-                    val x = i * step
-                    val yDown = h - (sample.downloadBps.toFloat() / maxSpeed) * (h * 0.85f)
-                    val yUp = h - (sample.uploadBps.toFloat() / maxSpeed) * (h * 0.85f)
-                    if (i == 0) {
-                        downPath.moveTo(x, yDown)
-                        upPath.moveTo(x, yUp)
-                        downFillPath.moveTo(x, h)
-                        downFillPath.lineTo(x, yDown)
-                    } else {
-                        downPath.lineTo(x, yDown)
-                        upPath.lineTo(x, yUp)
-                        downFillPath.lineTo(x, yDown)
-                    }
-                }
-                downFillPath.lineTo(w, h)
-                downFillPath.close()
-
-                drawPath(
-                    path = downFillPath,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            LevikGreen.copy(alpha = 0.2f),
-                            Color.Transparent,
-                        ),
-                    ),
-                )
-                drawPath(
-                    path = downPath,
-                    color = LevikGreen,
-                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
-                )
-                drawPath(
-                    path = upPath,
-                    color = LevikBlue,
-                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatsCard(icon: Painter, label: String, value: String) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shadowElevation = 1.dp,
-    ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = LevikBlue.copy(alpha = 0.15f),
-                modifier = Modifier.size(44.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp),
-                        tint = LevikBlue,
-                    )
-                }
-            }
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = label,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProfileScreen(
+internal fun ProfileScreen(
     appIcon: AppIcon,
     modifier: Modifier,
     account: MobileAccountResponse?,
@@ -4974,7 +2604,24 @@ private fun ProfileScreen(
     useDoh: Boolean,
     onOpenDns: () -> Unit,
     themeMode: ThemeMode,
-    onOpenTheme: () -> Unit,
+    onThemeSelected: (ThemeMode) -> Unit,
+    useDynamicColors: Boolean,
+    onDynamicColorsChanged: (Boolean) -> Unit,
+    onProfileNestedChanged: (Boolean) -> Unit,
+    initialSettings: Boolean = false,
+    onSettingsConsumed: () -> Unit = {},
+    initialDrop: Boolean = false,
+    onDropConsumed: () -> Unit = {},
+    onWebsiteSupport: () -> Unit,
+    onRunDiagnostics: () -> Unit,
+    onHome: () -> Unit,
+    killSwitchEnabled: Boolean,
+    wifiProtectionEnabled: Boolean,
+    trustedWifiCount: Int,
+    onWifiProtectionChanged: (Boolean) -> Unit,
+    onOpenRules: (() -> Unit)?,
+    onOpenSharing: (() -> Unit)?,
+    dropContent: (@Composable () -> Unit)?,
     onOpenAppIcon: () -> Unit,
     onOpenCustomRouting: () -> Unit,
     customDirectCount: Int,
@@ -5004,1031 +2651,328 @@ private fun ProfileScreen(
     sleepAtHome: Boolean,
     onSleepAtHomeChanged: (Boolean) -> Unit,
     onOpenCabinet: () -> Unit,
-    remoteDevices: @Composable () -> Unit = {},
+    remoteDevices: (@Composable () -> Unit)?,
 ) {
-    val activeSubscriptions = account?.subscriptions.orEmpty().filter {
-        it.isActiveAt(Instant.now())
-    }
+    val authenticated = session == SessionStatus.Authenticated
+    var showDeviceBinding by rememberSaveable(session) { mutableStateOf(false) }
+    val activeSubscriptions = account?.subscriptions.orEmpty().filter { it.isActiveAt(Instant.now()) }
     val subscription = activeSubscriptions.firstOrNull { it.uuid == selectedSubscriptionId }
         ?: activeSubscriptions.firstOrNull()
         ?: account?.subscriptions?.firstOrNull()
+    val referrals = referralSummaryForDisplay(account)
     val context = LocalContext.current
-    var guardBridgeEnabled by remember { mutableStateOf(com.leviknet.vpn.guard.GuardBridgeAccess.isEnabled(context)) }
-    val whitelistMapTitle = stringResource(R.string.whitelist_map_title)
-    val isRussian = LocalConfiguration.current.locales[0]?.language == "ru"
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 22.dp, vertical = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.profile_title),
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-            )
-            Surface(
-                onClick = onRefresh,
-                enabled = !loading && session == SessionStatus.Authenticated,
-                modifier = Modifier.size(44.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_refresh),
-                        contentDescription = stringResource(R.string.content_refresh),
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
+    val name = account?.user?.userLabel?.takeIf { it.isNotBlank() } ?: stringResource(
+        if (session == SessionStatus.SignedOut) R.string.profile_offline_access else R.string.account_default_name,
+    )
+    val canOpenDevices = subscription != null || authenticated
+    val deviceCount = subscription?.takeUnless { it.devicesAvailable == false }?.devices?.used?.toString()
+    val mode = stringResource(routingModeLabel(routingPreset, isMobileServer))
+    val request = when {
+        initialDrop && authenticated && dropContent != null -> ProfilePage.DROP
+        initialSettings -> ProfilePage.SETTINGS
+        else -> null
+    }
+    var page by rememberSaveable(session) { mutableStateOf(request ?: ProfilePage.PROFILE) }
+    var entryFromHome by rememberSaveable(session) { mutableStateOf(request) }
+    var devicesFromAccount by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(initialSettings, initialDrop) {
+        if (request != null) {
+            entryFromHome = request
+            page = request
         }
-        Column(
-            modifier = Modifier.padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Column(Modifier.padding(20.dp)) {
-                    Text(
-                        text = stringResource(R.string.profile_account),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = account?.user?.userLabel
-                            ?: if (session == SessionStatus.SignedOut) {
-                                stringResource(R.string.profile_offline_access)
-                            } else {
-                                stringResource(R.string.account_default_name)
-                            },
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    if (session == SessionStatus.SignedOut) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = stringResource(R.string.profile_offline_description),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-            }
-            if (session == SessionStatus.Authenticated) {
-                OutlinedButton(
-                    onClick = onScanActivation,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.activation_scan_button))
-                }
-            }
-            SubscriptionCard(
-                subscription = subscription,
-                profile = profile,
-                loading = loading,
-                onOpenDevices = onOpenDevices,
-                onShieldChanged = onSubscriptionShieldChanged,
-            )
+        if (initialSettings) onSettingsConsumed()
+        if (initialDrop) onDropConsumed()
+    }
+    LaunchedEffect(page, referrals != null, authenticated, dropContent != null) {
+        if ((page == ProfilePage.INVITE && referrals == null) ||
+            (page == ProfilePage.DROP && (!authenticated || dropContent == null))
+        ) page = ProfilePage.PROFILE
+    }
+    val nested = page != ProfilePage.PROFILE
+    LaunchedEffect(nested) { onProfileNestedChanged(nested) }
+    DisposableEffect(Unit) { onDispose { onProfileNestedChanged(false) } }
+    val goBack: () -> Unit = {
+        when {
+            page == entryFromHome -> onHome()
+            page == ProfilePage.DEVICES && devicesFromAccount -> page = ProfilePage.ACCOUNT
+            else -> page = page.parent ?: ProfilePage.PROFILE
+        }
+    }
+    BackHandler(enabled = nested, onBack = goBack)
+    val devicesRow: @Composable () -> Unit = {
+        ProfileRow(R.drawable.lv_monitor_smartphone, R.string.remote_devices_title, {
+            devicesFromAccount = page == ProfilePage.ACCOUNT
+            page = ProfilePage.DEVICES
+        }, ProfileTone.BLUE, value = deviceCount)
+    }
+    val relink: @Composable () -> Unit = {
+        ProfileAction(
+            if (login is LoginUiState.Waiting) R.string.profile_relink_waiting else R.string.profile_relink,
+            onRelinkAccount,
+            enabled = login !is LoginUiState.Loading && login !is LoginUiState.Waiting,
+        )
+    }
 
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onRefresh,
-                    enabled = !loading && session == SessionStatus.Authenticated,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = LevikDimensions.ButtonHeight),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        contentColor = LevikBlue,
-                        disabledContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
-                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
-                    ),
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        if (!loading && session == SessionStatus.Authenticated) LevikBlue.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                    ),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_refresh),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = if (!loading && session == SessionStatus.Authenticated) LevikBlue else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        stringResource(R.string.profile_refresh_subscription),
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-                DistributionRenewPlanButton(
-                    onOpenPlans = onOpenPlans,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                )
-            }
-
-            if (session == SessionStatus.Authenticated) {
-                com.leviknet.vpn.ui.growth.FamilyEntryCard(onClick = onOpenFamily)
-                remoteDevices()
-            }
-
-            referralSummaryForDisplay(account)?.let { referrals ->
-                ReferralCard(
-                    referrals = referrals,
-                    onShare = { onShareReferralLink(referrals.referralLink) },
-                    onCopy = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("Levik VPN Referral", referrals.referralLink))
-                    },
-                )
-            }
-
-            if (activeSubscriptions.isNotEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    shadowElevation = 1.dp,
-                ) {
-                    Column(Modifier.padding(vertical = 10.dp)) {
-                        Text(
-                            text = stringResource(R.string.profile_active_subscription),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
-                        )
-                        activeSubscriptions.forEach { item ->
-                            val selected = item.uuid == subscription?.uuid
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .selectable(
-                                        selected = selected,
-                                        enabled = subscriptionSelectionEnabled && !loading,
-                                        role = Role.RadioButton,
-                                        onClick = { onSubscriptionSelected(item.uuid) },
-                                    )
-                                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        text = item.expireAt?.let { formatDate(it) }
-                                            ?: stringResource(R.string.profile_no_expiry),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                                RadioButton(selected = selected, onClick = null)
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 620.dp).fillMaxSize().padding(horizontal = 20.dp)) {
+            LevikHeader(
+                title = stringResource(page.title),
+                onBack = if (nested) goBack else null,
+                action = {
+                    when (page) {
+                        ProfilePage.PROFILE -> IconButton(onClick = { page = ProfilePage.SETTINGS }) {
+                            Icon(painterResource(R.drawable.lv_settings), stringResource(R.string.profile_settings),
+                                Modifier.size(22.dp))
+                        }
+                        ProfilePage.PLAN -> if (authenticated) {
+                            IconButton(enabled = !loading, onClick = onRefresh) {
+                                if (loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                else Icon(painterResource(R.drawable.lv_refresh_cw),
+                                    stringResource(R.string.profile_refresh_subscription), Modifier.size(21.dp))
                             }
                         }
+                        else -> Unit
                     }
-                }
-            }
-
-            // SECURITY & CENSORSHIP CIRCUMVENTION SECTION
-            Text(
-                text = stringResource(R.string.settings_section_security),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-
-            // Auto-Healing Switch
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.auto_healing_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.auto_healing_desc),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Switch(
-                        checked = autoHealingEnabled,
-                        onCheckedChange = onAutoHealingChanged,
-                        colors = LevikSwitchDefaults.colors(),
-                    )
-                }
-            }
-
-            ProfileOptions(stringResource(R.string.settings_section_privacy)) {
-                SettingsToggle(
-                    title = whitelistMapTitle,
-                    description = stringResource(R.string.whitelist_map_description),
-                    checked = whitelistMapEnabled,
-                    onCheckedChange = onWhitelistMapChanged,
-                )
-                TextButton(onClick = onOpenWhitelistMap) {
-                    Text(stringResource(R.string.whitelist_map_open))
-                }
-                HorizontalDivider()
-                SettingsToggle(
-                    title = stringResource(R.string.censorship_radar_title),
-                    description = stringResource(R.string.censorship_radar_desc),
-                    checked = anonymousTelemetryEnabled,
-                    onCheckedChange = onAnonymousTelemetryChanged,
-                )
-                HorizontalDivider()
-                SettingsToggle(
-                    title = stringResource(R.string.connection_telemetry_title),
-                    description = stringResource(R.string.connection_telemetry_desc),
-                    checked = connectionTelemetryEnabled,
-                    onCheckedChange = onConnectionTelemetryChanged,
-                )
-            }
-
-            if (session == SessionStatus.Authenticated) {
-                val settingsSyncTitle = stringResource(R.string.settings_sync_title)
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    shadowElevation = 1.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = settingsSyncTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = stringResource(R.string.settings_sync_desc),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            if (settingsSyncEnabled && settingsSyncedAt != null) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = stringResource(R.string.settings_sync_done, formatDateTime(settingsSyncedAt)),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Switch(
-                            checked = settingsSyncEnabled,
-                            onCheckedChange = onSettingsSyncChanged,
-                            modifier = Modifier.semantics { contentDescription = settingsSyncTitle },
-                            colors = LevikSwitchDefaults.colors(),
-                        )
-                    }
-                }
-            }
-
-            if (session == SessionStatus.Authenticated && !BuildConfig.IS_PLAY_DISTRIBUTION) {
-                val sharePresenceTitle = stringResource(R.string.share_presence_title)
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    shadowElevation = 1.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = sharePresenceTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = stringResource(R.string.share_presence_desc),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Switch(
-                            checked = sharePresence,
-                            onCheckedChange = onSharePresenceChanged,
-                            modifier = Modifier.semantics { contentDescription = sharePresenceTitle },
-                            colors = LevikSwitchDefaults.colors(),
-                        )
-                    }
-                }
-                val sleepAtHomeTitle = stringResource(R.string.sleep_at_home_title)
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    shadowElevation = 1.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = sleepAtHomeTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = stringResource(R.string.sleep_at_home_desc),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Switch(
-                            checked = sleepAtHome,
-                            onCheckedChange = onSleepAtHomeChanged,
-                            modifier = Modifier.semantics { contentDescription = sleepAtHomeTitle },
-                            colors = LevikSwitchDefaults.colors(),
-                        )
-                    }
-                }
-            }
-
-            // Kill Switch Dialog Item
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenKillSwitch),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.kill_switch_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.kill_switch_desc),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_down),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // Wi-Fi Protection Item
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenWifiProtection),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.wifi_protection_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.wifi_protection_desc),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_down),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Box(Modifier.padding(horizontal = 18.dp)) {
-                    ProfileOptionLink(
-                        title = stringResource(R.string.settings_section_network),
-                        description = stringResource(routingModeLabel(routingPreset, isMobileServer)),
-                        onClick = onOpenRoutingPreset,
-                    )
-                }
-            }
-
-            if (gameAvailable) {
-                GameSettingsRow(selectedCount = gameSelectedCount, onClick = onOpenGame)
-            }
-
-            ProfileOptions(stringResource(R.string.settings_sites_and_apps)) {
-                ProfileOptionLink(
-                    title = stringResource(R.string.settings_apps_routing),
-                    description = when (splitTunnelMode) {
-                        SplitTunnelMode.OFF -> stringResource(R.string.split_tunnel_off)
-                        SplitTunnelMode.ALLOWED -> stringResource(R.string.split_tunnel_include_count, splitTunnelSelectedCount)
-                        SplitTunnelMode.DISALLOWED -> stringResource(R.string.split_tunnel_exclude_count, splitTunnelSelectedCount)
-                    },
-                    onClick = onOpenSplitTunneling,
-                )
-                HorizontalDivider()
-                ProfileOptionLink(
-                    title = stringResource(R.string.settings_sites_routing),
-                    description = stringResource(R.string.settings_sites_counts, customDirectCount, customProxyCount),
-                    onClick = onOpenCustomRouting,
-                )
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    HorizontalDivider()
-                    ProfileOptionLink(
-                        title = stringResource(R.string.ad_block_title),
-                        description = stringResource(adBlockModeLabel(adBlockMode)),
-                        onClick = onOpenAdBlock,
-                    )
-                }
-            }
-
-            ProfileOptions(stringResource(R.string.settings_advanced_network)) {
-                SettingsToggle(
-                    title = stringResource(R.string.settings_advanced_mode),
-                    description = stringResource(R.string.settings_advanced_mode_desc),
-                    checked = advancedMode,
-                    onCheckedChange = onAdvancedModeChanged,
-                )
-                HorizontalDivider()
-                ProfileOptionLink(
-                    title = stringResource(R.string.dns_settings_title),
-                    description = dnsProviderTitle(dnsProvider) + if (useDoh) " • DoH" else "",
-                    onClick = onOpenDns,
-                )
-                HorizontalDivider()
-                ProfileOptionLink(
-                    title = stringResource(R.string.anti_dpi_title),
-                    description = if (antiDpiPreset == AntiDpiPreset.OFF) {
-                        stringResource(R.string.anti_dpi_desc)
-                    } else {
-                        stringResource(R.string.anti_dpi_active_preset, if (isRussian) antiDpiPreset.titleRu else antiDpiPreset.titleEn)
-                    },
-                    onClick = onOpenAntiDpi,
-                )
-                SettingsToggle(
-                    title = stringResource(R.string.anti_dpi_enable_toggle),
-                    checked = antiDpiEnabled,
-                    onCheckedChange = onAntiDpiChanged,
-                )
-            }
-
-            val autoConnectOnBootTitle = stringResource(R.string.auto_connect_boot)
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(modifier = Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(autoConnectOnBootTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            stringResource(R.string.auto_connect_boot_desc),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Switch(
-                        checked = autoConnectOnBoot,
-                        onCheckedChange = onAutoConnectBootChanged,
-                        modifier = Modifier.semantics { contentDescription = autoConnectOnBootTitle },
-                        colors = LevikSwitchDefaults.colors(),
-                    )
-                }
-            }
-
-            // Auto-fallback Server Switch
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.auto_fallback),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.auto_fallback_desc),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Switch(
-                        checked = autoFallbackServer,
-                        onCheckedChange = onAutoFallbackChanged,
-                        colors = LevikSwitchDefaults.colors(),
-                    )
-                }
-            }
-
-            // GENERAL & APPEARANCE SETTINGS SECTION
-            Text(
-                text = stringResource(R.string.settings_section_general),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-
-            // Battery Optimization Guidance Item
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onRequestBatteryOptimization),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.battery_optimization_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.battery_optimization_desc),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_down),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            DistributionUpdateSettingsItem(onCheckForUpdates = onCheckForUpdates)
-
-            Surface(
-                onClick = onOpenAppIcon,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Image(painterResource(appIcon.previewResource), null, Modifier.size(40.dp))
-                    Spacer(Modifier.width(14.dp))
-                    Text(stringResource(R.string.app_icon_title), style = MaterialTheme.typography.titleMedium)
-                }
-            }
-
-            // Theme Setting Item
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenTheme),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.theme_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = when (themeMode) {
-                                ThemeMode.SYSTEM -> stringResource(R.string.theme_system)
-                                ThemeMode.DARK -> stringResource(R.string.theme_dark)
-                                ThemeMode.LIGHT -> stringResource(R.string.theme_light)
-                                ThemeMode.AMOLED -> stringResource(R.string.theme_amoled)
-                            },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_down),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // Application Logs Item
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenLogs),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.logs_viewer_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.logs_viewer_btn),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_down),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // Device Protection info
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shadowElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = LevikGreen.copy(alpha = 0.15f),
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_shield),
-                                contentDescription = null,
-                                tint = LevikGreen,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column {
-                        Text(
-                            text = stringResource(R.string.profile_device_bound),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = stringResource(R.string.profile_device_bound_description),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-            }
-
-            OutlinedButton(
-                onClick = {
-                    val guardIntent = context.packageManager.getLaunchIntentForPackage("com.leviknet.guard")
-                        ?: Intent(Intent.ACTION_VIEW, android.net.Uri.parse(
-                            "https://play.google.com/store/apps/details?id=com.leviknet.guard"
-                        ))
-                    runCatching { context.startActivity(guardIntent) }
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = LevikDimensions.ButtonHeight),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_shield),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.open_levik_guard), fontWeight = FontWeight.SemiBold)
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(stringResource(R.string.guard_bridge_title), fontWeight = FontWeight.SemiBold)
-                    Text(
-                        stringResource(R.string.guard_bridge_description),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Switch(
-                    checked = guardBridgeEnabled,
-                    onCheckedChange = { enabled ->
-                        guardBridgeEnabled = com.leviknet.vpn.guard.GuardBridgeAccess.setEnabled(context, enabled)
-                        if (enabled && !guardBridgeEnabled) {
-                            Toast.makeText(context, R.string.guard_bridge_not_installed, Toast.LENGTH_LONG).show()
+            )
+            val scrollStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            scrollStates.SaveableStateProvider(page.name) {
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 26.dp),
+                    verticalArrangement = Arrangement.spacedBy(13.dp),
+                ) {
+                    when (page) {
+                        ProfilePage.PROFILE -> {
+                            ProfileIdentity(name) { page = ProfilePage.ACCOUNT }
+                            if (session == SessionStatus.SignedOut) {
+                                ProfileNote(R.drawable.lv_lock_keyhole, R.string.profile_offline_description)
+                                relink()
+                            }
+                            ProfilePass(subscription, profile) { page = ProfilePage.PLAN }
+                            if (canOpenDevices || referrals != null) {
+                                LevikGroup {
+                                    if (canOpenDevices) devicesRow()
+                                    if (authenticated) {
+                                        ProfileDivider()
+                                        ProfileRow(R.drawable.lv_users_round, R.string.family_entry_title,
+                                            onOpenFamily, ProfileTone.VIOLET)
+                                    }
+                                    if (referrals != null) {
+                                        if (canOpenDevices) ProfileDivider()
+                                        ProfileRow(R.drawable.lv_gift, R.string.friends_title,
+                                            { page = ProfilePage.INVITE }, ProfileTone.GOLD)
+                                    }
+                                }
+                            }
+                            if (authenticated && (dropContent != null || onOpenSharing != null)) {
+                                LevikGroup {
+                                    if (dropContent != null) {
+                                        ProfileRow(R.drawable.lv_send, R.string.pd_drop, { page = ProfilePage.DROP },
+                                            ProfileTone.BLUE)
+                                    }
+                                    if (onOpenSharing != null) {
+                                        if (dropContent != null) ProfileDivider()
+                                        ProfileRow(R.drawable.lv_radio_tower, R.string.sharing_chip,
+                                            onOpenSharing, ProfileTone.TEAL)
+                                    }
+                                }
+                            }
+                            LevikGroup {
+                                ProfileRow(R.drawable.lv_sliders_horizontal, R.string.profile_settings,
+                                    { page = ProfilePage.SETTINGS })
+                                ProfileDivider()
+                                ProfileRow(R.drawable.lv_message_circle_question_mark, R.string.pd_support,
+                                    { page = ProfilePage.HELP })
+                            }
                         }
-                    },
-                )
-            }
-            OutlinedButton(
-                onClick = onFreeProxy,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = LevikDimensions.ButtonHeight),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_servers),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.free_proxy_button), fontWeight = FontWeight.SemiBold)
-            }
-            if (BuildConfig.EXTERNAL_PURCHASES_ENABLED && session == SessionStatus.Authenticated) {
-                OutlinedButton(
-                    onClick = onOpenCabinet,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = LevikDimensions.ButtonHeight),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                    ),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_web),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.profile_cabinet), fontWeight = FontWeight.SemiBold)
-                }
-            }
-            OutlinedButton(
-                onClick = onSupport,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = LevikDimensions.ButtonHeight),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                ),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Text(stringResource(R.string.profile_support), fontWeight = FontWeight.SemiBold)
-            }
-            OutlinedButton(
-                onClick = onPrivacyPolicy,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = LevikDimensions.ButtonHeight),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                ),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_privacy),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.profile_privacy_policy), fontWeight = FontWeight.SemiBold)
-            }
-            OutlinedButton(
-                onClick = onDeleteAccount,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = LevikDimensions.ButtonHeight),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                ),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_delete_account),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.profile_delete_account), fontWeight = FontWeight.SemiBold)
-            }
-            if (session == SessionStatus.SignedOut) {
-                OutlinedButton(
-                    onClick = onRelinkAccount,
-                    enabled = login !is LoginUiState.Loading &&
-                        login !is LoginUiState.Waiting,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_login),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        stringResource(
-                            if (login is LoginUiState.Waiting) {
-                                R.string.profile_relink_waiting
-                            } else {
-                                R.string.profile_relink
+                        ProfilePage.ACCOUNT -> {
+                            ProfileHero(R.drawable.lv_user_round, name, stringResource(
+                                if (authenticated) R.string.pd_account_hint else R.string.profile_offline_description,
+                            ), compact = true)
+                            if (session == SessionStatus.SignedOut) relink()
+                            if (canOpenDevices) {
+                                LevikGroup {
+                                    if (BuildConfig.EXTERNAL_PURCHASES_ENABLED && authenticated) {
+                                        ProfileRow(R.drawable.lv_user_round, R.string.profile_cabinet,
+                                            onOpenCabinet, ProfileTone.BLUE)
+                                        ProfileDivider()
+                                    }
+                                    devicesRow()
+                                    if (authenticated) {
+                                        ProfileDivider()
+                                        ProfileRow(R.drawable.lv_scan_line, R.string.activation_scan_button, onScanActivation)
+                                    }
+                                }
+                            }
+                            ProfileGroup(R.string.pd_private) {
+                                if (authenticated) {
+                                    ProfileRow(R.drawable.lv_shield_check, R.string.pd_binding,
+                                        { showDeviceBinding = true }, ProfileTone.TEAL, value = stringResource(R.string.active))
+                                    ProfileDivider()
+                                }
+                                ProfileRow(R.drawable.lv_file_text, R.string.profile_privacy_policy, onPrivacyPolicy)
+                            }
+                            LevikGroup {
+                                ProfileRow(R.drawable.lv_log_out, R.string.profile_logout, onLogout)
+                                ProfileDivider()
+                                ProfileRow(R.drawable.lv_trash_2, R.string.profile_delete_account,
+                                    onDeleteAccount, ProfileTone.GOLD)
+                            }
+                            if (showDeviceBinding) {
+                                LevikSheet(onDismiss = { showDeviceBinding = false }) {
+                                    ProfileHero(R.drawable.lv_shield_check, stringResource(R.string.profile_device_bound),
+                                        stringResource(R.string.profile_device_bound_description), compact = true)
+                                    ProfileAction(R.string.close, { showDeviceBinding = false })
+                                }
+                            }
+                        }
+                        ProfilePage.PLAN -> {
+                            SubscriptionCard(
+                                subscription = subscription,
+                                profile = profile,
+                                loading = loading,
+                                onOpenDevices = onOpenDevices,
+                                onShieldChanged = onSubscriptionShieldChanged,
+                            )
+                            DistributionRenewPlanButton(
+                                onOpenPlans = onOpenPlans,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                            )
+                            if (activeSubscriptions.isNotEmpty()) {
+                                ProfileGroup(R.string.profile_active_subscription) {
+                                    Column(Modifier.selectableGroup()) {
+                                        activeSubscriptions.forEachIndexed { index, item ->
+                                            if (index > 0) ProfileDivider()
+                                            val selected = item.uuid == subscription?.uuid
+                                            val enabled = subscriptionSelectionEnabled && !loading
+                                            Row(
+                                                Modifier.fillMaxWidth().heightIn(min = 62.dp)
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .selectable(selected, enabled = enabled, role = Role.RadioButton,
+                                                        onClick = { onSubscriptionSelected(item.uuid) })
+                                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(item.title, style = MaterialTheme.typography.titleMedium)
+                                                    Text(item.expireAt?.let { formatDate(it, LocalConfiguration.current.locales[0]) }
+                                                        ?: stringResource(R.string.profile_no_expiry),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                RadioButton(selected = selected, enabled = enabled, onClick = null)
+                                            }
+                                        }
+                                    }
+                                }
+                                if (!subscriptionSelectionEnabled) {
+                                    ProfileNote(R.drawable.lv_info, R.string.pd_subscriptions_disabled)
+                                }
+                            }
+                        }
+                        ProfilePage.DEVICES -> {
+                            if (authenticated) remoteDevices?.invoke()
+                            LevikGroup {
+                                if (subscription != null) {
+                                    ProfileRow(R.drawable.lv_monitor_smartphone, R.string.pd_manage_devices,
+                                        { onOpenDevices(subscription) }, ProfileTone.BLUE,
+                                        subtitle = if (subscription.devicesAvailable == false) {
+                                            stringResource(R.string.not_available)
+                                        } else stringResource(R.string.devices_count_format,
+                                            subscription.devices.used, subscription.devices.limit))
+                                }
+                                if (authenticated) {
+                                    if (subscription != null) ProfileDivider()
+                                    ProfileRow(R.drawable.lv_scan_line, R.string.activation_scan_button, onScanActivation)
+                                }
+                            }
+                        }
+                        ProfilePage.DROP -> if (authenticated) dropContent?.invoke()
+                        ProfilePage.INVITE -> if (referrals != null) {
+                            ReferralCard(
+                                referrals = referrals,
+                                onShare = { onShareReferralLink(referrals.referralLink) },
+                                onCopy = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Levik VPN Referral", referrals.referralLink))
+                                },
+                            )
+                        }
+                        ProfilePage.HELP -> ProfileHelp(
+                            onRunDiagnostics, onWebsiteSupport, onSupport, onFreeProxy, onOpenLogs,
+                        )
+                        ProfilePage.SETTINGS -> ProfileSettings(
+                            mode, onOpenRoutingPreset, gameAvailable, gameSelectedCount, onOpenGame, themeMode,
+                            authenticated, settingsSyncEnabled, settingsSyncedAt?.let(::formatDateTime),
+                            onSettingsSyncChanged, onRunDiagnostics, open = { page = it },
+                        )
+                        ProfilePage.PROTECTION -> ProfileProtection(
+                            autoHealingEnabled, onAutoHealingChanged, autoFallbackServer, onAutoFallbackChanged,
+                            killSwitchEnabled, onOpenKillSwitch, wifiProtectionEnabled, onWifiProtectionChanged,
+                            trustedWifiCount, onOpenWifiProtection, authenticated, sharePresence, onSharePresenceChanged,
+                            sleepAtHome, onSleepAtHomeChanged,
+                            telemetryEnabled = connectionTelemetryEnabled || anonymousTelemetryEnabled || whitelistMapEnabled,
+                            onOpenPrivacy = { page = ProfilePage.PRIVACY },
+                        )
+                        ProfilePage.PRIVACY -> ProfilePrivacy(
+                            connectionTelemetryEnabled, onConnectionTelemetryChanged, anonymousTelemetryEnabled,
+                            onAnonymousTelemetryChanged, whitelistMapEnabled, onWhitelistMapChanged, onOpenWhitelistMap,
+                        )
+                        ProfilePage.ROUTES -> ProfileRoutes(
+                            onOpenRules = if (authenticated) onOpenRules else null,
+                            apps = when (splitTunnelMode) {
+                                SplitTunnelMode.OFF -> stringResource(R.string.split_tunnel_off)
+                                SplitTunnelMode.ALLOWED -> stringResource(R.string.split_tunnel_include_count, splitTunnelSelectedCount)
+                                SplitTunnelMode.DISALLOWED -> stringResource(R.string.split_tunnel_exclude_count, splitTunnelSelectedCount)
                             },
-                        ),
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                            onOpenApps = onOpenSplitTunneling,
+                            directCount = customDirectCount,
+                            proxyCount = customProxyCount,
+                            onOpenSites = onOpenCustomRouting,
+                            adBlock = stringResource(adBlockModeLabel(adBlockMode)),
+                            onOpenAdBlock = onOpenAdBlock,
+                            mode = mode,
+                            onOpenMode = onOpenRoutingPreset,
+                        )
+                        ProfilePage.APPEARANCE -> ProfileAppearance(
+                            themeMode, onThemeSelected, useDynamicColors, onDynamicColorsChanged,
+                            appIcon, onOpenAppIcon, onHome,
+                        )
+                        ProfilePage.ADVANCED -> ProfileAdvanced(
+                            advancedMode, onAdvancedModeChanged,
+                            dns = dnsProviderTitle(dnsProvider) + if (useDoh) " · DoH" else "",
+                            onOpenDns = onOpenDns,
+                            antiDpiPreset = when {
+                                antiDpiPreset == AntiDpiPreset.OFF -> null
+                                LocalConfiguration.current.locales[0]?.language == "ru" -> antiDpiPreset.titleRu
+                                else -> antiDpiPreset.titleEn
+                            },
+                            antiDpiEnabled = antiDpiEnabled,
+                            onOpenAntiDpi = onOpenAntiDpi,
+                            onAntiDpiChanged = onAntiDpiChanged,
+                            onOpenWhitelistMap = onOpenWhitelistMap,
+                            autoConnectOnBoot = autoConnectOnBoot,
+                            onAutoConnectBootChanged = onAutoConnectBootChanged,
+                            onRequestBatteryOptimization = onRequestBatteryOptimization,
+                            onOpenLogs = onOpenLogs,
+                        )
+                        ProfilePage.ABOUT -> {
+                            ProfileHero(R.drawable.lv_info, stringResource(R.string.app_name),
+                                stringResource(R.string.pd_version, BuildConfig.VERSION_NAME), compact = true)
+                            DistributionUpdateSettingsItem(onCheckForUpdates)
+                            LevikGroup {
+                                ProfileRow(R.drawable.lv_file_text, R.string.profile_privacy_policy, onPrivacyPolicy)
+                            }
+                        }
+                    }
                 }
             }
-            OutlinedButton(
-                onClick = onLogout,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = LevikDimensions.ButtonHeight),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_logout),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.profile_logout), fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(24.dp))
         }
     }
 }
 
 internal fun referralSummaryForDisplay(account: MobileAccountResponse?): ReferralSummary? =
     account?.referrals
-
-@Composable
-private fun ProfileOptions(title: String, content: @Composable ColumnScope.() -> Unit) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
-        Column {
-            val summary = stringResource(if (expanded) R.string.settings_options_expanded else R.string.settings_options_collapsed)
-            Row(
-                modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }
-                    .semantics { stateDescription = summary }.padding(18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Icon(
-                    painterResource(R.drawable.ic_chevron_down),
-                    contentDescription = null,
-                    modifier = Modifier.rotate(if (expanded) 180f else 0f),
-                )
-            }
-            if (expanded) {
-                Column(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 12.dp), content = content)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsToggle(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, description: String? = null) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            if (description != null) {
-                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.semantics { contentDescription = title },
-            colors = LevikSwitchDefaults.colors(),
-        )
-    }
-}
-
-@Composable
-private fun ProfileOptionLink(title: String, description: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Icon(painterResource(R.drawable.ic_chevron_down), contentDescription = null, modifier = Modifier.rotate(-90f))
-    }
-}
 
 @Composable
 private fun AntiDpiDialog(
@@ -6052,117 +2996,78 @@ private fun AntiDpiDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Text(
-                text = stringResource(R.string.anti_dpi_dialog_title),
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.titleLarge,
-            )
-        },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 12.dp).widthIn(max = 560.dp).fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
         text = {
+            val colors = MaterialTheme.colorScheme
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 480.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
             ) {
-                Text(
-                    text = stringResource(R.string.anti_dpi_dialog_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = 18.sp,
-                )
-
-                // Master Toggle Switch
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.anti_dpi_enable_toggle),
-                                fontWeight = FontWeight.SemiBold,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                        Switch(
-                            checked = isEnabled,
-                            onCheckedChange = { checked ->
-                                isEnabled = checked
-                                if (checked && selectedPreset == AntiDpiPreset.OFF) {
-                                    selectedPreset = AntiDpiPreset.TLS_HELLO
-                                }
-                            },
-                            colors = LevikSwitchDefaults.colors(),
-                        )
-                    }
+                SheetTitle(stringResource(R.string.anti_dpi_dialog_title))
+                LevikGroup {
+                    LevikRow(
+                        R.drawable.lv_shield, stringResource(R.string.anti_dpi_enable_toggle),
+                        checked = isEnabled,
+                        onClick = {
+                            isEnabled = !isEnabled
+                            if (isEnabled && selectedPreset == AntiDpiPreset.OFF) {
+                                selectedPreset = AntiDpiPreset.TLS_HELLO
+                            }
+                        },
+                    )
                 }
-
+                Text(
+                    stringResource(R.string.anti_dpi_dialog_desc),
+                    Modifier.padding(top = 12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
                 if (isEnabled) {
                     Text(
-                        text = stringResource(R.string.anti_dpi_presets_header),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
+                        stringResource(R.string.anti_dpi_presets_header),
+                        Modifier.padding(top = 20.dp, bottom = 10.dp), style = MaterialTheme.typography.titleMedium,
                     )
-
-                    AntiDpiPreset.entries.filter { it != AntiDpiPreset.OFF }.forEach { preset ->
-                        val isSelected = selectedPreset == preset
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { selectedPreset = preset },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surface,
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                            ),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.Top,
+                    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AntiDpiPreset.entries.filter { it != AntiDpiPreset.OFF }.forEach { preset ->
+                            val selected = selectedPreset == preset
+                            val shape = MaterialTheme.shapes.medium
+                            Column(
+                                Modifier.fillMaxWidth().clip(shape)
+                                    .background(if (selected) colors.primaryContainer else colors.surfaceContainer)
+                                    .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
+                                    .selectable(selected, role = Role.RadioButton, onClick = { selectedPreset = preset })
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
-                                RadioButton(
-                                    selected = isSelected,
-                                    onClick = { selectedPreset = preset },
-                                    modifier = Modifier.padding(top = 2.dp),
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        if (isRussian) preset.titleRu else preset.titleEn,
+                                        Modifier.weight(1f).padding(end = 10.dp),
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    RadioButton(selected = selected, onClick = null)
+                                }
+                                Text(
+                                    if (isRussian) preset.descriptionRu else preset.descriptionEn,
+                                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
                                 )
-                                Spacer(Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = if (isRussian) preset.titleRu else preset.titleEn,
-                                        fontWeight = FontWeight.SemiBold,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        text = if (isRussian) preset.descriptionRu else preset.descriptionEn,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    if (preset != AntiDpiPreset.CUSTOM) {
-                                        Spacer(Modifier.height(6.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.surfaceVariant,
-                                        ) {
+                                if (preset != AntiDpiPreset.CUSTOM) {
+                                    FlowRow(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        listOf(
+                                            "packets ${preset.defaultPackets}",
+                                            "length ${preset.defaultLength}",
+                                            "interval ${preset.defaultInterval} ms",
+                                        ).forEach { value ->
                                             Text(
-                                                text = "packets: ${preset.defaultPackets} | length: ${preset.defaultLength} | interval: ${preset.defaultInterval} ms",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontFamily = FontFamily.Monospace,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                value, style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant,
                                             )
                                         }
                                     }
@@ -6170,59 +3075,46 @@ private fun AntiDpiDialog(
                             }
                         }
                     }
-
                     if (selectedPreset == AntiDpiPreset.CUSTOM) {
                         Text(
-                            text = stringResource(R.string.anti_dpi_custom_header),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
+                            stringResource(R.string.anti_dpi_custom_header), Modifier.padding(top = 18.dp),
+                            style = MaterialTheme.typography.titleMedium,
                         )
-
-                        OutlinedTextField(
-                            value = packetsText,
-                            onValueChange = {
-                                packetsText = it
-                                isCustomFormatError = false
-                            },
-                            label = { Text(stringResource(R.string.anti_dpi_packets_label)) },
-                            placeholder = { Text(stringResource(R.string.anti_dpi_packets_hint)) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        OutlinedTextField(
-                            value = lengthText,
-                            onValueChange = {
-                                lengthText = it
-                                isCustomFormatError = false
-                            },
-                            label = { Text(stringResource(R.string.anti_dpi_length_label)) },
-                            placeholder = { Text(stringResource(R.string.anti_dpi_length_hint)) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        OutlinedTextField(
-                            value = intervalText,
-                            onValueChange = {
-                                intervalText = it
-                                isCustomFormatError = false
-                            },
-                            label = { Text(stringResource(R.string.anti_dpi_interval_label)) },
-                            placeholder = { Text(stringResource(R.string.anti_dpi_interval_hint)) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
+                        @Composable
+                        fun ParameterField(
+                            @StringRes labelId: Int,
+                            @StringRes hintId: Int,
+                            value: String,
+                            onChange: (String) -> Unit,
+                        ) {
+                            val label = stringResource(labelId)
+                            Text(label, Modifier.padding(top = 14.dp, bottom = 7.dp), style = MaterialTheme.typography.titleSmall)
+                            OutlinedTextField(
+                                value = value,
+                                onValueChange = { onChange(it); isCustomFormatError = false },
+                                singleLine = true,
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+                            )
+                            Text(
+                                stringResource(hintId), Modifier.padding(top = 6.dp),
+                                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                            )
+                        }
+                        ParameterField(R.string.anti_dpi_packets_label, R.string.anti_dpi_packets_hint, packetsText) {
+                            packetsText = it
+                        }
+                        ParameterField(R.string.anti_dpi_length_label, R.string.anti_dpi_length_hint, lengthText) {
+                            lengthText = it
+                        }
+                        ParameterField(R.string.anti_dpi_interval_label, R.string.anti_dpi_interval_hint, intervalText) {
+                            intervalText = it
+                        }
                         if (isCustomFormatError) {
                             Text(
-                                text = stringResource(R.string.anti_dpi_custom_invalid),
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
+                                stringResource(R.string.anti_dpi_custom_invalid),
+                                Modifier.padding(top = 10.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                                color = colors.error, style = MaterialTheme.typography.bodyMedium,
                             )
                         }
                     }
@@ -6250,7 +3142,7 @@ private fun AntiDpiDialog(
                         }
                     }
                 },
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
             ) {
                 Text(stringResource(R.string.anti_dpi_apply_btn), fontWeight = FontWeight.SemiBold)
@@ -6259,7 +3151,7 @@ private fun AntiDpiDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
             ) {
                 Text(stringResource(R.string.cancel), fontWeight = FontWeight.SemiBold)
@@ -6269,64 +3161,33 @@ private fun AntiDpiDialog(
 }
 
 @Composable
-private fun RoutingPresetDialog(
+internal fun RoutingPresetDialog(
     currentPreset: RoutingPreset,
     isMobileServer: Boolean = false,
+    onRules: (() -> Unit)? = null,
     onPresetSelected: (RoutingPreset) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(stringResource(R.string.routing_preset_title), fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                RoutingPreset.entries.forEach { preset ->
-                    val title = stringResource(routingModeLabel(preset, isMobileServer))
-                    val description = stringResource(when (preset) {
-                        RoutingPreset.GLOBAL -> R.string.routing_preset_global_description
-                        RoutingPreset.BYPASS_RU -> if (isMobileServer) {
-                            R.string.routing_preset_lte_description
-                        } else R.string.routing_preset_bypass_description
-                        RoutingPreset.BLOCKED_ONLY -> R.string.routing_preset_blocked_description
-                    })
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = currentPreset == preset,
-                                onClick = { onPresetSelected(preset) },
-                            )
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = currentPreset == preset, onClick = null)
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(title, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+    LevikSheet(onDismiss) {
+        SheetTitle(stringResource(R.string.ui_mode), stringResource(R.string.routing_preset_desc))
+        Column(Modifier.selectableGroup()) {
+            listOf(RoutingPreset.BYPASS_RU, RoutingPreset.GLOBAL, RoutingPreset.BLOCKED_ONLY).forEach { preset ->
+                val (icon, description) = when (preset) {
+                    RoutingPreset.GLOBAL -> R.drawable.lv_globe to R.string.routing_preset_global_description
+                    RoutingPreset.BYPASS_RU -> R.drawable.lv_waypoints to
+                        if (isMobileServer) R.string.routing_preset_lte_description else R.string.routing_preset_bypass_description
+                    RoutingPreset.BLOCKED_ONLY -> R.drawable.lv_list_filter to R.string.routing_preset_blocked_description
                 }
+                LevikChoice(
+                    icon, stringResource(routingModeLabel(preset, isMobileServer)), stringResource(description),
+                    selected = currentPreset == preset,
+                ) { onPresetSelected(preset) }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
-            ) {
-                Text(stringResource(R.string.close), fontWeight = FontWeight.SemiBold)
-            }
-        },
-    )
+        }
+        if (onRules != null) {
+            LevikRow(R.drawable.lv_sliders_horizontal, stringResource(R.string.rules_entry_title), onRules)
+        }
+    }
 }
 
 @Composable
@@ -6342,107 +3203,82 @@ private fun WifiProtectionDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(stringResource(R.string.wifi_protection_dialog_title), fontWeight = FontWeight.Bold) },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 12.dp).widthIn(max = 560.dp).fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
         text = {
-            Column(modifier = Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.untrusted_wifi_auto_connect),
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = stringResource(R.string.untrusted_wifi_auto_connect_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            LazyColumn(
+                Modifier.fillMaxWidth().heightIn(max = 560.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    SheetTitle(stringResource(R.string.wifi_protection_dialog_title))
+                    LevikGroup {
+                        LevikRow(
+                            R.drawable.lv_wifi, stringResource(R.string.untrusted_wifi_auto_connect),
+                            checked = autoConnect,
+                            onClick = { onAutoConnectChanged(!autoConnect) },
                         )
                     }
-                    Switch(
-                        checked = autoConnect,
-                        onCheckedChange = onAutoConnectChanged,
-                        colors = LevikSwitchDefaults.colors(),
+                    Text(
+                        stringResource(R.string.untrusted_wifi_auto_connect_desc),
+                        Modifier.padding(top = 10.dp, bottom = 20.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                Text(
-                    text = stringResource(R.string.trusted_wifi_list_title),
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                    val label = stringResource(R.string.trusted_wifi_list_title)
+                    Text(label, style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = newSsidText,
                         onValueChange = { newSsidText = it },
                         placeholder = { Text(stringResource(R.string.add_trusted_wifi_hint)) },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.medium,
                     )
-                    Button(
+                    Spacer(Modifier.height(10.dp))
+                    LevikButton(
+                        stringResource(R.string.add),
                         onClick = {
                             if (newSsidText.isNotBlank()) {
                                 onAddTrusted(newSsidText)
                                 newSsidText = ""
                             }
                         },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                    ) {
-                        Text(stringResource(R.string.add), fontWeight = FontWeight.SemiBold)
-                    }
+                    )
                 }
-                val list = trustedSsids.toList()
-                if (list.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (trustedSsids.isEmpty()) {
+                    item {
                         Text(
-                            text = stringResource(R.string.no_trusted_wifi),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            stringResource(R.string.no_trusted_wifi), Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                         )
                     }
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(list) { ssid ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                    items(trustedSsids.toList()) { ssid ->
+                        LevikGroup {
+                            Text(
+                                ssid, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            TextButton(
+                                onClick = { onRemoveTrusted(ssid) },
+                                modifier = Modifier.align(Alignment.End).padding(horizontal = 6.dp),
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                             ) {
-                                Text(
-                                    ssid,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = { onRemoveTrusted(ssid) }) {
-                                    Text(
-                                        stringResource(R.string.delete),
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                }
+                                Icon(painterResource(R.drawable.lv_trash_2), null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.delete))
                             }
                         }
                     }
                 }
             }
         },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
-            ) {
-                Text(stringResource(R.string.close), fontWeight = FontWeight.SemiBold)
-            }
-        },
+        confirmButton = { LevikButton(stringResource(R.string.close), onDismiss, secondary = true) },
     )
 }
 
@@ -6453,49 +3289,17 @@ private fun KillSwitchDialog(
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(stringResource(R.string.kill_switch_dialog_title), fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.kill_switch_enable),
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = stringResource(R.string.kill_switch_app_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = enabled,
-                        onCheckedChange = onEnabledChanged,
-                        colors = LevikSwitchDefaults.colors(),
-                    )
-                }
-                HorizontalDivider()
-                Text(stringResource(R.string.kill_switch_dialog_body))
-            }
-        },
-        confirmButton = {
-            DialogActionsWithClose(onDismiss) {
-                Button(
-                    onClick = onOpenSettings,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
-                ) {
-                    Text(stringResource(R.string.open_vpn_settings), fontWeight = FontWeight.SemiBold)
-                }
-            }
-        },
-    )
+    LevikSheet(onDismiss) {
+        SheetTitle(stringResource(R.string.kill_switch_dialog_title), stringResource(R.string.kill_switch_app_desc))
+        LevikGroup {
+            LevikRow(R.drawable.lv_shield_ban, stringResource(R.string.kill_switch_enable),
+                onClick = { onEnabledChanged(!enabled) }, checked = enabled)
+        }
+        Text(stringResource(R.string.kill_switch_dialog_body), Modifier.padding(vertical = 20.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        LevikButton(stringResource(R.string.open_vpn_settings), onOpenSettings)
+        TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.close)) }
+    }
 }
 
 @Composable
@@ -6578,57 +3382,38 @@ private fun SplitTunnelModeDialog(
     onSelectApps: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(stringResource(R.string.split_tunneling_title), fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SplitTunnelMode.entries.forEach { mode ->
-                    val label = when (mode) {
-                        SplitTunnelMode.OFF -> stringResource(R.string.split_tunnel_mode_off)
-                        SplitTunnelMode.DISALLOWED -> stringResource(R.string.split_tunnel_mode_disallowed)
-                        SplitTunnelMode.ALLOWED -> stringResource(R.string.split_tunnel_mode_allowed)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = currentMode == mode,
-                                onClick = { onModeSelected(mode) },
-                            )
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = currentMode == mode, onClick = null)
-                        Spacer(Modifier.width(10.dp))
-                        Text(label, style = MaterialTheme.typography.bodyLarge)
-                    }
+    LevikSheet(onDismiss) {
+        SheetTitle(stringResource(R.string.settings_apps_routing))
+        LevikGroup(Modifier.selectableGroup()) {
+            SplitTunnelMode.entries.forEach { mode ->
+                val label = when (mode) {
+                    SplitTunnelMode.OFF -> R.string.split_tunnel_mode_off
+                    SplitTunnelMode.DISALLOWED -> R.string.split_tunnel_mode_disallowed
+                    SplitTunnelMode.ALLOWED -> R.string.split_tunnel_mode_allowed
                 }
-                if (currentMode != SplitTunnelMode.OFF) {
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = onSelectApps,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(stringResource(R.string.split_tunnel_select_apps, selectedCount), fontWeight = FontWeight.SemiBold)
-                    }
-                }
+                OptionRow(label, currentMode == mode) { onModeSelected(mode) }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
-            ) {
-                Text(stringResource(R.string.close), fontWeight = FontWeight.SemiBold)
-            }
-        },
-    )
+        }
+        if (currentMode != SplitTunnelMode.OFF) {
+            Spacer(Modifier.height(18.dp))
+            LevikButton(stringResource(R.string.split_tunnel_select_apps, selectedCount), onSelectApps)
+        }
+        TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.close)) }
+    }
+}
+
+@Composable
+private fun OptionRow(@StringRes label: Int, checked: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+            .selectable(checked, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        RadioButton(selected = checked, onClick = null)
+    }
 }
 
 @Composable
@@ -6639,43 +3424,24 @@ private fun AdBlockModeDialog(
     onSelectApps: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.ad_block_title)) },
-        text = {
-            Column(
-                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(stringResource(R.string.ad_block_scope), style = MaterialTheme.typography.bodySmall)
-                if (!catalogAvailable && settings.mode != AppAdBlockMode.OFF) {
-                    Text(stringResource(R.string.ad_block_catalog_unavailable), color = MaterialTheme.colorScheme.error)
-                }
-                Column(Modifier.selectableGroup()) {
-                    AppAdBlockMode.entries.forEach { mode ->
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                .selectable(settings.mode == mode, role = Role.RadioButton, onClick = { onModeSelected(mode) }),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = settings.mode == mode, onClick = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(adBlockModeLabel(mode)))
-                        }
-                    }
-                }
-                if (settings.mode != AppAdBlockMode.OFF) {
-                    OutlinedButton(onClick = onSelectApps, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.ad_block_choose_apps, settings.packages.size))
-                    }
-                }
-                Text(stringResource(R.string.ad_block_next_connection), style = MaterialTheme.typography.bodySmall)
+    LevikSheet(onDismiss) {
+        SheetTitle(stringResource(R.string.ad_block_title), stringResource(R.string.ad_block_scope))
+        if (!catalogAvailable && settings.mode != AppAdBlockMode.OFF) {
+            Text(stringResource(R.string.ad_block_catalog_unavailable), Modifier.padding(bottom = 14.dp),
+                color = MaterialTheme.colorScheme.error)
+        }
+        LevikGroup(Modifier.selectableGroup()) {
+            AppAdBlockMode.entries.forEach { mode ->
+                OptionRow(adBlockModeLabel(mode), settings.mode == mode) { onModeSelected(mode) }
             }
-        },
-        confirmButton = {
-            Button(onClick = onDismiss) { Text(stringResource(R.string.close)) }
-        },
-    )
+        }
+        if (settings.mode != AppAdBlockMode.OFF) {
+            Spacer(Modifier.height(16.dp))
+            LevikButton(stringResource(R.string.ad_block_choose_apps, settings.packages.size), onSelectApps)
+        }
+        ProfileNote(R.drawable.lv_info, R.string.ad_block_next_connection)
+        TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.close)) }
+    }
 }
 
 private fun adBlockModeLabel(mode: AppAdBlockMode): Int = when (mode) {
@@ -6713,7 +3479,7 @@ private fun AdBlockDomainsDialog(app: String, stored: Set<String>, onSave: (Stri
 }
 
 @Composable
-private fun AppSelectorDialog(
+internal fun AppSelectorDialog(
     apps: List<InstalledAppItem>,
     selectedPackages: Set<String>,
     onTogglePackage: (String) -> Unit,
@@ -6741,153 +3507,148 @@ private fun AppSelectorDialog(
         }
     }
 
-    AlertDialog(
+    androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(title, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(modifier = Modifier.heightIn(max = 420.dp)) {
-                if (note != null) {
-                    Text(
-                        text = note,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
-                        enabled = selectedPackages.isNotEmpty(),
-                        onClick = {
-                            val message = try {
-                                val clipboard = context.getSystemService(ClipboardManager::class.java)
-                                    ?: error("Clipboard unavailable")
-                                clipboard.setPrimaryClip(
-                                    ClipData.newPlainText(
-                                        resources.getString(R.string.split_tunneling_title),
-                                        SplitTunnelPackageList.format(selectedPackages),
-                                    ),
-                                )
-                                resources.getString(R.string.split_tunnel_copied, selectedPackages.size)
-                            } catch (_: RuntimeException) {
-                                AppLogger.w("AppSelectorDialog", "Unable to copy or import split tunnel packages")
-                                resources.getString(R.string.split_tunnel_clipboard_error)
-                            }
-                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                        },
-                    ) {
-                        Icon(painterResource(R.drawable.ic_copy), contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.split_tunnel_copy))
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+                LazyColumn(
+                    modifier = Modifier.widthIn(max = 620.dp).fillMaxSize().padding(horizontal = 20.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    item {
+                        LevikHeader(title, onBack = onDismiss)
+                        if (note != null) {
+                            Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    TextButton(
-                        onClick = {
-                            val message = try {
-                                val clipboard = context.getSystemService(ClipboardManager::class.java)
-                                    ?: error("Clipboard unavailable")
-                                val clip = clipboard.primaryClip
-                                // Read text only: do not resolve clipboard URIs or launch intents.
-                                val text = if (clip == null) "" else (0 until clip.itemCount)
-                                    .mapNotNull { clip.getItemAt(it).text }
-                                    .joinToString("\n")
-                                val addedCount = onImportPackages(text)
-                                if (addedCount == 0) {
-                                    resources.getString(R.string.split_tunnel_nothing_to_import)
-                                } else {
-                                    resources.getString(R.string.split_tunnel_imported, addedCount)
-                                }
-                            } catch (_: RuntimeException) {
-                                AppLogger.w("AppSelectorDialog", "Unable to copy or import split tunnel packages")
-                                resources.getString(R.string.split_tunnel_clipboard_error)
+                    item {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                enabled = selectedPackages.isNotEmpty(),
+                                onClick = {
+                                    val message = try {
+                                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                            ?: error("Clipboard unavailable")
+                                        clipboard.setPrimaryClip(
+                                            ClipData.newPlainText(
+                                                resources.getString(R.string.split_tunneling_title),
+                                                SplitTunnelPackageList.format(selectedPackages),
+                                            ),
+                                        )
+                                        resources.getString(R.string.split_tunnel_copied, selectedPackages.size)
+                                    } catch (_: RuntimeException) {
+                                        AppLogger.w("AppSelectorDialog", "Unable to copy or import split tunnel packages")
+                                        resources.getString(R.string.split_tunnel_clipboard_error)
+                                    }
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                },
+                            ) {
+                                Icon(painterResource(R.drawable.ic_copy), contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.split_tunnel_copy))
                             }
-                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                        },
-                    ) {
-                        Icon(painterResource(R.drawable.ic_paste), contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.split_tunnel_paste))
-                    }
-                }
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text(stringResource(R.string.split_tunnel_search)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                )
-                Spacer(Modifier.height(10.dp))
-                if (filteredApps.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = stringResource(R.string.split_tunnel_no_apps),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            TextButton(
+                                onClick = {
+                                    val message = try {
+                                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                            ?: error("Clipboard unavailable")
+                                        val clip = clipboard.primaryClip
+                                        // Read text only: do not resolve clipboard URIs or launch intents.
+                                        val text = if (clip == null) "" else (0 until clip.itemCount)
+                                            .mapNotNull { clip.getItemAt(it).text }
+                                            .joinToString("\n")
+                                        val addedCount = onImportPackages(text)
+                                        if (addedCount == 0) {
+                                            resources.getString(R.string.split_tunnel_nothing_to_import)
+                                        } else {
+                                            resources.getString(R.string.split_tunnel_imported, addedCount)
+                                        }
+                                    } catch (_: RuntimeException) {
+                                        AppLogger.w("AppSelectorDialog", "Unable to copy or import split tunnel packages")
+                                        resources.getString(R.string.split_tunnel_clipboard_error)
+                                    }
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                },
+                            ) {
+                                Icon(painterResource(R.drawable.ic_paste), contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.split_tunnel_paste))
+                            }
+                        }
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            leadingIcon = { Icon(painterResource(R.drawable.lv_search), null) },
+                            placeholder = { Text(stringResource(R.string.split_tunnel_search)) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                         )
                     }
-                } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(filteredApps, key = InstalledAppItem::packageName) { app ->
-                            val isSelected = selectedPackages.contains(app.packageName)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onTogglePackage(app.packageName) }
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (app.icon != null) {
-                                    Image(
-                                        bitmap = app.icon.toBitmap(40, 40).asImageBitmap(),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(36.dp),
-                                    )
-                                } else {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_shield),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(36.dp),
-                                        tint = LevikBlue,
-                                    )
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = app.label,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = app.packageName,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    appDetail?.invoke(app)
-                                }
-                                Switch(
-                                    checked = isSelected,
-                                    onCheckedChange = { onTogglePackage(app.packageName) },
-                                    colors = LevikSwitchDefaults.colors(),
+                    if (filteredApps.isEmpty()) {
+                        item {
+                            Text(stringResource(R.string.split_tunnel_no_apps), Modifier.padding(vertical = 20.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    items(filteredApps, key = InstalledAppItem::packageName) { app ->
+                        val isSelected = selectedPackages.contains(app.packageName)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.medium)
+                                .toggleable(isSelected, role = Role.Checkbox) { onTogglePackage(app.packageName) }
+                                .heightIn(min = 64.dp)
+                                .padding(horizontal = 6.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (app.icon != null) {
+                                Image(
+                                    bitmap = remember(app.icon) { app.icon.toBitmap(112, 112).asImageBitmap() },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(36.dp),
+                                )
+                            } else {
+                                Icon(
+                                    painter = painterResource(R.drawable.lv_layout_grid),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(36.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
                                 )
                             }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = app.label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = app.packageName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                appDetail?.invoke(app)
+                            }
+                            Checkbox(checked = isSelected, onCheckedChange = null)
+                        }
+                    }
+                    item {
+                        TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.close))
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
-            ) {
-                Text(stringResource(R.string.close), fontWeight = FontWeight.SemiBold)
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -6909,106 +3670,69 @@ private fun DnsProviderDialog(
     var customText by remember { mutableStateOf(customIp) }
     var customDohText by remember { mutableStateOf(customDohUrl) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(stringResource(R.string.dns_settings_title), fontWeight = FontWeight.Bold) },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // DoH Global Toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.doh_enable_toggle),
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = stringResource(R.string.doh_enable_toggle_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = useDoh,
-                        onCheckedChange = onUseDohChanged,
-                        colors = LevikSwitchDefaults.colors(),
-                    )
+    LevikSheet(onDismiss) {
+        SheetTitle(stringResource(R.string.dns_settings_title))
+        LevikGroup {
+            LevikRow(
+                icon = R.drawable.lv_lock_keyhole,
+                title = stringResource(R.string.doh_enable_toggle),
+                subtitle = stringResource(R.string.doh_enable_toggle_desc),
+                checked = useDoh,
+                onClick = { onUseDohChanged(!useDoh) },
+            )
+        }
+        Spacer(Modifier.height(18.dp))
+        Column(Modifier.selectableGroup()) {
+            DnsProvider.entries.forEach { provider ->
+                val description = when (provider) {
+                    DnsProvider.CLOUDFLARE -> R.string.dns_cloudflare_description
+                    DnsProvider.GOOGLE -> R.string.dns_google_description
+                    DnsProvider.ADGUARD -> R.string.dns_adguard_description
+                    DnsProvider.QUAD9 -> R.string.dns_quad9_description
+                    DnsProvider.CUSTOM -> R.string.dns_custom_description
                 }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                DnsProvider.entries.forEach { provider ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = currentProvider == provider,
-                                onClick = { onProviderSelected(provider) },
-                            )
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = currentProvider == provider, onClick = null)
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(dnsProviderTitle(provider), fontWeight = FontWeight.SemiBold)
-                            Text(
-                                stringResource(when (provider) {
-                                    DnsProvider.CLOUDFLARE -> R.string.dns_cloudflare_description
-                                    DnsProvider.GOOGLE -> R.string.dns_google_description
-                                    DnsProvider.ADGUARD -> R.string.dns_adguard_description
-                                    DnsProvider.QUAD9 -> R.string.dns_quad9_description
-                                    DnsProvider.CUSTOM -> R.string.dns_custom_description
-                                }),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-                if (currentProvider == DnsProvider.CUSTOM) {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = customText,
-                        onValueChange = {
-                            customText = it
-                            onCustomIpChanged(it)
-                        },
-                        label = { Text(stringResource(R.string.dns_custom_ip_label)) },
-                        placeholder = { Text(stringResource(R.string.dns_custom_ip_hint)) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                    )
-                    if (useDoh) {
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = customDohText,
-                            onValueChange = {
-                                customDohText = it
-                                onCustomDohUrlChanged(it)
-                            },
-                            label = { Text(stringResource(R.string.doh_custom_url_label)) },
-                            placeholder = { Text(stringResource(R.string.doh_custom_url_hint)) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                        )
-                    }
-                }
+                LevikChoice(
+                    icon = if (provider == DnsProvider.CUSTOM) R.drawable.lv_sliders_horizontal else R.drawable.lv_globe,
+                    title = dnsProviderTitle(provider),
+                    description = stringResource(description),
+                    selected = currentProvider == provider,
+                    onClick = { onProviderSelected(provider) },
+                )
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
-            ) {
-                Text(stringResource(R.string.close), fontWeight = FontWeight.SemiBold)
+        }
+        if (currentProvider == DnsProvider.CUSTOM) {
+            val ipLabel = stringResource(R.string.dns_custom_ip_label)
+            Text(ipLabel, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleSmall)
+            OutlinedTextField(
+                value = customText,
+                onValueChange = {
+                    customText = it
+                    onCustomIpChanged(it)
+                },
+                placeholder = { Text(stringResource(R.string.dns_custom_ip_hint)) },
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = ipLabel },
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
+            )
+            if (useDoh) {
+                val urlLabel = stringResource(R.string.doh_custom_url_label)
+                Text(urlLabel, Modifier.padding(top = 16.dp, bottom = 8.dp), style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = customDohText,
+                    onValueChange = {
+                        customDohText = it
+                        onCustomDohUrlChanged(it)
+                    },
+                    placeholder = { Text(stringResource(R.string.doh_custom_url_hint)) },
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = urlLabel },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                )
             }
-        },
-    )
+        }
+        Spacer(Modifier.height(16.dp))
+        LevikButton(stringResource(R.string.close), onDismiss, secondary = true)
+    }
 }
 
 @Composable
@@ -7017,88 +3741,37 @@ private fun AppIconDialog(
     onIconSelected: (AppIcon) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.app_icon_title)) },
-        text = {
-            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                AppIcon.entries.forEach { icon ->
-                    val label = when (icon) {
-                        AppIcon.LIGHT -> R.string.app_icon_light
-                        AppIcon.DARK -> R.string.app_icon_dark
-                        AppIcon.MONOCHROME -> R.string.app_icon_monochrome
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().selectable(
-                            selected = currentIcon == icon,
-                            role = androidx.compose.ui.semantics.Role.RadioButton,
-                            onClick = { onIconSelected(icon) },
-                        ).padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = currentIcon == icon, onClick = null)
-                        Image(painterResource(icon.previewResource), null, Modifier.padding(horizontal = 12.dp).size(48.dp))
-                        Text(stringResource(label))
-                    }
+    LevikSheet(onDismiss) {
+        SheetTitle(stringResource(R.string.app_icon_title))
+        LevikGroup(Modifier.selectableGroup()) {
+            AppIcon.entries.forEachIndexed { index, icon ->
+                val label = when (icon) {
+                    AppIcon.LIGHT -> R.string.app_icon_light
+                    AppIcon.DARK -> R.string.app_icon_dark
+                    AppIcon.MONOCHROME -> R.string.app_icon_monochrome
+                }
+                val selected = currentIcon == icon
+                if (index > 0) HorizontalDivider(Modifier.padding(start = 76.dp, end = 16.dp))
+                Row(
+                    Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+                        .selectable(selected, role = Role.RadioButton, onClick = { onIconSelected(icon) })
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(
+                        painterResource(icon.previewResource), null,
+                        Modifier.size(48.dp).clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                    )
+                    Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    RadioButton(selected = selected, onClick = null)
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Icon(painterResource(R.drawable.ic_close), null, Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.close))
-            }
-        },
-    )
-}
-
-@Composable
-private fun ThemeDialog(
-    currentTheme: ThemeMode,
-    onThemeSelected: (ThemeMode) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(stringResource(R.string.theme_title), fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ThemeMode.entries.forEach { mode ->
-                    val label = when (mode) {
-                        ThemeMode.SYSTEM -> stringResource(R.string.theme_system)
-                        ThemeMode.DARK -> stringResource(R.string.theme_dark)
-                        ThemeMode.LIGHT -> stringResource(R.string.theme_light)
-                        ThemeMode.AMOLED -> stringResource(R.string.theme_amoled)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = currentTheme == mode,
-                                onClick = { onThemeSelected(mode) },
-                            )
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = currentTheme == mode, onClick = null)
-                        Spacer(Modifier.width(10.dp))
-                        Text(label, style = MaterialTheme.typography.bodyLarge)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
-            ) {
-                Text(stringResource(R.string.close), fontWeight = FontWeight.SemiBold)
-            }
-        },
-    )
+        }
+        Spacer(Modifier.height(18.dp))
+        LevikButton(stringResource(R.string.close), onDismiss, secondary = true)
+    }
 }
 
 @Composable
@@ -7116,46 +3789,57 @@ private fun CustomRoutingDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(stringResource(R.string.custom_routing_title), fontWeight = FontWeight.Bold) },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 12.dp).widthIn(max = 560.dp).fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
         text = {
-            Column(modifier = Modifier.heightIn(max = 380.dp)) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf("Direct (${directDomains.size})" to 0, "Proxy (${proxyDomains.size})" to 1).forEach { (label, tab) ->
-                        val isSelected = selectedTab == tab
-                        Surface(
-                            onClick = { selectedTab = tab },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) LevikBlue else MaterialTheme.colorScheme.surfaceVariant,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (isSelected) LevikBlue else MaterialTheme.colorScheme.outline),
-                        ) {
-                            Text(
-                                text = label,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                                fontSize = 13.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
-                            )
+            val colors = MaterialTheme.colorScheme
+            LazyColumn(
+                Modifier.fillMaxWidth().heightIn(max = 560.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    SheetTitle(stringResource(R.string.custom_routing_title))
+                    val tabs = listOf(
+                        stringResource(R.string.rules_direct) to directDomains.size,
+                        stringResource(R.string.rules_proxy) to proxyDomains.size,
+                    )
+                    FlowRow(
+                        Modifier.fillMaxWidth().selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        tabs.forEachIndexed { index, (label, count) ->
+                            val active = selectedTab == index
+                            Box(
+                                Modifier.clip(MaterialTheme.shapes.medium)
+                                    .background(if (active) colors.primaryContainer else colors.surfaceVariant)
+                                    .selectable(active, role = Role.Tab, onClick = { selectedTab = index })
+                                    .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "$label ($count)", style = MaterialTheme.typography.titleSmall,
+                                    color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
-                }
-                Spacer(Modifier.height(12.dp))
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                    Spacer(Modifier.height(16.dp))
                     OutlinedTextField(
                         value = newDomainText,
                         onValueChange = { newDomainText = it },
+                        label = { Text(stringResource(R.string.rules_site_label)) },
                         placeholder = { Text(stringResource(R.string.add_domain_hint)) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.medium,
                     )
-                    Button(
+                    Spacer(Modifier.height(10.dp))
+                    LevikButton(
+                        stringResource(R.string.add),
                         onClick = {
                             if (newDomainText.isNotBlank()) {
                                 if (selectedTab == 0) onAddDirect(newDomainText)
@@ -7163,133 +3847,88 @@ private fun CustomRoutingDialog(
                                 newDomainText = ""
                             }
                         },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = LevikDimensions.ButtonHeight),
-                    ) {
-                        Text(stringResource(R.string.add), fontWeight = FontWeight.SemiBold)
-                    }
+                    )
                 }
-                Spacer(Modifier.height(10.dp))
                 val currentList = if (selectedTab == 0) directDomains.toList() else proxyDomains.toList()
                 if (currentList.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    item {
                         Text(
-                            text = stringResource(R.string.no_custom_domains),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            stringResource(R.string.no_custom_domains),
+                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            color = colors.onSurfaceVariant, textAlign = TextAlign.Center,
                         )
                     }
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(currentList) { domain ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                    items(currentList) { domain ->
+                        LevikGroup {
+                            Text(
+                                domain, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            TextButton(
+                                onClick = {
+                                    if (selectedTab == 0) onRemoveDirect(domain)
+                                    else onRemoveProxy(domain)
+                                },
+                                modifier = Modifier.align(Alignment.End).padding(horizontal = 6.dp),
+                                colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
                             ) {
-                                Text(
-                                    domain,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = {
-                                        if (selectedTab == 0) onRemoveDirect(domain)
-                                        else onRemoveProxy(domain)
-                                    },
-                                ) {
-                                    Text(
-                                        stringResource(R.string.delete),
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                }
+                                Icon(painterResource(R.drawable.lv_trash_2), null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.delete))
                             }
                         }
                     }
                 }
             }
         },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
-            ) {
-                Text(stringResource(R.string.close), fontWeight = FontWeight.SemiBold)
-            }
-        },
+        confirmButton = { LevikButton(stringResource(R.string.close), onDismiss, secondary = true) },
     )
 }
 
 @Composable
-private fun PauseVpnDialog(
+internal fun PauseVpnDialog(
     onDismiss: () -> Unit,
     onPause: (Int) -> Unit,
 ) {
-    val options = listOf(5, 15, 60)
-    var selectedMinutes by remember { mutableStateOf(15) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(stringResource(R.string.pause_vpn_title), fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.pause_vpn_desc),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(Modifier.height(8.dp))
-                options.forEach { minutes ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = selectedMinutes == minutes,
-                                onClick = { selectedMinutes = minutes },
-                            )
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = selectedMinutes == minutes, onClick = null)
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = stringResource(when (minutes) {
-                                5 -> R.string.pause_5m
-                                15 -> R.string.pause_15m
-                                else -> R.string.pause_1h
-                            }),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                    }
+    var selected by rememberSaveable { mutableStateOf(15) }
+    LevikSheet(onDismiss) {
+        SheetTitle(stringResource(R.string.pause_vpn_title), stringResource(R.string.pause_vpn_desc))
+        val scale = LocalDensity.current.fontScale
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val stacked = maxWidth < 285.dp * scale
+            val option: @Composable (Int, Int, Modifier) -> Unit = { minutes, label, modifier ->
+                val active = minutes == selected
+                val colors = MaterialTheme.colorScheme
+                val shape = MaterialTheme.shapes.medium
+                Box(
+                    modifier.heightIn(min = 52.dp).clip(shape)
+                        .background(if (active) colors.primaryContainer else colors.surfaceContainerHigh)
+                        .border(1.dp, if (active) colors.primary else colors.outlineVariant, shape)
+                        .selectable(active, role = Role.RadioButton, onClick = { selected = minutes })
+                        .padding(8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        stringResource(label), style = MaterialTheme.typography.labelLarge,
+                        color = if (active) colors.primary else colors.onSurface, textAlign = TextAlign.Center,
+                    )
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onPause(selectedMinutes) },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
-            ) {
-                Text(stringResource(R.string.pause_vpn_btn), fontWeight = FontWeight.SemiBold)
+            val choices = listOf(5 to R.string.pause_5m, 15 to R.string.pause_15m, 60 to R.string.pause_1h)
+            if (stacked) {
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    choices.forEach { (minutes, label) -> option(minutes, label, Modifier.fillMaxWidth()) }
+                }
+            } else {
+                Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    choices.forEach { (minutes, label) -> option(minutes, label, Modifier.weight(1f)) }
+                }
             }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.heightIn(min = LevikDimensions.ButtonHeight),
-            ) {
-                Text(stringResource(R.string.cancel), fontWeight = FontWeight.SemiBold)
-            }
-        },
-    )
+        }
+        Spacer(Modifier.height(24.dp))
+        LevikButton(stringResource(R.string.pause_vpn_confirm), { onPause(selected) })
+    }
 }
 
 @Composable
@@ -7298,132 +3937,29 @@ private fun ReferralCard(
     onShare: () -> Unit,
     onCopy: () -> Unit,
 ) {
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shadowElevation = 1.dp,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    shape = CircleShape,
-                    color = LevikBlue.copy(alpha = 0.15f),
-                    modifier = Modifier.size(38.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_crown),
-                            contentDescription = null,
-                            tint = LevikBlue,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = stringResource(R.string.referral_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = stringResource(R.string.referral_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.referral_terms_base),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = stringResource(R.string.referral_terms_tiers),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                FlowRow(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.referral_stats_invited, referrals.invited),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = stringResource(R.string.referral_stats_rewarded, referrals.rewarded),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A),
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Button(
-                    onClick = onShare,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = LevikDimensions.ButtonHeight),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = LevikBlue,
-                        contentColor = Color.White,
-                    ),
-                ) {
-                    Text(stringResource(R.string.referral_share_btn), fontWeight = FontWeight.SemiBold, color = Color.White)
-                }
-                OutlinedButton(
-                    onClick = onCopy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = LevikDimensions.ButtonHeight),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        contentColor = LevikBlue,
-                    ),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, LevikBlue.copy(alpha = 0.5f)),
-                ) {
-                    Text(stringResource(R.string.referral_copy_btn), fontWeight = FontWeight.SemiBold, color = LevikBlue)
-                }
-            }
+    ProfileHero(
+        R.drawable.lv_gift, stringResource(R.string.referral_title),
+        stringResource(R.string.referral_subtitle), tone = ProfileTone.VIOLET,
+    )
+    LevikGroup {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(stringResource(R.string.referral_terms_base), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.referral_terms_tiers), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+    LevikGroup {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(stringResource(R.string.referral_stats_invited, referrals.invited))
+            Text(stringResource(R.string.referral_stats_rewarded, referrals.rewarded),
+                color = MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.SemiBold)
+        }
+    }
+    LevikButton(stringResource(R.string.referral_share_btn), onShare)
+    TextButton(onClick = onCopy, modifier = Modifier.fillMaxWidth()) {
+        Icon(painterResource(R.drawable.ic_copy), null, Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(stringResource(R.string.referral_copy_btn))
     }
 }
 
@@ -7432,156 +3968,77 @@ private fun SubscriptionCard(
     subscription: SubscriptionSummary?,
     profile: PreparedTunnelProfile?,
     loading: Boolean,
-    onOpenDevices: (SubscriptionSummary) -> Unit = {},
+    onOpenDevices: (SubscriptionSummary) -> Unit,
     onShieldChanged: (String, Boolean) -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shadowElevation = 1.dp,
-    ) {
-        Column(Modifier.padding(20.dp)) {
-            Text(
-                text = stringResource(R.string.profile_subscription),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelMedium,
+    ProfilePass(subscription, profile)
+    if (subscription == null) return
+
+    val components = subscription.components
+    val knownDevices = subscription.devicesAvailable != false
+    val knownTraffic = subscription.lteStatus != "unknown"
+    if (components == null) {
+        PlanUsage(
+            R.string.profile_subscription,
+            subscription.traffic.takeIf { knownTraffic },
+            subscription.devices.takeIf { knownDevices },
+        )
+        ProfileLine(
+            stringResource(R.string.profile_whitelist_bypass),
+            stringResource(if (subscription.capabilities.whitelistRelay) R.string.profile_whitelist_bypass_included
+                else R.string.profile_whitelist_bypass_not_included),
+        )
+    } else {
+        PlanUsage(R.string.multi_regular_component, components.regular.traffic, components.regular.devices.takeIf { knownDevices })
+        PlanUsage(
+            R.string.multi_mobile_component, components.mobile.traffic.takeIf { knownTraffic },
+            components.mobile.devices.takeIf { knownDevices && knownTraffic },
+        )
+    }
+    LevikGroup {
+        if (subscription.shield.supported) {
+            LevikRow(
+                R.drawable.lv_shield_check, stringResource(R.string.levik_shield_title),
+                onClick = { onShieldChanged(subscription.uuid, !subscription.shield.enabled) },
+                subtitle = stringResource(R.string.levik_shield_description),
+                checked = subscription.shield.enabled,
+                enabled = !loading,
             )
-            Spacer(Modifier.height(8.dp))
+            ProfileDivider()
+        }
+        LevikRow(
+            R.drawable.lv_monitor_smartphone, stringResource(R.string.pd_manage_devices),
+            onClick = { onOpenDevices(subscription) },
+        )
+    }
+}
+
+@Composable
+private fun PlanUsage(
+    @StringRes label: Int,
+    traffic: TrafficSummary?,
+    devices: com.leviknet.vpn.core.network.DeviceSummary?,
+) {
+    ProfileGroup(label) {
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
             ProfileLine(
-                label = stringResource(R.string.profile_plan),
-                value = subscription?.title
-                    ?: if (profile != null) {
-                        stringResource(R.string.profile_local_plan)
-                    } else {
-                        stringResource(R.string.not_available)
-                    },
+                stringResource(R.string.profile_traffic),
+                if (traffic == null) stringResource(R.string.not_available)
+                else if (traffic.limitBytes <= 0L && traffic.usedBytes == 0L) stringResource(R.string.server_badge_regular)
+                else "${formatBytes(traffic.usedBytes)} / ${formatLimitBytes(traffic.limitBytes)}",
             )
-            subscription?.let {
-                ProfileLine(
-                    label = stringResource(R.string.profile_whitelist_bypass),
-                    value = stringResource(
-                        if (it.capabilities.whitelistRelay) {
-                            R.string.profile_whitelist_bypass_included
-                        } else {
-                            R.string.profile_whitelist_bypass_not_included
-                        },
-                    ),
-                )
+            if (traffic != null && traffic.limitBytes > 0) {
+                UsageMeter(traffic.usedBytes.toFloat() / traffic.limitBytes, Modifier.height(7.dp))
+                Spacer(Modifier.height(6.dp))
             }
             ProfileLine(
-                label = stringResource(R.string.profile_status),
-                value = when {
-                    subscription != null -> subscription.localizedSubscriptionStatus()
-                    profile != null -> stringResource(R.string.profile_local_status)
-                    else -> stringResource(R.string.not_available)
-                },
+                stringResource(R.string.profile_devices),
+                if (devices != null) stringResource(R.string.subscription_management_usage, devices.used.toString(), devices.limit.toString())
+                else stringResource(R.string.not_available),
             )
-            ProfileLine(
-                label = stringResource(R.string.profile_expires),
-                value = subscription?.expireAt?.let { formatDate(it) }
-                    ?: profile?.subscriptionExpiresAt?.let { formatDate(it) }
-                    ?: if (profile != null) {
-                        stringResource(R.string.profile_local_never_expires)
-                    } else {
-                        stringResource(R.string.not_available)
-                    },
-            )
-            ProfileLine(
-                label = stringResource(R.string.profile_traffic),
-                value = subscription?.takeUnless { it.lteStatus == "unknown" }?.let {
-                    "${formatBytes(it.traffic.usedBytes)} / ${formatLimitBytes(it.traffic.limitBytes)}"
-                } ?: stringResource(R.string.not_available),
-            )
-            ProfileLine(
-                label = stringResource(R.string.profile_devices),
-                value = subscription?.takeUnless { it.devicesAvailable == false }?.let { "${it.devices.used} / ${it.devices.limit}" }
-                    ?: stringResource(R.string.not_available),
-            )
-
-            subscription?.components?.let { components ->
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = stringResource(R.string.multi_subscription_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                ProfileLine(
-                    label = stringResource(R.string.multi_regular_component),
-                    value = if (subscription.devicesAvailable == false) stringResource(R.string.not_available) else stringResource(
-                        R.string.multi_component_usage,
-                        formatBytes(components.regular.traffic.usedBytes),
-                        formatLimitBytes(components.regular.traffic.limitBytes),
-                        components.regular.devices.used,
-                        components.regular.devices.limit,
-                    ),
-                )
-                ProfileLine(
-                    label = stringResource(R.string.multi_mobile_component),
-                    value = if (subscription.devicesAvailable == false || subscription.lteStatus == "unknown") stringResource(R.string.not_available) else stringResource(
-                        R.string.multi_component_usage,
-                        formatBytes(components.mobile.traffic.usedBytes),
-                        formatLimitBytes(components.mobile.traffic.limitBytes),
-                        components.mobile.devices.used,
-                        components.mobile.devices.limit,
-                    ),
-                )
-            }
-
-            if (subscription?.shield?.supported == true) {
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.levik_shield_title),
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = stringResource(R.string.levik_shield_description),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = subscription.shield.enabled,
-                        enabled = !loading,
-                        onCheckedChange = { enabled ->
-                            onShieldChanged(subscription.uuid, enabled)
-                        },
-                        colors = LevikSwitchDefaults.colors(),
-                    )
-                }
-            }
-
-            if (subscription != null) {
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = { onOpenDevices(subscription) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 44.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        contentColor = LevikBlue,
-                    ),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, LevikBlue.copy(alpha = 0.4f)),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_shield),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = LevikBlue,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.devices_manage_btn),
-                        fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LevikBlue,
-                    )
-                }
+            if (devices != null && devices.limit > 0) {
+                UsageMeter(devices.used.toFloat() / devices.limit, Modifier.height(7.dp))
+                Spacer(Modifier.height(6.dp))
             }
         }
     }
@@ -7598,10 +4055,9 @@ private fun SubscriptionDevicesDialog(
     onOpenPlans: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var deviceToRevoke by remember { mutableStateOf<com.leviknet.vpn.core.network.DeviceItem?>(null) }
+    var deviceToRevoke by remember(subscription.uuid) { mutableStateOf<com.leviknet.vpn.core.network.DeviceItem?>(null) }
 
-    if (deviceToRevoke != null) {
-        val dev = deviceToRevoke!!
+    deviceToRevoke?.let { dev ->
         AlertDialog(
             onDismissRequest = { deviceToRevoke = null },
             shape = RoundedCornerShape(24.dp),
@@ -7636,149 +4092,74 @@ private fun SubscriptionDevicesDialog(
         )
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Column {
-                Text(subscription.title, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = if (subscription.devicesAvailable == false) stringResource(R.string.profile_devices) else stringResource(R.string.devices_count_format, subscription.devices.used, subscription.devices.limit),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = LevikBlue,
-                    fontWeight = FontWeight.SemiBold,
-                )
+    ProfilePageDialog(
+        R.string.remote_devices_title, onDismiss,
+        action = {
+            IconButton(onClick = onRefresh, enabled = !busy) {
+                Icon(painterResource(R.drawable.lv_refresh_cw), stringResource(R.string.problem_action_refresh_devices))
             }
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 400.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.devices_dialog_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                OutlinedButton(
-                    onClick = onScanActivation,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Icon(
-                        painterResource(R.drawable.ic_qr_code),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.activation_scan_button), fontWeight = FontWeight.SemiBold)
-                }
-
-                if (subscription.devicesAvailable != false) SubscriptionSlotUsage(subscription)
-
-                if (subscription.devicesAvailable == false) {
-                    Text(stringResource(R.string.access_devices_unknown))
-                } else if (subscription.devices.items.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.devices_empty),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                } else {
-                    subscription.devices.items.forEach { dev ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ProfileHero(
+            R.drawable.lv_monitor_smartphone, subscription.title,
+            if (subscription.devicesAvailable == false) stringResource(R.string.access_devices_unknown)
+            else stringResource(R.string.devices_count_format, subscription.devices.used, subscription.devices.limit),
+            compact = true,
+        )
+        if (subscription.devicesAvailable != false) SubscriptionSlotUsage(subscription)
+        LevikGroup {
+            LevikRow(
+                R.drawable.lv_scan_line, stringResource(R.string.activation_scan_button),
+                onScanActivation, enabled = !busy,
+            )
+        }
+        ProfileNote(R.drawable.lv_info, R.string.devices_dialog_desc)
+        if (subscription.devicesAvailable != false) {
+            if (subscription.devices.items.isEmpty()) {
+                Text(stringResource(R.string.devices_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                LevikGroup {
+                    subscription.devices.items.forEachIndexed { index, dev ->
+                        if (index > 0) ProfileDivider()
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_shield),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(24.dp),
-                                        tint = LevikBlue,
+                                Icon(painterResource(R.drawable.lv_smartphone), null, tint = MaterialTheme.colorScheme.primary)
+                                Column(Modifier.weight(1f)) {
+                                    Text(dev.label, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        stringResource(R.string.device_client_format, dev.connectionClient()
+                                            ?: stringResource(R.string.device_client_unknown)),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = dev.label,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.device_client_format, dev.connectionClient()
-                                                ?: stringResource(R.string.device_client_unknown)),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
                                 }
-                                if (subscription.actions.revokeDevice) {
-                                    OutlinedButton(
-                                        onClick = { deviceToRevoke = dev },
-                                        enabled = !busy,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth(),
-                                        colors = ButtonDefaults.outlinedButtonColors(
-                                            contentColor = MaterialTheme.colorScheme.error,
-                                        ),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.device_revoke_btn),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
-                                }
+                            }
+                            if (subscription.actions.revokeDevice) {
+                                TextButton(
+                                    onClick = { deviceToRevoke = dev },
+                                    enabled = !busy,
+                                    modifier = Modifier.align(Alignment.End),
+                                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                ) { Text(stringResource(R.string.device_revoke_btn)) }
                             }
                         }
                     }
                 }
-
-                DistributionAddonActions(
-                    slotAddon = subscription.actions.slotAddon,
-                    trafficAddon = subscription.actions.trafficAddon,
-                    onOpenPlans = onOpenPlans,
-                )
             }
-        },
-        confirmButton = {
-            DialogActionsWithClose(onDismiss) {
-                TextButton(onClick = onRefresh, enabled = !busy) {
-                    Icon(painterResource(R.drawable.ic_refresh), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.problem_action_refresh_devices))
-                }
-                Button(onClick = onConnect, enabled = !busy) {
-                    Icon(painterResource(R.drawable.ic_power), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.problem_action_connect))
-                }
-            }
-        },
-    )
+        }
+        DistributionAddonActions(
+            slotAddon = subscription.actions.slotAddon,
+            trafficAddon = subscription.actions.trafficAddon,
+            onOpenPlans = onOpenPlans,
+        )
+        ProfileAction(R.string.problem_action_connect, onConnect, enabled = !busy)
+        TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
+            Text(stringResource(R.string.close))
+        }
+    }
 }
 
 @Composable
@@ -7962,57 +4343,20 @@ private fun ProfileLine(label: String, value: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(
             text = label,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyLarge,
         )
         Text(
             text = value,
             fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Start,
         )
-    }
-}
-
-@Composable
-private fun ScreenHeader(
-    title: String,
-    subtitle: String? = null,
-    action: (@Composable () -> Unit)? = null,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 22.dp, vertical = 20.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.weight(1f),
-            )
-            if (action != null) {
-                Spacer(Modifier.width(12.dp))
-                action()
-            }
-        }
-        subtitle?.let {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = it,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 }
 
@@ -8020,30 +4364,16 @@ private const val GIB = 1024.0 * 1024.0 * 1024.0
 private const val MIB = 1024.0 * 1024.0
 private const val KIB = 1024.0
 
-@Composable
-private fun formatDuration(seconds: Long): String {
-    val s = seconds.coerceAtLeast(0)
-    val hours = s / 3600
-    val minutes = (s % 3600) / 60
-    val remSec = s % 60
-    return when {
-        hours > 0 -> stringResource(R.string.duration_hours_minutes, hours, minutes)
-        minutes > 0 -> stringResource(R.string.duration_minutes_seconds, minutes, remSec)
-        else -> stringResource(R.string.duration_seconds, remSec)
-    }
-}
-
 private val DATE_FORMATTER = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
 private val DATE_TIME_FORMATTER = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT)
-private val MAINTENANCE_TIME_FORMATTER = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
 
 private fun formatDateTime(epochMs: Long): String =
     DATE_TIME_FORMATTER.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))
 
-internal fun formatDate(iso: String): String = runCatching {
+internal fun formatDate(iso: String, locale: Locale = Locale.getDefault()): String = runCatching {
     val instant = Instant.parse(iso)
     val local = instant.atZone(ZoneId.systemDefault()).toLocalDate()
-    DATE_FORMATTER.format(local)
+    DATE_FORMATTER.withLocale(locale).format(local)
 }.getOrDefault(iso)
 
 @Composable
@@ -8081,20 +4411,6 @@ private fun UiMessage.localized(): String = stringResource(
 )
 
 @Composable
-private fun VpnConnectionState.localized(): String = stringResource(
-    when (this) {
-        VpnConnectionState.DISCONNECTED -> R.string.status_disconnected
-        VpnConnectionState.CONNECTING -> R.string.status_connecting
-        VpnConnectionState.CONNECTED -> R.string.status_connected
-        VpnConnectionState.PAUSED -> R.string.status_paused
-        VpnConnectionState.RECONNECTING -> R.string.status_reconnecting
-        VpnConnectionState.STOPPING -> R.string.status_stopping
-        VpnConnectionState.ERROR -> R.string.status_error
-        VpnConnectionState.LOCKDOWN -> R.string.status_lockdown
-    },
-)
-
-@Composable
 private fun VpnFailure.localized(): String = stringResource(
     when (this) {
         VpnFailure.CORE_UNAVAILABLE -> R.string.core_unavailable
@@ -8125,8 +4441,8 @@ enum class NavigationDestination(
     @DrawableRes val icon: Int,
     @StringRes val label: Int,
 ) {
-    HOME(AppTab.HOME, R.drawable.ic_home, R.string.nav_home),
-    SERVERS(AppTab.SERVERS, R.drawable.ic_servers, R.string.nav_servers),
-    STATS(AppTab.STATS, R.drawable.ic_stats, R.string.nav_stats),
-    PROFILE(AppTab.PROFILE, R.drawable.ic_profile, R.string.nav_profile),
+    HOME(AppTab.HOME, R.drawable.lv_house, R.string.nav_home),
+    SERVERS(AppTab.SERVERS, R.drawable.lv_globe, R.string.nav_servers),
+    STATS(AppTab.STATS, R.drawable.lv_chart_no_axes_column, R.string.nav_stats),
+    PROFILE(AppTab.PROFILE, R.drawable.lv_user_round, R.string.nav_profile),
 }

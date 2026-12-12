@@ -6,9 +6,12 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,17 +20,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,10 +43,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.leviknet.vpn.R
 import com.leviknet.vpn.core.drop.AndroidDropFolders
@@ -59,12 +61,17 @@ import com.leviknet.vpn.core.drop.DropTransferView
 import com.leviknet.vpn.core.drop.DropUserError
 import com.leviknet.vpn.core.drop.LinkStatus
 import com.leviknet.vpn.core.drop.SessionPath
-import com.leviknet.vpn.ui.theme.LevikBlue
-import com.leviknet.vpn.ui.theme.LevikGreen
+import com.leviknet.vpn.ui.LevikGroup
+import com.leviknet.vpn.ui.LevikRow
+import com.leviknet.vpn.ui.LevikSheet
+import com.leviknet.vpn.ui.ProfileDivider
+import com.leviknet.vpn.ui.ProfileGroup
+import com.leviknet.vpn.ui.ProfileHero
+import com.leviknet.vpn.ui.ProfileTone
 
 private const val DROP_STALE_MS = 30_000L
 
-/** "File transfer" in the profile, right under "My devices", docs/levik-drop.md. */
+/** LevikDrop page inside the profile screen, docs/levik-drop.md. */
 @Composable
 internal fun DropCard(state: DropUiState, controller: DropController) {
     val snapshot = state.snapshot
@@ -80,59 +87,46 @@ internal fun DropCard(state: DropUiState, controller: DropController) {
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if (tree != null) controller.setFolder(tree)
     }
-    val busy = false // Route negotiation enforces the relay slot; LAN transfers can run together.
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.drop_title), fontWeight = FontWeight.SemiBold)
-                    Text(
-                        stringResource(R.string.drop_caption, snapshot.maxFiles, DropFormat.bytes(LocalContext.current, snapshot.maxBytes)),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                IconButton(onClick = controller::refresh) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_refresh),
-                        contentDescription = stringResource(R.string.drop_refresh),
-                        tint = LevikBlue,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+    val context = LocalContext.current
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Box(Modifier.fillMaxWidth()) {
+            ProfileHero(
+                icon = R.drawable.lv_send,
+                title = stringResource(R.string.ui_transfer_files),
+                subtitle = if (snapshot.devices.isEmpty()) "" else stringResource(R.string.transfer_pick_device),
+            )
+            IconButton(onClick = controller::refresh, modifier = Modifier.align(Alignment.TopEnd)) {
+                Icon(painterResource(R.drawable.lv_refresh_cw), stringResource(R.string.drop_refresh))
             }
-            state.message?.let { message ->
-                Row(
-                    Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        dropMessage(message, snapshot.maxFiles),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = controller::dismissMessage) { Text(stringResource(R.string.close)) }
-                }
+        }
+        state.message?.let { message ->
+            Row(
+                Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    dropMessage(message, snapshot.maxFiles),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = controller::dismissMessage) { Text(stringResource(R.string.close)) }
             }
-            when {
-                snapshot.loadedAtMs == null && snapshot.error == null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
-                    DropNote(stringResource(R.string.drop_loading))
-                }
-                snapshot.loadedAtMs == null -> DropNote(dropMessage(DropMessage.Api(snapshot.error.orEmpty()), snapshot.maxFiles))
-                !snapshot.available -> DropNote(stringResource(R.string.drop_unavailable))
-                snapshot.devices.isEmpty() -> DropNote(stringResource(R.string.drop_no_devices))
-                else -> snapshot.devices.forEach { device ->
+        }
+        when {
+            snapshot.loadedAtMs == null && snapshot.error == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                DropNote(stringResource(R.string.drop_loading))
+            }
+            snapshot.loadedAtMs == null -> DropNote(dropMessage(DropMessage.Api(snapshot.error.orEmpty()), snapshot.maxFiles))
+            !snapshot.available -> DropNote(stringResource(R.string.drop_unavailable))
+            snapshot.devices.isEmpty() -> DropNote(stringResource(R.string.drop_no_devices))
+            else -> LevikGroup {
+                snapshot.devices.forEachIndexed { index, device ->
+                    if (index > 0) ProfileDivider()
                     DropDeviceRow(
                         device = device,
-                        busy = busy,
                         sending = state.sendingTo == device.deviceId,
                         enabled = state.sendingTo == null,
                         onSend = {
@@ -142,30 +136,45 @@ internal fun DropCard(state: DropUiState, controller: DropController) {
                     )
                 }
             }
-            if (snapshot.available) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                DropFolderRow(
-                    folder = snapshot.folder,
-                    onChange = { folderPicker.launch(null) },
-                    onReset = { controller.setFolder(null) },
+        }
+        if (snapshot.available) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    painterResource(R.drawable.lv_lock_keyhole), null,
+                    Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                snapshot.quota?.let { quota ->
-                    val context = LocalContext.current
-                    DropNote(stringResource(R.string.drop_quota, DropFormat.bytes(context, quota.usedBytes), DropFormat.bytes(context, quota.limitBytes)))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DropNote(stringResource(R.string.drop_caption, snapshot.maxFiles, DropFormat.bytes(context, snapshot.maxBytes)))
+                    snapshot.quota?.let { quota ->
+                        DropNote(stringResource(R.string.drop_quota, DropFormat.bytes(context, quota.usedBytes), DropFormat.bytes(context, quota.limitBytes)))
+                    }
                 }
             }
-            if (snapshot.transfers.isNotEmpty()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                Text(stringResource(R.string.drop_history), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                snapshot.transfers.forEach { transfer -> DropTransferRow(transfer, controller) }
+        }
+        if (snapshot.transfers.isNotEmpty()) {
+            ProfileGroup(R.string.drop_history) {
+                snapshot.transfers.forEachIndexed { index, transfer ->
+                    if (index > 0) ProfileDivider()
+                    DropTransferRow(transfer, controller)
+                }
             }
+        }
+        if (snapshot.available) {
+            DropFolderRow(
+                folder = snapshot.folder,
+                onChange = { folderPicker.launch(null) },
+                onReset = { controller.setFolder(null) },
+            )
         }
     }
 }
 
 @Composable
 private fun DropNote(text: String) {
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 private fun platformLabel(platform: String?): String = when (platform) {
@@ -177,30 +186,63 @@ private fun platformLabel(platform: String?): String = when (platform) {
 }
 
 @Composable
-private fun DropDeviceRow(device: DropDevice, busy: Boolean, sending: Boolean, enabled: Boolean, onSend: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(device.name, fontWeight = FontWeight.Medium, maxLines = 1)
-            val status = when {
-                !device.supported -> stringResource(R.string.drop_device_update)
-                device.ready && busy -> stringResource(R.string.drop_device_busy)
-                device.ready -> stringResource(R.string.drop_device_ready)
-                device.platform == "android" -> stringResource(R.string.drop_device_phone_offline)
-                else -> stringResource(R.string.drop_device_offline)
-            }
-            Text(
-                "${platformLabel(device.platform)} · $status",
-                style = MaterialTheme.typography.bodySmall,
-                color = if (device.ready && device.supported && !busy) LevikGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+private fun DropDeviceRow(
+    device: DropDevice,
+    sending: Boolean,
+    enabled: Boolean,
+    shared: Boolean = false,
+    onSend: () -> Unit,
+) {
+    // The engine negotiates the relay slot; independent LAN transfers can run concurrently.
+    val ready = device.ready && device.supported
+    val status = when {
+        sending -> stringResource(R.string.drop_sending)
+        !device.supported -> stringResource(R.string.drop_device_update)
+        device.ready -> stringResource(R.string.drop_device_ready)
+        device.platform == "android" -> stringResource(R.string.drop_device_phone_offline)
+        else -> stringResource(R.string.drop_device_offline)
+    }
+    val tint = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val icon = when (device.platform) {
+        "android" -> R.drawable.lv_smartphone
+        "macos", "linux" -> R.drawable.lv_laptop
+        else -> R.drawable.lv_monitor_smartphone
+    }
+    val label = stringResource(R.string.drop_send_to, device.name)
+    // Files supplied by Android's share sheet are already selected. Keep a distinct send action.
+    val action = if (shared) Modifier else Modifier.clickable(
+        enabled = enabled && ready, role = Role.Button, onClickLabel = label, onClick = onSend,
+    )
+    Row(
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+            .then(action)
+            .heightIn(min = 65.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(35.dp).background(tint.copy(alpha = .13f), RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center) {
+            Icon(painterResource(icon), null, Modifier.size(20.dp), tint)
         }
-        val label = stringResource(R.string.drop_send_to, device.name)
-        OutlinedButton(
-            onClick = onSend,
-            enabled = enabled && device.ready && device.supported && !busy,
-            modifier = Modifier.semantics { contentDescription = label },
-        ) {
-            Text(stringResource(if (sending) R.string.drop_sending else R.string.drop_send))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(device.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val platform = platformLabel(device.platform)
+            DropNote(if (platform.isBlank()) status else "$platform · $status")
+        }
+        when {
+            sending -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            shared -> TextButton(
+                enabled = enabled && ready, onClick = onSend,
+                modifier = Modifier.semantics { contentDescription = label },
+            ) {
+                Text(stringResource(R.string.drop_send))
+            }
+            enabled && ready -> {
+                Spacer(Modifier.size(7.dp).background(ProfileTone.TEAL.color(), CircleShape))
+                Icon(painterResource(R.drawable.lv_chevron_right), null, Modifier.size(18.dp),
+                    MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -217,16 +259,19 @@ internal fun folderLabel(folder: String?): String {
 
 @Composable
 private fun DropFolderRow(folder: String?, onChange: () -> Unit, onReset: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.drop_folder_title), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(folderLabel(folder), fontWeight = FontWeight.Medium)
-        }
+    LevikGroup {
+        LevikRow(
+            R.drawable.lv_download,
+            stringResource(R.string.transfer_received_files),
+            onClick = onChange,
+            subtitle = folderLabel(folder),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         if (folder != null && folder != AndroidDropFolders.DOWNLOADS && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            TextButton(onClick = onReset) { Text(stringResource(R.string.drop_folder_reset)) }
-        }
-        TextButton(onClick = onChange) {
-            Text(stringResource(if (folder == null) R.string.drop_folder_choose else R.string.drop_folder_change))
+            ProfileDivider()
+            TextButton(onClick = onReset, modifier = Modifier.align(Alignment.End).padding(end = 8.dp)) {
+                Text(stringResource(R.string.drop_folder_reset))
+            }
         }
     }
 }
@@ -234,18 +279,26 @@ private fun DropFolderRow(folder: String?, onChange: () -> Unit, onReset: () -> 
 @Composable
 private fun DropTransferRow(transfer: DropTransferView, controller: DropController) {
     val context = LocalContext.current
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            stringResource(if (transfer.sender) R.string.drop_to else R.string.drop_from, transfer.peerName),
-            fontWeight = FontWeight.Medium,
-        )
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val files = transfer.files
-        Text(
-            if (files != null && files.size <= 3) files.joinToString(", ") { it.name }
-            else stringResource(R.string.drop_files_size, DropFormat.fileCount(context, transfer.fileCount), DropFormat.bytes(context, transfer.totalBytes)),
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 2,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val tint = if (transfer.sender) ProfileTone.VIOLET.color() else ProfileTone.TEAL.color()
+            Box(
+                Modifier.size(35.dp).background(tint.copy(alpha = .13f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(R.drawable.lv_file_text), null, Modifier.size(20.dp), tint)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    if (!files.isNullOrEmpty() && files.size <= 3) files.joinToString(", ") { it.name }
+                    else DropFormat.fileCount(context, transfer.fileCount),
+                    style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                DropNote(stringResource(if (transfer.sender) R.string.drop_to else R.string.drop_from, transfer.peerName))
+            }
+            Text(DropFormat.bytes(context, transfer.totalBytes), style = MaterialTheme.typography.labelLarge)
+        }
         if (transfer.state.open) {
             LinearProgressIndicator(
                 progress = { if (transfer.totalBytes > 0) (transfer.doneBytes.toFloat() / transfer.totalBytes).coerceIn(0f, 1f) else 0f },
@@ -265,7 +318,7 @@ private fun DropTransferRow(transfer: DropTransferView, controller: DropControll
             style = MaterialTheme.typography.bodySmall,
             color = when (transfer.state) {
                 DropState.FAILED -> MaterialTheme.colorScheme.error
-                DropState.DONE -> LevikGreen
+                DropState.DONE -> ProfileTone.TEAL.color()
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             },
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -276,7 +329,7 @@ private fun DropTransferRow(transfer: DropTransferView, controller: DropControll
                 Text(stringResource(R.string.drop_code_available_hint), style = MaterialTheme.typography.bodySmall)
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             val prompt = transfer.prompt
             if (prompt != null) {
                 Button(onClick = { controller.reopen(transfer.id, prompt.code) }, shape = RoundedCornerShape(12.dp)) {
@@ -406,40 +459,39 @@ internal fun DropDialogs(state: DropUiState, controller: DropController, signedI
 private fun DropShareDialog(state: DropUiState, controller: DropController, signedIn: Boolean) {
     val context = LocalContext.current
     val snapshot = state.snapshot
-    val busy = false // Route negotiation enforces the relay slot; LAN transfers can run together.
-    AlertDialog(
-        onDismissRequest = controller::dismissShared,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(stringResource(R.string.drop_share_title, DropFormat.fileCount(context, state.shared.size)), fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                when {
-                    !signedIn -> DropNote(stringResource(R.string.drop_share_signed_out))
-                    snapshot.loadedAtMs == null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(10.dp))
-                        DropNote(stringResource(R.string.drop_loading))
-                    }
-                    !snapshot.available -> DropNote(stringResource(R.string.drop_unavailable))
-                    snapshot.devices.isEmpty() -> DropNote(stringResource(R.string.drop_no_devices))
-                    else -> {
-                        DropNote(stringResource(R.string.drop_share_body))
-                        snapshot.devices.forEach { device ->
-                            DropDeviceRow(
-                                device = device,
-                                busy = busy,
-                                sending = state.sendingTo == device.deviceId,
-                                enabled = state.sendingTo == null,
-                                onSend = { controller.send(device.deviceId, state.shared, shared = true) },
-                            )
-                        }
-                    }
+    LevikSheet(onDismiss = controller::dismissShared) {
+        Text(stringResource(R.string.drop_share_title, DropFormat.fileCount(context, state.shared.size)),
+            style = MaterialTheme.typography.headlineSmall)
+        Spacer(Modifier.height(16.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            when {
+                !signedIn -> DropNote(stringResource(R.string.drop_share_signed_out))
+                snapshot.loadedAtMs == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    DropNote(stringResource(R.string.drop_loading))
                 }
-                state.message?.let { message ->
-                    Text(dropMessage(message, snapshot.maxFiles), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                !snapshot.available -> DropNote(stringResource(R.string.drop_unavailable))
+                snapshot.devices.isEmpty() -> DropNote(stringResource(R.string.drop_no_devices))
+                else -> {
+                    DropNote(stringResource(R.string.drop_share_body))
+                    snapshot.devices.forEach { device ->
+                        DropDeviceRow(
+                            device = device,
+                            sending = state.sendingTo == device.deviceId,
+                            enabled = state.sendingTo == null,
+                            shared = true,
+                            onSend = { controller.send(device.deviceId, state.shared, shared = true) },
+                        )
+                    }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = controller::dismissShared) { Text(stringResource(R.string.close)) } },
-    )
+            state.message?.let { message ->
+                Text(dropMessage(message, snapshot.maxFiles), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+        }
+        TextButton(onClick = controller::dismissShared, modifier = Modifier.align(Alignment.End)) {
+            Text(stringResource(R.string.close))
+        }
+    }
 }

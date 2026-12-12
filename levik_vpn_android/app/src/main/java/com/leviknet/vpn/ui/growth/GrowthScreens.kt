@@ -6,27 +6,26 @@ import android.content.Context
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -36,23 +35,33 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.leviknet.vpn.R
 import com.leviknet.vpn.core.network.FamilyMember
 import com.leviknet.vpn.core.network.GiftLink
 import com.leviknet.vpn.core.network.InvitePreview
 import com.leviknet.vpn.ui.activationQrBitmap
-import com.leviknet.vpn.ui.theme.LevikBlue
+import com.leviknet.vpn.ui.LevikGroup
+import com.leviknet.vpn.ui.ProfileAction
+import com.leviknet.vpn.ui.ProfileDivider
+import com.leviknet.vpn.ui.ProfileGroup
+import com.leviknet.vpn.ui.ProfileHero
+import com.leviknet.vpn.ui.ProfileNote
+import com.leviknet.vpn.ui.ProfilePageDialog
+import com.leviknet.vpn.ui.ProfileRow
+import com.leviknet.vpn.ui.ProfileTone
 import com.leviknet.vpn.ui.theme.LevikDimensions
 import java.time.Instant
 import java.time.ZoneId
@@ -75,9 +84,9 @@ internal fun InviteDialog(
         onDismissRequest = { if (!state.claiming) onDismiss() },
         icon = {
             Icon(
-                painter = painterResource(R.drawable.ic_crown),
+                painter = painterResource(R.drawable.lv_gift),
                 contentDescription = null,
-                tint = LevikBlue,
+                tint = MaterialTheme.colorScheme.primary,
             )
         },
         title = {
@@ -167,37 +176,11 @@ private fun InvitePreviewText(preview: InvitePreview) {
     }
 }
 
-/** The profile entry to family, the invite link and gifts. */
-@Composable
-internal fun FamilyEntryCard(onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_profile),
-                contentDescription = null,
-                tint = LevikBlue,
-                modifier = Modifier.size(24.dp),
-            )
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.family_entry_title), fontWeight = FontWeight.SemiBold)
-                Text(
-                    stringResource(R.string.family_entry_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
+private enum class FamilyPage(@StringRes val title: Int) {
+    OVERVIEW(R.string.family_screen_title),
+    HELP(R.string.pd_family_help),
+    REFERRAL(R.string.friends_title),
+    GIFTS(R.string.gifts_title),
 }
 
 /** Family, the personal invite link and gifts, opened from the profile. */
@@ -221,73 +204,86 @@ internal fun FamilyAndFriendsScreen(
     var confirmLeave by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
-    Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    var requested by rememberSaveable { mutableStateOf(FamilyPage.OVERVIEW) }
+    val help = state.help?.takeIf { helpEnabled && state.family?.role == "owner" }
+    val referral = state.referral
+    val hasGifts = state.gifts.isNotEmpty() || externalPurchasesEnabled
+    val page = when {
+        requested == FamilyPage.HELP && help == null -> FamilyPage.OVERVIEW
+        requested == FamilyPage.REFERRAL && referral == null -> FamilyPage.OVERVIEW
+        requested == FamilyPage.GIFTS && !hasGifts -> FamilyPage.OVERVIEW
+        else -> requested
+    }
+    ProfilePageDialog(
+        title = page.title,
+        onDismiss = {
+            if (page == FamilyPage.OVERVIEW) onClose() else requested = FamilyPage.OVERVIEW
+        },
+        action = {
+            IconButton(onClick = onRefresh, enabled = !state.loading) {
+                if (state.loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                else Icon(painterResource(R.drawable.lv_refresh_cw), stringResource(R.string.family_refresh),
+                    Modifier.size(20.dp))
+            }
+        },
+        scrollable = false,
     ) {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onClose) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_arrow_back),
-                            contentDescription = stringResource(R.string.family_close),
-                        )
-                    }
-                    Text(
-                        stringResource(R.string.family_screen_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = onRefresh, enabled = !state.loading) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_refresh),
-                            contentDescription = stringResource(R.string.family_refresh),
-                        )
+        androidx.compose.runtime.key(page) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 8.dp, bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (state.loading && state.family == null) {
+                    item {
+                        Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
                     }
                 }
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        horizontal = LevikDimensions.ScreenHorizontalPadding,
-                        vertical = 8.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(LevikDimensions.SectionSpacing),
-                ) {
-                    if (state.loading && state.family == null) {
-                        item {
-                            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator()
+                state.notice?.let { notice -> item { NoticeText(stringResource(noticeText(notice))) } }
+                state.error?.let { code -> item { NoticeText(stringResource(growthErrorText(code)), error = true) } }
+                when (page) {
+                    FamilyPage.OVERVIEW -> {
+                        if (state.family != null) {
+                            item {
+                                FamilyCard(
+                                    state = state,
+                                    externalPurchasesEnabled = externalPurchasesEnabled,
+                                    onCreateInvite = onCreateInvite,
+                                    onShare = onShare,
+                                    onCopy = { copyLink(context, it) },
+                                    onRemove = { confirmRemove = it },
+                                    onLeave = { confirmLeave = true },
+                                    onOpenPlans = onOpenPlans,
+                                    helpEnabled = helpEnabled,
+                                    onSetHelp = onSetHelp,
+                                )
+                            }
+                        }
+                        if (help != null || referral != null || hasGifts) {
+                            item {
+                                LevikGroup {
+                                    if (help != null) {
+                                        ProfileRow(R.drawable.lv_users_round, R.string.pd_family_help,
+                                            { requested = FamilyPage.HELP }, ProfileTone.TEAL,
+                                            subtitle = stringResource(R.string.pd_family_permission))
+                                    }
+                                    if (referral != null) {
+                                        if (help != null) ProfileDivider()
+                                        ProfileRow(R.drawable.lv_gift, R.string.friends_title,
+                                            { requested = FamilyPage.REFERRAL }, ProfileTone.GOLD)
+                                    }
+                                    if (hasGifts) {
+                                        if (help != null || referral != null) ProfileDivider()
+                                        ProfileRow(R.drawable.lv_layers, R.string.gifts_title,
+                                            { requested = FamilyPage.GIFTS }, ProfileTone.VIOLET)
+                                    }
+                                }
                             }
                         }
                     }
-                    state.notice?.let { notice ->
-                        item { NoticeText(stringResource(noticeText(notice))) }
-                    }
-                    state.error?.let { code ->
-                        item { NoticeText(stringResource(growthErrorText(code)), error = true) }
-                    }
-                    state.family?.let { family ->
-                        item {
-                            FamilyCard(
-                                state = state,
-                                externalPurchasesEnabled = externalPurchasesEnabled,
-                                onCreateInvite = onCreateInvite,
-                                onShare = onShare,
-                                onCopy = { copyLink(context, it) },
-                                onRemove = { confirmRemove = it },
-                                onLeave = { confirmLeave = true },
-                                onOpenPlans = onOpenPlans,
-                                helpEnabled = helpEnabled,
-                                onSetHelp = onSetHelp,
-                            )
-                        }
-                    }
-                    state.help?.takeIf { helpEnabled && state.family?.role == "owner" }?.let { help ->
+                    FamilyPage.HELP -> if (help != null) {
                         item {
                             FamilyHelpSection(
                                 help = help,
@@ -297,49 +293,48 @@ internal fun FamilyAndFriendsScreen(
                             )
                         }
                     }
-                    state.referral?.let { referral ->
+                    FamilyPage.REFERRAL -> if (referral != null) {
                         item {
-                            SectionCard(
-                                title = stringResource(R.string.friends_title),
-                                body = stringResource(
-                                    R.string.friends_body,
-                                    referral.discountPercent,
-                                    referral.rewardDays,
-                                ),
-                            ) {
-                                Text(
-                                    stringResource(R.string.friends_stats, referral.invited, referral.rewarded),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                LinkActions(
-                                    url = referral.url,
-                                    shareText = stringResource(R.string.friends_share_text, referral.url),
-                                    onShare = onShare,
-                                    onCopy = { copyLink(context, it) },
-                                )
+                            ProfileHero(
+                                R.drawable.lv_gift, stringResource(R.string.pd_family_friend),
+                                stringResource(R.string.friends_body, referral.discountPercent, referral.rewardDays),
+                                tone = ProfileTone.VIOLET,
+                            )
+                        }
+                        item {
+                            LevikGroup {
+                                ReferralStat(R.string.pd_family_invited, referral.invited)
+                                HorizontalDivider(Modifier.padding(horizontal = 16.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant)
+                                ReferralStat(R.string.pd_family_rewarded, referral.rewarded)
                             }
                         }
-                    }
-                    if (state.gifts.isNotEmpty() || externalPurchasesEnabled) {
                         item {
-                            SectionCard(
-                                title = stringResource(R.string.gifts_title),
-                                body = stringResource(R.string.gifts_body),
-                            ) {
-                                state.gifts.forEach { gift ->
-                                    GiftRow(
-                                        gift = gift,
-                                        onShare = onShare,
-                                        onCopy = { copyLink(context, it) },
-                                    )
-                                }
-                                if (externalPurchasesEnabled) {
-                                    OutlinedButton(
-                                        onClick = onBuyGift,
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = LevikDimensions.ButtonHeight),
-                                    ) { Text(stringResource(R.string.gifts_buy)) }
+                            val shareText = stringResource(R.string.friends_share_text, referral.url)
+                            ProfileAction(R.string.pd_family_share, { onShare(shareText) })
+                            TextButton(onClick = { copyLink(context, referral.url) }, modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.pd_family_copy))
+                            }
+                            Text(referral.url, Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    FamilyPage.GIFTS -> {
+                        item {
+                            ProfileHero(R.drawable.lv_gift, stringResource(R.string.gifts_title),
+                                stringResource(R.string.gifts_body), compact = true, tone = ProfileTone.VIOLET)
+                        }
+                        state.gifts.forEach { gift ->
+                            item {
+                                LevikGroup {
+                                    Box(Modifier.padding(16.dp)) {
+                                        GiftRow(gift, onShare) { copyLink(context, it) }
+                                    }
                                 }
                             }
+                        }
+                        if (externalPurchasesEnabled) {
+                            item { ProfileAction(R.string.gifts_buy, onBuyGift) }
                         }
                     }
                 }
@@ -395,20 +390,53 @@ private fun FamilyCard(
     onSetHelp: (Boolean) -> Unit,
 ) {
     val family = state.family ?: return
-    when (family.role) {
-        "owner" -> {
-            val used = family.usedSeats ?: family.members.size
-            val free = (family.seats - used).coerceAtLeast(0)
-            SectionCard(
-                title = stringResource(R.string.family_owner_title),
-                body = stringResource(R.string.family_owner_body, free, family.seats, formatDate(family.expiresAt)),
-            ) {
-                family.members.forEach { member ->
-                    MemberRow(
-                        member = member,
-                        onRemove = onRemove.takeIf { member.role == "member" },
-                        showHelp = helpEnabled,
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        when (family.role) {
+            "owner" -> {
+                val used = family.usedSeats ?: family.members.size
+                val free = (family.seats - used).coerceAtLeast(0)
+                val accent = ProfileTone.VIOLET.color()
+                Column(
+                    Modifier.fillMaxWidth().background(
+                        Brush.verticalGradient(listOf(accent.copy(alpha = 0.16f), accent.copy(alpha = 0.025f))),
+                        MaterialTheme.shapes.large,
+                    ).padding(horizontal = 16.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy((-9).dp)) {
+                        family.members.take(3).forEachIndexed { index, member ->
+                            val colors = when (index) {
+                                0 -> listOf(Color(0xFF61B6FF), Color(0xFF255CDD))
+                                1 -> listOf(Color(0xFFB098FF), Color(0xFF7248E8))
+                                else -> listOf(Color(0xFF39CABA), Color(0xFF007667))
+                            }
+                            Box(
+                                Modifier.size(58.dp).background(Brush.linearGradient(colors), CircleShape)
+                                    .border(2.dp, MaterialTheme.colorScheme.background, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val initial = member.name.firstOrNull { it.isLetterOrDigit() }
+                                if (initial == null) Icon(painterResource(R.drawable.lv_user_round), null, tint = Color.White)
+                                else Text(initial.uppercaseChar().toString(), color = Color.White,
+                                    style = MaterialTheme.typography.headlineSmall)
+                            }
+                        }
+                    }
+                    Text(stringResource(R.string.family_owner_title), style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        stringResource(R.string.family_owner_body, free, family.seats, formatDate(family.expiresAt)),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
                     )
+                }
+                if (family.members.isNotEmpty()) {
+                    ProfileGroup(R.string.pd_family_members) {
+                        family.members.forEachIndexed { index, member ->
+                            if (index > 0) ProfileDivider()
+                            MemberRow(member, onRemove.takeIf { member.role == "member" }, showHelp = helpEnabled)
+                        }
+                    }
                 }
                 state.inviteLink?.let { link ->
                     InviteQr(link.url)
@@ -425,56 +453,66 @@ private fun FamilyCard(
                     )
                 }
                 if (free > 0) {
-                    Button(
-                        onClick = onCreateInvite,
-                        enabled = !state.busy,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = LevikDimensions.ButtonHeight),
-                    ) {
-                        Text(
-                            stringResource(
-                                if (state.inviteLink == null) R.string.family_invite else R.string.family_invite_again,
-                            ),
-                        )
+                    ProfileAction(
+                        if (state.inviteLink == null) R.string.family_invite else R.string.family_invite_again,
+                        onCreateInvite, enabled = !state.busy,
+                    )
+                }
+                ProfileNote(R.drawable.lv_info, R.string.pd_family_info)
+            }
+            "member" -> {
+                ProfileHero(
+                    R.drawable.lv_users_round,
+                    stringResource(R.string.family_member_title, family.ownerName ?: stringResource(R.string.invite_someone)),
+                    stringResource(R.string.family_member_body, formatDate(family.expiresAt)),
+                    compact = true, tone = ProfileTone.VIOLET,
+                )
+                if (helpEnabled) {
+                    LevikGroup {
+                        FamilyHelpSwitch(allowed = family.helpAllowed, busy = state.busy, onChange = onSetHelp)
                     }
                 }
-            }
-        }
-        "member" -> SectionCard(
-            title = stringResource(R.string.family_member_title, family.ownerName ?: stringResource(R.string.invite_someone)),
-            body = stringResource(R.string.family_member_body, formatDate(family.expiresAt)),
-        ) {
-            if (helpEnabled) {
-                FamilyHelpSwitch(allowed = family.helpAllowed, busy = state.busy, onChange = onSetHelp)
-            }
-            OutlinedButton(
-                onClick = onLeave,
-                enabled = !state.busy,
-                modifier = Modifier.fillMaxWidth().heightIn(min = LevikDimensions.ButtonHeight),
-            ) { Text(stringResource(R.string.family_leave)) }
-        }
-        else -> SectionCard(
-            title = stringResource(R.string.family_none_title),
-            body = stringResource(
-                if (family.available) R.string.family_none_body else R.string.family_unavailable_body,
-                family.seats,
-            ),
-        ) {
-            if (family.available && externalPurchasesEnabled) {
-                Button(
-                    onClick = onOpenPlans,
+                OutlinedButton(
+                    onClick = onLeave, enabled = !state.busy,
                     modifier = Modifier.fillMaxWidth().heightIn(min = LevikDimensions.ButtonHeight),
-                ) { Text(stringResource(R.string.family_choose_plan)) }
+                    shape = MaterialTheme.shapes.medium,
+                ) { Text(stringResource(R.string.family_leave)) }
+            }
+            else -> {
+                ProfileHero(
+                    R.drawable.lv_users_round, stringResource(R.string.family_none_title),
+                    if (family.available) stringResource(R.string.family_none_body, family.seats)
+                    else stringResource(R.string.family_unavailable_body),
+                    tone = ProfileTone.VIOLET,
+                )
+                if (family.available && externalPurchasesEnabled) {
+                    ProfileAction(R.string.family_choose_plan, onOpenPlans)
+                }
             }
         }
     }
 }
 
 @Composable
+private fun ReferralStat(@StringRes label: Int, count: Int) {
+    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Text(count.toString(), style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
 private fun MemberRow(member: FamilyMember, onRemove: ((FamilyMember) -> Unit)?, showHelp: Boolean) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        val tone = if (onRemove == null) ProfileTone.BLUE.color() else ProfileTone.VIOLET.color()
+        Box(Modifier.size(34.dp).background(tone.copy(alpha = 0.13f), MaterialTheme.shapes.small),
+            contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.lv_user_round), null, Modifier.size(20.dp), tint = tone)
+        }
         Column(Modifier.weight(1f)) {
             Text(member.name, fontWeight = FontWeight.SemiBold)
             Text(
@@ -495,7 +533,10 @@ private fun MemberRow(member: FamilyMember, onRemove: ((FamilyMember) -> Unit)?,
             }
         }
         if (onRemove != null) {
-            TextButton(onClick = { onRemove(member) }) { Text(stringResource(R.string.family_remove)) }
+            IconButton(onClick = { onRemove(member) }) {
+                Icon(painterResource(R.drawable.lv_trash_2), stringResource(R.string.family_remove_title, member.name),
+                    Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         } else {
             Text(
                 stringResource(R.string.family_owner_badge),
@@ -548,31 +589,16 @@ private fun InviteQr(url: String) {
 
 @Composable
 private fun LinkActions(url: String, shareText: String, onShare: (String) -> Unit, onCopy: (String) -> Unit) {
-    Text(url, style = MaterialTheme.typography.bodySmall, color = LevikBlue)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(
-            onClick = { onShare(shareText) },
-            modifier = Modifier.weight(1f).heightIn(min = LevikDimensions.ButtonHeight),
-        ) { Text(stringResource(R.string.growth_share)) }
-        OutlinedButton(
-            onClick = { onCopy(url) },
-            modifier = Modifier.weight(1f).heightIn(min = LevikDimensions.ButtonHeight),
-        ) {
-            Icon(painter = painterResource(R.drawable.ic_copy), contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.growth_copy))
-        }
+    Text(url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+    ProfileAction(R.string.pd_family_share, { onShare(shareText) })
+    TextButton(onClick = { onCopy(url) }, modifier = Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.pd_family_copy))
     }
 }
 
 @Composable
 internal fun SectionCard(title: String, body: String, content: @Composable () -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(LevikDimensions.CardRadius),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
+    LevikGroup {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(body, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -585,7 +611,7 @@ internal fun SectionCard(title: String, body: String, content: @Composable () ->
 private fun NoticeText(text: String, error: Boolean = false) {
     Text(
         text,
-        color = if (error) MaterialTheme.colorScheme.error else LevikBlue,
+        color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.SemiBold,
     )
 }

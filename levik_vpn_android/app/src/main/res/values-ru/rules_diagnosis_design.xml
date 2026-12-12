@@ -1,0 +1,27 @@
+<resources>
+    <string name="rules_sync_note">Сохраняются в аккаунте и действуют на всех ваших устройствах.</string>
+    <string name="rules_priority_note">Правило для сайта важнее категории и режима. Оно действует и для поддоменов.</string>
+    <string name="rules_add_site">Добавить сайт</string>
+    <string name="rules_default_mode">По режиму</string>
+    <string name="rules_routes_limit">Достигнут лимит в 100 сохранённых подписок. Изменение не подтверждено. Обратитесь в поддержку.</string>
+    <string name="rules_routes_applied">Настройки применены. Статус отдельных маршрутов доступен в кабинете.</string>
+    <string name="rules_routes_suspended">Не применяются при текущем способе подключения.</string>
+    <string name="rules_routes_pending">Ждём применения настроек.</string>
+    <string name="rules_routes_error">Не удалось применить изменения. Действуют прежние маршруты.</string>
+    <string name="rules_routes_unsupported">Клиент или способ подключения пока не поддерживает маршруты сервисов.</string>
+    <string name="rules_routes_default">Сохраняются в облаке и применяются в обычном VPN.</string>
+    <string name="rules_routes_title">Маршруты сервисов</string>
+    <string name="rules_review_apps">Проверить исключения приложений</string>
+    <string name="rules_excluded_apps">Правила сайтов не действуют в приложениях, исключённых из VPN.</string>
+    <string name="rules_routes_account">В «Маршрутах сервисов» откроется личный кабинет. Там можно выбрать страну или сервер для сайта, задать маску *.ru и указать устройства.</string>
+    <string name="check_connection_ok">Соединение работает</string>
+    <string name="check_summary">Проверили интернет и доступ к сервисам.</string>
+    <string name="check_result_title">Проверка завершена</string>
+    <string name="check_problem_title">Проблема с подключением</string>
+    <string name="check_no_vpn">VPN не подключён</string>
+    <string name="check_services">Проверка сервисов</string>
+    <string name="check_other">Другой сайт</string>
+    <string name="check_short_privacy">Адрес сайта не попадёт в отчёт и статистику Levik.</string>
+    <string name="check_running">Проверяем соединение</string>
+    <string name="check_more">Показать все сервисы (%1$d)</string>
+</resources>

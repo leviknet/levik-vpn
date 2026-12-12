@@ -1,6 +1,5 @@
 package com.leviknet.vpn.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -8,16 +7,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -25,7 +26,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,9 +35,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -49,7 +52,6 @@ import com.leviknet.vpn.core.network.CreateOrderRequest
 import com.leviknet.vpn.core.network.MobileAccountResponse
 import com.leviknet.vpn.core.network.OrderSummary
 import com.leviknet.vpn.core.network.SubscriptionSummary
-import com.leviknet.vpn.ui.theme.LevikBlue
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -72,10 +74,10 @@ internal fun SubscriptionManagementScreen(
     val accountRequiredForNewPurchase = catalog?.accountRequiredForNewPurchase == true
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize().wrapContentWidth().widthIn(max = 620.dp).fillMaxWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = 20.dp,
-            top = 12.dp,
+            top = 6.dp,
             end = 20.dp,
             bottom = 28.dp,
         ),
@@ -83,18 +85,19 @@ internal fun SubscriptionManagementScreen(
     ) {
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 68.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack, enabled = !loading) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_arrow_back),
+                        painter = painterResource(R.drawable.lv_arrow_left),
                         contentDescription = stringResource(R.string.subscription_management_back),
                     )
                 }
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
                     Text(
                         text = stringResource(R.string.subscription_management_title),
+                        modifier = Modifier.semantics { heading() },
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
@@ -107,40 +110,20 @@ internal fun SubscriptionManagementScreen(
                 }
                 IconButton(onClick = onRefresh, enabled = !loading) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_refresh),
+                        painter = painterResource(R.drawable.lv_refresh_cw),
                         contentDescription = stringResource(R.string.content_refresh),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
         }
 
         item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = LevikBlue.copy(alpha = 0.1f),
-                border = BorderStroke(1.dp, LevikBlue.copy(alpha = 0.35f)),
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_shield_check),
-                        contentDescription = null,
-                        tint = LevikBlue,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = stringResource(
-                            if (accountRequiredForNewPurchase) R.string.subscription_management_account_required
-                            else R.string.subscription_management_no_telegram,
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
+            ProfileNote(
+                R.drawable.lv_shield_check,
+                if (accountRequiredForNewPurchase) R.string.subscription_management_account_required
+                else R.string.subscription_management_no_telegram,
+            )
         }
 
         item { SectionTitle(stringResource(R.string.subscription_management_current)) }
@@ -168,12 +151,7 @@ internal fun SubscriptionManagementScreen(
 
         when {
             loading && catalog == null -> item {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
+                LevikGroup {
                     Row(
                         modifier = Modifier.padding(20.dp),
                         horizontalArrangement = Arrangement.Center,
@@ -197,14 +175,10 @@ internal fun SubscriptionManagementScreen(
                 )
             }
             else -> item {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
-                    Column(Modifier.padding(vertical = 8.dp)) {
-                        paymentMethods.forEach { method ->
+                LevikGroup {
+                    Column(Modifier.selectableGroup()) {
+                        paymentMethods.forEachIndexed { index, method ->
+                            if (index > 0) ProfileDivider()
                             PaymentMethodRow(
                                 method = method,
                                 selected = method.id == paymentMethodId,
@@ -277,42 +251,12 @@ private fun ManagedSubscriptionCard(
         mutableIntStateOf(tariff?.periods?.firstOrNull()?.months ?: 0)
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
+    LevikGroup {
+        ProfilePass(subscription, profile = null)
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = subscription.title,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = subscription.localizedSubscriptionStatus(),
-                        color = subscriptionStatusColor(subscription.status),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Icon(
-                    painter = painterResource(R.drawable.ic_crown),
-                    contentDescription = null,
-                    tint = LevikBlue,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-            ManagementMetric(
-                label = stringResource(R.string.profile_expires),
-                value = subscription.expireAt?.let(::formatDate)
-                    ?: stringResource(R.string.profile_no_expiry),
-            )
             ManagementMetric(
                 label = stringResource(R.string.profile_traffic),
                 value = if (subscription.lteStatus == "unknown") stringResource(R.string.access_data_unknown) else stringResource(
@@ -321,10 +265,17 @@ private fun ManagedSubscriptionCard(
                     formatLimitBytes(subscription.traffic.limitBytes),
                 ),
             )
+            if (subscription.lteStatus != "unknown" && subscription.traffic.limitBytes > 0) {
+                UsageMeter(subscription.traffic.usedBytes.toFloat() / subscription.traffic.limitBytes, Modifier.height(7.dp))
+            }
             ManagementMetric(
                 label = stringResource(R.string.profile_devices),
                 value = if (subscription.devicesAvailable == false) stringResource(R.string.not_available) else "${subscription.devices.used} / ${subscription.devices.limit}",
             )
+
+            if (subscription.devicesAvailable != false && subscription.devices.limit > 0) {
+                UsageMeter(subscription.devices.used.toFloat() / subscription.devices.limit, Modifier.height(7.dp))
+            }
 
             if (subscription.actions.renew && !subscription.actions.chooseTariff && tariff != null) {
                 Text(
@@ -361,11 +312,11 @@ private fun ManagedSubscriptionCard(
                         )
                     },
                     enabled = !loading && renewalMonths > 0 && paymentMethodId.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                    shape = MaterialTheme.shapes.medium,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_refresh),
+                        painter = painterResource(R.drawable.lv_refresh_cw),
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -390,7 +341,7 @@ private fun ManagedSubscriptionCard(
                             enabled = !loading && paymentMethodId.isNotBlank(),
                         ) {
                             Icon(
-                                painter = painterResource(R.drawable.ic_profile),
+                                painter = painterResource(R.drawable.lv_monitor_smartphone),
                                 contentDescription = null,
                                 modifier = Modifier.size(17.dp),
                             )
@@ -417,7 +368,7 @@ private fun ManagedSubscriptionCard(
                                 enabled = !loading && paymentMethodId.isNotBlank(),
                             ) {
                                 Icon(
-                                    painter = painterResource(R.drawable.ic_usage),
+                                    painter = painterResource(R.drawable.lv_chart_no_axes_column),
                                     contentDescription = null,
                                     modifier = Modifier.size(17.dp),
                                 )
@@ -464,12 +415,7 @@ private fun TariffPurchaseCard(
     var months by remember(tariff.id) { mutableIntStateOf(tariff.periods.first().months) }
     val selectedPeriod = tariff.periods.firstOrNull { it.months == months }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
+    LevikGroup {
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -532,12 +478,11 @@ private fun TariffPurchaseCard(
                     )
                 },
                 enabled = !loading && selectedPeriod != null && paymentMethodId.isNotBlank(),
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = LevikBlue),
-                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                shape = MaterialTheme.shapes.medium,
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_crown),
+                    painter = painterResource(R.drawable.lv_layers),
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
@@ -568,13 +513,15 @@ private fun PaymentMethodRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 58.dp)
+            .clip(MaterialTheme.shapes.medium)
             .selectable(
                 selected = selected,
                 enabled = enabled,
                 role = Role.RadioButton,
                 onClick = onSelected,
             )
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = null, enabled = enabled)
@@ -602,12 +549,7 @@ private fun OrderCard(
     onContinue: () -> Unit,
 ) {
     val pending = order.status.lowercase(Locale.ROOT) in setOf("pending", "pending_payment")
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
+    LevikGroup {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -637,11 +579,11 @@ private fun OrderCard(
                 Button(
                     onClick = onContinue,
                     enabled = !loading,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                    shape = MaterialTheme.shapes.medium,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_web),
+                        painter = painterResource(R.drawable.lv_globe),
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -657,14 +599,14 @@ private fun OrderCard(
 private fun ManagementMetric(label: String, value: String) {
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(
             text = label,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Text(text = value, fontWeight = FontWeight.SemiBold)
+        Text(text = value, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
     }
 }
 
@@ -674,7 +616,7 @@ private fun SectionTitle(text: String) {
         text = text,
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(top = 4.dp),
+        modifier = Modifier.padding(top = 10.dp).semantics { heading() },
     )
 }
 
@@ -685,12 +627,7 @@ private fun EmptyManagementCard(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
+    LevikGroup {
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -705,7 +642,7 @@ private fun EmptyManagementCard(
                 Spacer(Modifier.height(2.dp))
                 OutlinedButton(onClick = onAction) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_refresh),
+                        painter = painterResource(R.drawable.lv_refresh_cw),
                         contentDescription = null,
                         modifier = Modifier.size(17.dp),
                     )
@@ -728,13 +665,6 @@ internal fun SubscriptionSummary.localizedSubscriptionStatus(): String = stringR
         else -> R.string.not_available
     },
 )
-
-@Composable
-private fun subscriptionStatusColor(status: String) = when (status.lowercase(Locale.ROOT)) {
-    "active" -> MaterialTheme.colorScheme.primary
-    "expired" -> MaterialTheme.colorScheme.error
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
-}
 
 @Composable
 private fun orderKindLabel(kind: String): String = stringResource(
@@ -762,5 +692,5 @@ private fun orderStatusLabel(status: String): String = stringResource(
 private fun orderStatusColor(status: String) = when (status.lowercase(Locale.ROOT)) {
     "paid", "delivered", "completed", "succeeded" -> MaterialTheme.colorScheme.primary
     "canceled", "cancelled", "expired" -> MaterialTheme.colorScheme.error
-    else -> LevikBlue
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
 }

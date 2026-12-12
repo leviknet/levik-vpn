@@ -389,7 +389,6 @@
     <string name="theme_system">Как в системе</string>
     <string name="theme_dark">Тёмная</string>
     <string name="theme_light">Светлая</string>
-    <string name="theme_amoled">AMOLED (Глубокий чёрный)</string>
     <string name="theme_dynamic_color">Динамические цвета (Material You)</string>
     <string name="theme_dynamic_color_desc">Адаптировать цвета приложения под обои рабочего стола</string>
 

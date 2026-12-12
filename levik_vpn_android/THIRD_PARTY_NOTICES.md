@@ -98,3 +98,11 @@ Android 11+ перечисление интерфейсов. Исходный к
 ## Библиотеки AndroidX, Kotlin, kotlinx и Google Play
 
 Эти зависимости сохраняют лицензии своих upstream-разработчиков. Каждый релизный артефакт сопровождается проверенным реестром лицензий и SBOM.
+
+## Интерфейс Android
+
+- [Onest](https://github.com/googlefonts/onest), SIL Open Font License 1.1 — шрифт приложения.
+- [Lucide](https://lucide.dev/), ISC и MIT (Feather) — векторные значки.
+- [flag-icons](https://github.com/lipis/flag-icons), MIT — флаги стран.
+
+Тексты лицензий поставляются в APK в разделе `assets/licenses/`.

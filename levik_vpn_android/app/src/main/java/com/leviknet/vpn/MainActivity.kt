@@ -39,7 +39,6 @@ import com.leviknet.vpn.ui.AppTab
 import com.leviknet.vpn.ui.AppViewModel
 import com.leviknet.vpn.ui.LevikVpnApp
 import com.leviknet.vpn.ui.theme.LevikTheme
-import com.leviknet.vpn.ui.theme.LevikAppScale
 import kotlinx.coroutines.launch
 
 import androidx.compose.runtime.getValue
@@ -85,12 +84,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val themeMode by container.settings.themeMode.collectAsStateWithLifecycle()
-            LevikAppScale {
-                LevikTheme(
-                    themeMode = themeMode,
-                ) {
-                    LevikVpnApp(viewModel)
-                }
+            val dynamic by container.settings.useDynamicColors.collectAsStateWithLifecycle()
+            LevikTheme(themeMode = themeMode, useDynamicColors = dynamic) {
+                LevikVpnApp(viewModel)
             }
         }
         lifecycleScope.launch {

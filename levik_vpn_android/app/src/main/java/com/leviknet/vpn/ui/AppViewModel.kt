@@ -1243,7 +1243,7 @@ class AppViewModel(
                 (current.liveSpeedHistory + SpeedSample(
                     downloadBps = vpn.downloadBytesPerSecond,
                     uploadBps = vpn.uploadBytesPerSecond,
-                )).takeLast(30)
+                )).takeLast(61)
             } else {
                 current.liveSpeedHistory
             }
