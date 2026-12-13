@@ -76,11 +76,16 @@ object GameProfile {
         if (endpoints.isEmpty()) return Split(servers, null)
         val identities = endpoints.associateBy { identity(normalizedProtocol(it.protocol), it.address, it.port) }
         val gameAddresses = endpoints.mapTo(mutableSetOf()) { it.address.lowercase(Locale.ROOT) }
+        val tuicAddresses = endpoints.filter { it.protocol.equals("tuic", ignoreCase = true) && it.port in 1..65535 }
+            .mapTo(mutableSetOf()) { it.address.lowercase(Locale.ROOT) }
         val routes = mutableListOf<GameRoute>()
         val ordinary = servers.filter { server ->
             if (server.engine == TunnelEngineKind.LEVIK_TUIC) {
-                // TUIC follows the game host by address (withGameTuicEndpoints); Android Game uses the Xray links.
-                return@filter server.tuicConfig?.address?.lowercase(Locale.ROOT) !in gameAddresses
+                // Shared ingress ports can belong to ordinary countries. Legacy profiles only identify the host.
+                val config = server.tuicConfig ?: return@filter false
+                val address = config.address.lowercase(Locale.ROOT)
+                return@filter address !in gameAddresses ||
+                    (address in tuicAddresses && identity("tuic", address, config.port) !in identities)
             }
             if (server.engine != TunnelEngineKind.XRAY) return@filter true
             val protocol = (server.outbound["protocol"] as? JsonPrimitive)?.contentOrNull?.lowercase(Locale.ROOT)

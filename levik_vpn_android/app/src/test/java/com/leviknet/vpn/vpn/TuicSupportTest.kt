@@ -18,6 +18,24 @@ import org.junit.Test
 
 class TuicSupportTest {
     @Test
+    fun `Game keeps ordinary TUIC exits on other ports of the same ingress`() {
+        val host = "203.0.113.10"
+        val game = requireNotNull(TuicLinkParser.parseLine(tuicLink(host)))
+        val ordinary = requireNotNull(TuicLinkParser.parseLine(tuicLink(host).replace(":8443?", ":22444?")))
+        val access = TunnelGameAccess(enabled = true, endpoints = listOf(
+            GameEndpoint(host, 443, "vless", "msk"),
+            GameEndpoint(host, 8443, "tuic", "msk"),
+        ))
+        for (includeGame in listOf(true, false)) {
+            val split = GameProfile.split(listOf(ordinary, game), access, includeGame)
+            assertEquals(listOf(ordinary.id), split.ordinary.map { it.id })
+            assertNull(split.game)
+        }
+        val legacy = access.copy(endpoints = access.endpoints.take(1))
+        assertTrue(GameProfile.split(listOf(ordinary, game), legacy, true).ordinary.isEmpty())
+    }
+
+    @Test
     fun `parses a pinned IP-literal TUIC link from a base64 subscription`() {
         val source = Base64.getEncoder().encodeToString(
             listOf(vlessLink("94.156.114.70"), tuicLink()).joinToString("\n").encodeToByteArray(),
