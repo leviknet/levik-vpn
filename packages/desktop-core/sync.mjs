@@ -38,7 +38,10 @@ async function place(path, body) {
 }
 
 // Snapshots keep each public client checkout independently buildable.
-for (const platform of ["windows", "macos", "linux"]) {
+const platforms = ["windows", "macos", "linux"];
+const target = process.argv.find((arg) => arg.startsWith("--platform="))?.slice("--platform=".length);
+if (target !== undefined && !platforms.includes(target)) throw new Error("Invalid desktop platform");
+for (const platform of target ? [target] : platforms) {
   const folder = join(workspace, `levik_vpn_${platform}`, "src", "desktop-core");
   for (const [name, contents] of sources) await place(join(folder, name), contents);
   await place(join(folder, "SHA256SUMS"), manifest);
