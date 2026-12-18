@@ -65,6 +65,20 @@ class ServiceRoutesTest {
     }
 
     @Test
+    fun `personal endpoint can be pinned but never substituted for ordinary traffic`() {
+        val id = "personal:test"
+        val privatePolicy = policy.copy(exits = listOf(exit("main", "US", main), exit(id, "DE", de)))
+        val pin = rule.copy(route = ServiceRouteTarget("exit", exitId = id), fallback = ServiceRouteTarget("block"))
+        val selector = ServiceRouteSelection(privatePolicy, "main")
+        assertEquals(id, selector.select(pin, setOf(id)).exitId)
+        assertEquals("blocked", selector.select(pin, setOf("main")).state)
+        assertEquals("blocked", selector.select(rule, setOf(id)).state)
+        assertEquals(listOf(main), networkHandoverCandidates(listOf(main, de), privatePolicy))
+        assertTrue(!canReplaceMain("main", id) && !canReplaceMain(id, "main"))
+        assertTrue(canReplaceMain(id, id) && canReplaceMain("main", "de"))
+    }
+
+    @Test
     fun `country selection stays sticky then uses same country then explicit main fallback`() {
         val selector = ServiceRouteSelection(policy, "main")
         assertEquals("de2", selector.select(rule, setOf("de2", "main")).exitId)

@@ -106,6 +106,9 @@ internal fun normalizedServiceHost(value: String): String =
     }
 
 /** Pure selection policy: retains a healthy choice, excludes failed exits and never falls through. */
+internal fun canReplaceMain(main: String, candidate: String): Boolean =
+    main == candidate || (!main.startsWith("personal:") && !candidate.startsWith("personal:"))
+
 internal class ServiceRouteSelection(private val policy: ServiceRouteProfile, var mainExitId: String) {
     data class Decision(val target: String, val state: String, val exitId: String?)
     private val selected = mutableMapOf<String, Decision>()
@@ -137,7 +140,7 @@ internal class ServiceRouteSelection(private val policy: ServiceRouteProfile, va
         .filter { it.state == "enabled" && it.exitId in alive }
         .filter { exit -> when (target.kind) {
             "main" -> exit.exitId == mainExitId
-            "country" -> exit.countryCode == target.countryCode
+            "country" -> !exit.exitId.startsWith("personal:") && exit.countryCode == target.countryCode
             "exit" -> exit.exitId == target.exitId
             else -> false
         } }

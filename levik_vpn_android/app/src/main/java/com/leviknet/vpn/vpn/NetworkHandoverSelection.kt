@@ -4,5 +4,7 @@ package com.leviknet.vpn.vpn
 internal fun networkHandoverCandidates(servers: List<TunnelServer>, policy: ServiceRouteProfile?): List<TunnelServer> =
     servers.filter { server ->
         server.isSmartAutoCandidate() && (policy == null ||
-            ((policy.rules.isEmpty() || server.engine == TunnelEngineKind.XRAY) && policy.exitFor(server)?.state == "enabled"))
+            ((policy.rules.isEmpty() || server.engine == TunnelEngineKind.XRAY) && policy.exitFor(server)?.let {
+                it.state == "enabled" && !it.exitId.startsWith("personal:")
+            } == true))
     }

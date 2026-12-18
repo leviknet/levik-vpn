@@ -264,7 +264,8 @@ internal class ServiceRouteRuntime(
             if (currentMainExitId !in alive && !initialUsable) {
                 val country = config.policy.exits.first { it.exitId == config.mainExitId }.countryCode
                 currentMainExitId = config.mainExitId.takeIf { it in alive } ?: if (config.allowMainFailover)
-                    config.policy.exits.filter { it.exitId in alive }.sortedWith(compareBy({ it.countryCode != country }, { it.exitId })).firstOrNull()?.exitId ?: config.mainExitId
+                    config.policy.exits.filter { it.exitId in alive && canReplaceMain(config.mainExitId, it.exitId) }
+                        .sortedWith(compareBy({ it.countryCode != country }, { it.exitId })).firstOrNull()?.exitId ?: config.mainExitId
                     else config.mainExitId
             }
             val target = config.candidates.firstOrNull { it.exitId == currentMainExitId && (it.exitId in alive || initialUsable) }?.outboundTag ?: ServiceRouteConfig.BLOCK
