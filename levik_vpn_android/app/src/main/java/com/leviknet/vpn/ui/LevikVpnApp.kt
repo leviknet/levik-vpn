@@ -442,6 +442,19 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                     onCloseSubscriptionManagement = viewModel::closeSubscriptionManagement,
                     onRefreshSubscriptionManagement = viewModel::refreshSubscriptionManagement,
                     onPurchase = viewModel::purchaseAccess,
+                    personalIpCard = { subscription ->
+                        PersonalIpCard(
+                            subscription = subscription,
+                            methods = state.purchaseCatalog?.paymentMethods.orEmpty(),
+                            loading = state.refreshing || state.purchaseLoading,
+                            onRefresh = viewModel::refreshAccount,
+                            onLoadMethods = viewModel::loadIpPaymentMethods,
+                            onPurchase = viewModel::purchaseIp,
+                            onOrders = { viewModel.openCabinet(com.leviknet.vpn.core.platform.CabinetTarget.ORDERS) },
+                            onSupport = viewModel::openSupport,
+                            onRoutes = { viewModel.openCabinet(com.leviknet.vpn.core.platform.CabinetTarget.RULES) },
+                        )
+                    },
                     onContinueOrder = viewModel::continueOrderPayment,
                     onRequestBatteryOptimization = viewModel::requestIgnoreBatteryOptimization,
                     batteryHint = {
@@ -1789,6 +1802,7 @@ private fun MainContent(
     onCloseSubscriptionManagement: () -> Unit,
     onRefreshSubscriptionManagement: () -> Unit,
     onPurchase: (String, String?, String?, Int?, String) -> Unit,
+    personalIpCard: @Composable (SubscriptionSummary) -> Unit,
     onContinueOrder: (Long) -> Unit,
     onRequestBatteryOptimization: () -> Unit,
     batteryHint: @Composable () -> Unit,
@@ -1921,6 +1935,7 @@ private fun MainContent(
                     onBack = onCloseSubscriptionManagement,
                     onRefresh = onRefreshSubscriptionManagement,
                     onPurchase = onPurchase,
+                    personalIpCard = personalIpCard,
                     onContinueOrder = onContinueOrder,
                 )
             } else profileState.SaveableStateProvider("profile") {
@@ -2022,6 +2037,7 @@ private fun MainContent(
                     sleepAtHome = state.sleepAtHome,
                     onSleepAtHomeChanged = onSleepAtHomeChanged,
                     onOpenCabinet = onOpenCabinet,
+                    personalIpCard = personalIpCard,
                     remoteDevices = remoteDevices,
                 )
             }
@@ -2652,6 +2668,7 @@ internal fun ProfileScreen(
     onSleepAtHomeChanged: (Boolean) -> Unit,
     onOpenCabinet: () -> Unit,
     remoteDevices: (@Composable () -> Unit)?,
+    personalIpCard: @Composable (SubscriptionSummary) -> Unit = {},
 ) {
     val authenticated = session == SessionStatus.Authenticated
     var showDeviceBinding by rememberSaveable(session) { mutableStateOf(false) }
@@ -2749,6 +2766,7 @@ internal fun ProfileScreen(
                                 relink()
                             }
                             ProfilePass(subscription, profile) { page = ProfilePage.PLAN }
+                            if (authenticated && subscription?.personalIp != null) personalIpCard(subscription)
                             if (canOpenDevices || referrals != null) {
                                 LevikGroup {
                                     if (canOpenDevices) devicesRow()

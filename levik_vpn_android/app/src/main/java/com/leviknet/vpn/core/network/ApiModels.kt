@@ -175,6 +175,7 @@ data class SubscriptionSummary(
     val actions: SubscriptionActions,
     val lteStatus: String? = null,
     val devicesAvailable: Boolean? = null,
+    val personalIp: PersonalIp? = null,
 ) {
     val lteExhausted: Boolean
         get() {
@@ -306,6 +307,7 @@ data class CreateOrderRequest(
     val paymentMethodId: String,
     /** An extra traffic pack such as `traffic_addon_50`; omitted for the base pack. */
     val addonId: String? = null,
+    val country: String? = null,
 ) {
     companion object {
         const val TRAFFIC_ADDON = "traffic_addon"

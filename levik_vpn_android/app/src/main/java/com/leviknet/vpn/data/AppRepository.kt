@@ -782,16 +782,8 @@ class AppRepository(
         apiClient.webHandoff(requireToken(), target).url
             .takeIf(com.leviknet.vpn.core.platform.AppLinks::isHandoffUrl)
 
-    suspend fun createOrder(
-        kind: String,
-        subscriptionId: String?,
-        tariffId: String?,
-        months: Int?,
-        paymentMethodId: String,
-    ): OrderSummary = apiClient.createOrder(
-        requireToken(),
-        CreateOrderRequest.of(kind, subscriptionId, tariffId, months, paymentMethodId),
-    ).order
+    suspend fun createOrder(request: CreateOrderRequest): OrderSummary =
+        apiClient.createOrder(requireToken(), request).order
 
     suspend fun invitePreview(code: String): com.leviknet.vpn.core.network.InvitePreview =
         apiClient.invitePreview(requireToken(), code)

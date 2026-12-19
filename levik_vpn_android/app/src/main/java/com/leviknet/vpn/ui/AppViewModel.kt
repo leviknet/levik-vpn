@@ -42,6 +42,7 @@ import com.leviknet.vpn.core.network.ServiceResult
 import com.leviknet.vpn.core.network.serviceResult
 import com.leviknet.vpn.core.network.serviceRouteId
 import com.leviknet.vpn.core.network.WebsiteCheck
+import com.leviknet.vpn.core.network.CreateOrderRequest
 import com.leviknet.vpn.core.network.SubscriptionSummary
 import com.leviknet.vpn.core.network.TrafficSummary
 import com.leviknet.vpn.core.network.WhitelistDetector
@@ -1344,6 +1345,23 @@ class AppViewModel(
         }
     }
 
+    private var refreshAfterIpPayment = false
+
+    fun loadIpPaymentMethods() {
+        if (BuildConfig.EXTERNAL_PURCHASES_ENABLED && mutableState.value.purchaseCatalog?.paymentMethods.isNullOrEmpty()) {
+            loadSubscriptionCatalog()
+        }
+    }
+
+    fun purchaseIp(subscriptionId: String, country: String, method: String) {
+        val state = mutableState.value
+        if (!BuildConfig.EXTERNAL_PURCHASES_ENABLED || state.purchaseLoading ||
+            state.purchaseCatalog?.paymentMethods?.none { it.id == method } != false) return
+        val offer = state.account?.subscriptions?.firstOrNull { it.uuid == subscriptionId }?.personalIp ?: return
+        val request = offer.order(subscriptionId, country, method) ?: return
+        submitOrder(request)
+    }
+
     fun purchaseAccess(
         kind: String,
         subscriptionId: String?,
@@ -1351,18 +1369,20 @@ class AppViewModel(
         months: Int?,
         paymentMethodId: String,
     ) {
+        submitOrder(CreateOrderRequest.of(kind, subscriptionId, tariffId, months, paymentMethodId))
+    }
+
+    private fun submitOrder(request: CreateOrderRequest) {
         if (!BuildConfig.EXTERNAL_PURCHASES_ENABLED || mutableState.value.purchaseLoading) return
         viewModelScope.launch {
             mutableState.update { it.copy(purchaseLoading = true, message = null) }
             try {
-                val order = repository.createOrder(
-                    kind,
-                    subscriptionId,
-                    tariffId,
-                    months,
-                    paymentMethodId,
-                )
+                val order = repository.createOrder(request)
                 val paymentUrl = requireNotNull(order.paymentUrl) { "Payment URL is unavailable" }
+                if (request.country != null) {
+                    check(order.kind == request.kind && order.paymentMethodId == request.paymentMethodId)
+                    refreshAfterIpPayment = true
+                }
                 runCatching { repository.refreshAccount() }
                 effectChannel.send(AppEffect.OpenPayment(paymentUrl))
             } catch (error: Throwable) {
@@ -3373,7 +3393,8 @@ class AppViewModel(
         appPlatform?.onForeground()
         // A bank may have been installed meanwhile.
         if (appCatalog != null) viewModelScope.launch { refreshDirectAppSuggestion() }
-        if (mutableState.value.subscriptionManagementOpen) {
+        if (mutableState.value.subscriptionManagementOpen || refreshAfterIpPayment) {
+            refreshAfterIpPayment = false
             refreshSubscription(showErrors = false)
         }
         if (!BuildConfig.SELF_UPDATE_ENABLED || updateCheckJob?.isActive == true) return

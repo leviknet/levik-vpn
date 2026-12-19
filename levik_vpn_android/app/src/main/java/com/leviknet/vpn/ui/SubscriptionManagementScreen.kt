@@ -65,6 +65,7 @@ internal fun SubscriptionManagementScreen(
     onRefresh: () -> Unit,
     onPurchase: (String, String?, String?, Int?, String) -> Unit,
     onContinueOrder: (Long) -> Unit,
+    personalIpCard: @Composable (SubscriptionSummary) -> Unit = {},
 ) {
     val paymentMethods = catalog?.paymentMethods.orEmpty()
     var paymentMethodId by remember(catalog) {
@@ -144,6 +145,10 @@ internal fun SubscriptionManagementScreen(
                     loading = loading,
                     onPurchase = onPurchase,
                 )
+                if (subscription.personalIp != null) {
+                    Spacer(Modifier.height(12.dp))
+                    personalIpCard(subscription)
+                }
             }
         }
 
@@ -504,7 +509,7 @@ private fun TariffPurchaseCard(
 }
 
 @Composable
-private fun PaymentMethodRow(
+internal fun PaymentMethodRow(
     method: CatalogPaymentMethod,
     selected: Boolean,
     enabled: Boolean,
@@ -669,6 +674,8 @@ internal fun SubscriptionSummary.localizedSubscriptionStatus(): String = stringR
 @Composable
 private fun orderKindLabel(kind: String): String = stringResource(
     when (kind.lowercase(Locale.ROOT)) {
+        "personal_ip" -> R.string.pip_title
+        "personal_renew" -> R.string.pip_renew
         "access_purchase" -> R.string.subscription_management_order_purchase
         "access_renewal" -> R.string.subscription_management_order_renewal
         "slot_addon" -> R.string.subscription_management_order_slots

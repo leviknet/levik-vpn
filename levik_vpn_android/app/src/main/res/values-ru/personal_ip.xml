@@ -1,0 +1,34 @@
+<resources>
+    <string name="pip_title">Выделенный IP</string>
+    <string name="pip_renew">Продление выделенного IP</string>
+    <string name="pip_isp">Резидентский ISP</string>
+    <string name="pip_active">Активен · Резидентский ISP</string>
+    <string name="pip_paused">Подключение приостановлено</string>
+    <string name="pip_waiting">Подключаем адрес</string>
+    <string name="pip_renewing">Продлеваем адрес</string>
+    <string name="pip_refund">Ожидаем возврат</string>
+    <string name="pip_refund_note">Заявка на возврат принята. Повторно платить не нужно.</string>
+    <string name="pip_desc">Постоянный IP от интернет-провайдера только для вас. Выберите сайты, которые будут видеть этот адрес при любом сервере VPN.</string>
+    <string name="pip_limits">100 ГБ на 30 дней · До 100 соединений · TCP</string>
+    <string name="pip_copy">Копировать</string>
+    <string name="pip_until">До %1$s</string>
+    <string name="pip_sites">Маршруты сайтов</string>
+    <string name="pip_received">Оплата получена. Сообщим, когда всё будет готово.</string>
+    <string name="pip_support">Написать в поддержку</string>
+    <string name="pip_check">Перед повторной оплатой проверьте заказ.</string>
+    <string name="pip_buy">Подключить · %1$d ₽ за 30 дней</string>
+    <string name="pip_renew_price">Продлить · %1$d ₽ за 30 дней</string>
+    <string name="pip_country">Страна прокси</string>
+    <string name="pip_pick">Выберите страну</string>
+    <string name="pip_hint">Сайты увидят IP этой страны. Ваш сервер VPN останется прежним.</string>
+    <string name="pip_manual">После оплаты подключим IP вручную и сообщим, когда он будет готов.</string>
+    <string name="pip_renew_note">После оплаты продлим тот же адрес.</string>
+    <string name="pip_checkout">К оплате · %1$d ₽ за 30 дней</string>
+    <string name="pip_traffic">Трафик · %1$s из %2$s ГБ</string>
+    <string name="pip_connections">Соединения · %1$d из %2$d</string>
+    <string name="pip_updated">Обновлено %1$s\nСброс лимита %2$s</string>
+    <string name="pip_limit">Лимит IP исчерпан. Обычный VPN доступен.</string>
+    <string name="pip_us">США</string>
+    <string name="pip_hk">Гонконг</string>
+    <string name="pip_kr">Южная Корея</string>
+</resources>

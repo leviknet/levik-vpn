@@ -105,7 +105,7 @@ class MobileApiClient(
         val response = request<MobileAccountResponse>(
             method = METHOD_GET,
             path = ACCOUNT_PATH,
-            extraHeaders = mapOf("X-Levik-Access-Details" to "1"),
+            extraHeaders = mapOf("X-Levik-Access-Details" to "1", "X-Levik-Personal-IP" to "1"),
             body = EMPTY_BODY,
             accessToken = accessToken,
             requiresIntegrity = false,
