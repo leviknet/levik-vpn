@@ -575,7 +575,8 @@ private fun OrderCard(
                 )
             }
             Text(
-                text = orderStatusLabel(order.status),
+                text = if (order.kind == "personal_ip" && order.status == "awaiting_operator")
+                    stringResource(R.string.pip_activation_status) else orderStatusLabel(order.status),
                 color = orderStatusColor(order.status),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,

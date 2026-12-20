@@ -13,7 +13,9 @@
     <string name="pip_copy">Copy</string>
     <string name="pip_until">Until %1$s</string>
     <string name="pip_sites">Website routes</string>
-    <string name="pip_received">Payment received. We’ll let you know when everything is ready.</string>
+    <string name="pip_received">Payment received. We’ll activate your IP within 24 hours.</string>
+    <string name="pip_renew_received">Payment received. We’ll notify you when your IP is renewed.</string>
+    <string name="pip_activation_status">IP activation within 24 hours</string>
     <string name="pip_support">Contact support</string>
     <string name="pip_check">Check your order before paying again.</string>
     <string name="pip_buy">Get IP · %1$d ₽ for 30 days</string>
@@ -21,7 +23,7 @@
     <string name="pip_country">Proxy country</string>
     <string name="pip_pick">Choose a country</string>
     <string name="pip_hint">Sites will see an IP from this country. Your VPN server stays the same.</string>
-    <string name="pip_manual">We’ll set up your IP manually after payment and notify you.</string>
+    <string name="pip_activation_note">We’ll activate your IP within 24 hours of payment and notify you when it’s ready.</string>
     <string name="pip_renew_note">We’ll renew the same IP after payment.</string>
     <string name="pip_checkout">Checkout · %1$d ₽ for 30 days</string>
     <string name="pip_traffic">Traffic · %1$s of %2$s GB</string>

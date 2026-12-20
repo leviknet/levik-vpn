@@ -13,7 +13,9 @@
     <string name="pip_copy">Копировать</string>
     <string name="pip_until">До %1$s</string>
     <string name="pip_sites">Маршруты сайтов</string>
-    <string name="pip_received">Оплата получена. Сообщим, когда всё будет готово.</string>
+    <string name="pip_received">Оплата получена. Активируем IP в течение 24 часов.</string>
+    <string name="pip_renew_received">Оплата получена. Сообщим, когда продлим адрес.</string>
+    <string name="pip_activation_status">Активация IP в течение 24 часов</string>
     <string name="pip_support">Написать в поддержку</string>
     <string name="pip_check">Перед повторной оплатой проверьте заказ.</string>
     <string name="pip_buy">Подключить · %1$d ₽ за 30 дней</string>
@@ -21,7 +23,7 @@
     <string name="pip_country">Страна прокси</string>
     <string name="pip_pick">Выберите страну</string>
     <string name="pip_hint">Сайты увидят IP этой страны. Ваш сервер VPN останется прежним.</string>
-    <string name="pip_manual">После оплаты подключим IP вручную и сообщим, когда он будет готов.</string>
+    <string name="pip_activation_note">Активируем IP в течение 24 часов после оплаты. Сообщим, когда адрес будет готов.</string>
     <string name="pip_renew_note">После оплаты продлим тот же адрес.</string>
     <string name="pip_checkout">К оплате · %1$d ₽ за 30 дней</string>
     <string name="pip_traffic">Трафик · %1$s из %2$s ГБ</string>

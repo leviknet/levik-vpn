@@ -138,7 +138,7 @@ internal fun PersonalIpCard(
                 if (ip.refundPending) IpNote(stringResource(R.string.pip_refund_note))
                 TextButton(onClick = onSupport) { Text(stringResource(R.string.pip_support)) }
             } else if (waiting) {
-                IpNote(stringResource(R.string.pip_received))
+                IpNote(stringResource(if (ip.address == null) R.string.pip_received else R.string.pip_renew_received))
             }
             if (direct && (waiting || checkOrder)) {
                 if (checkOrder && !waiting) IpNote(stringResource(R.string.pip_check))
@@ -176,7 +176,7 @@ internal fun PersonalIpCard(
                             }
                         }
                     }
-                    IpNote(stringResource(if (ip.canRenew) R.string.pip_renew_note else R.string.pip_manual))
+                    IpNote(stringResource(if (ip.canRenew) R.string.pip_renew_note else R.string.pip_activation_note))
                     Button(
                         enabled = !loading && region != null && payment != null,
                         modifier = Modifier.fillMaxWidth(),
