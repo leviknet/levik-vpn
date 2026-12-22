@@ -7,6 +7,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NetworkChangeCoordinatorTest {
+    @Test fun `wake catches missed Wi-Fi loss without traffic even just after a stats tick`() {
+        val wifi = UnderlyingNetworkCandidate("wifi", 202L, validated = true, transportRank = 2)
+        val cell = UnderlyingNetworkCandidate("cell", 176L, validated = true, transportRank = 1)
+        var networks = listOf(wifi, cell)
+        val check = NetworkBindingCheck<String>(
+            isUsable = { current -> networks.any { it.network == current } },
+            hasNetwork = { networks.isNotEmpty() },
+        )
+        assertFalse(check.needsRecovery(0, "wifi", "wifi", waking = false))
+        networks = listOf(cell) // No onLost, no onAvailable: cellular was already up.
+        assertTrue(check.needsRecovery(100, "wifi", "wifi", waking = true))
+        assertEquals("cell", selectPreferredUnderlyingNetwork(networks, current = "wifi"))
+        assertFalse(check.needsRecovery(5_100, "cell", "cell", waking = false))
+    }
+
+    @Test fun `background ticks retry a lost binding and wait across a gap in coverage`() {
+        var available = setOf("wifi")
+        var reads = 0
+        val check = NetworkBindingCheck<String>(
+            isUsable = { reads++; it in available },
+            hasNetwork = { available.isNotEmpty() },
+        )
+        repeat(5) { assertFalse(check.needsRecovery(it * 1_000L, "wifi", "wifi", waking = false)) }
+        assertEquals(1, reads)
+        available = emptySet()
+        assertTrue(check.needsRecovery(5_000, "wifi", "wifi", waking = false))
+        // A rejected setUnderlyingNetworks must not consume the last chance to recover.
+        assertTrue(check.needsRecovery(10_000, "wifi", "wifi", waking = false))
+        assertFalse(check.needsRecovery(40_000, null, "wifi", waking = false))
+        available = setOf("cell")
+        assertTrue(check.needsRecovery(70_000, null, "wifi", waking = false))
+        assertTrue(check.needsRecovery(75_000, "cell", "wifi", waking = false))
+        assertFalse(check.needsRecovery(80_000, "cell", "cell", waking = false))
+    }
+
     @Test fun `VK relay ignores repeated carrier updates but reconnects when its DNS changes`() = runTest {
         val admittedDns = "10.45.0.1:53"
         val owner = NetworkChangeCoordinator<Pair<String, String?>>()

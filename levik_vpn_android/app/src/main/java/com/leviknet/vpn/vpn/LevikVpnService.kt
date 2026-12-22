@@ -144,6 +144,10 @@ class LevikVpnService : VpnService() {
             handleLost = ::onNetworkLost,
         )
     }
+    private val networkBindingCheck = NetworkBindingCheck<Network>(
+        isUsable = { networkMonitor.isUsable(it) },
+        hasNetwork = { networkMonitor.activeNetwork() != null },
+    )
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var currentEngineRequest: TunnelEngineRequest? = null
@@ -626,6 +630,7 @@ class LevikVpnService : VpnService() {
                 try {
                     for (ignored in wakeEvents) {
                         if (destroyed.get() || !coreRunning || sharingGuest != null) continue
+                        recoverLostNetwork(waking = true)
                         runCatching { currentEngine?.onDeviceWake(coreOwner, currentPreparedSession) }
                         smartAutoNativeProbes.forEach { probe -> runCatching { probe.onDeviceWake() } }
                     }
@@ -2893,11 +2898,37 @@ class LevikVpnService : VpnService() {
         }
     }
 
+    private fun canCheckNetworkBinding(): Boolean =
+        coreRunning && !lockdownActive && connectionJob?.isActive != true &&
+            reconnectJob?.isActive != true && !networkChanges.hasPendingHandover()
+
+    /** A lost Wi-Fi callback can leave an apparently connected VPN pinned to a dead network. */
+    private fun recoverLostNetwork(waking: Boolean) {
+        if (destroyed.get() || sharingGuest != null || !canCheckNetworkBinding()) return
+        val generation = serviceCommands.connectionGeneration ?: return
+        if (!serviceCommands.permitsAutomaticConnection(generation)) return
+        try {
+            if (networkBindingCheck.needsRecovery(SystemClock.elapsedRealtime(), currentNetwork, coreBoundNetwork, waking)) {
+                handleUnderlyingNetworkChange(recoveryGeneration = generation)
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: RuntimeException) {
+            // A transient system service error must not terminate the stats or wake observer.
+            AppLogger.w(LOG_TAG, "Network binding check failed: ${error.javaClass.simpleName}")
+        }
+    }
+
     @Synchronized
-    private fun handleUnderlyingNetworkChange() {
+    private fun handleUnderlyingNetworkChange(recoveryGeneration: Long? = null) {
         if (sharingGuest != null || destroyed.get()) return
         val generation = serviceCommands.connectionGeneration ?: return
         if (!serviceCommands.permitsAutomaticConnection(generation)) return
+        if (recoveryGeneration != null) {
+            // A real callback or an explicit OFF/ON may have won during the system query.
+            if (generation != recoveryGeneration || !canCheckNetworkBinding()) return
+            AppLogger.i(LOG_TAG, "Rechecking stale VPN network binding")
+        }
         val source = currentServer ?: connectingServer ?: handoverServer ?: return
         val activeCurrent = currentNetwork
         if (activeCurrent != null && networkMonitor.isValidated(activeCurrent) &&
@@ -3040,7 +3071,10 @@ class LevikVpnService : VpnService() {
                     return@withLock
                 }
                 if (replacement != null && (tunInterface != null || handoverTun.get() != null) &&
-                    !setUnderlyingNetworks(arrayOf(replacement))) return@withLock
+                    !setUnderlyingNetworks(arrayOf(replacement))) {
+                    AppLogger.w(LOG_TAG, "Android rejected VPN network change")
+                    return@withLock
+                }
                 retireNetworkRuntime()
                 currentNetwork = replacement
                 VpnStateStore.update(coreOwner) { it.checked(if (replacement == null) InternetCheck.OFFLINE else InternetCheck.UNKNOWN) }
@@ -3093,8 +3127,18 @@ class LevikVpnService : VpnService() {
                 showForeground(VpnConnectionState.RECONNECTING, currentServerName)
             }
         }
-        networkChanges.track(revision, change)
+        trackNetworkChange(revision, change, keepAwake = debounceMs == 0L)
         change.start()
+    }
+
+    /** Cover the gap between a network callback and connect() taking its own timed lock. */
+    private fun trackNetworkChange(revision: Long, job: Job, keepAwake: Boolean = true) {
+        if (keepAwake) {
+            acquireTransitionWakeLock()
+            // A superseded lazy job can be cancelled before its body ever runs.
+            job.invokeOnCompletion { releaseTransitionWakeLock() }
+        }
+        networkChanges.track(revision, job)
     }
 
     /** Retain the old TUN as a traffic barrier while the new physical network is measured. */
@@ -3140,7 +3184,7 @@ class LevikVpnService : VpnService() {
         }
         connectionJob = reconnect
         serviceCommands.trackReconnect(generation, reconnect)
-        networkChanges.track(revision, reconnect)
+        trackNetworkChange(revision, reconnect)
         reconnect.start()
     }
 
@@ -3224,7 +3268,7 @@ class LevikVpnService : VpnService() {
         }
         connectionJob = handover
         serviceCommands.connectionGeneration?.let { serviceCommands.trackReconnect(it, handover) }
-        networkChanges.track(revision, handover)
+        trackNetworkChange(revision, handover)
         handover.start()
     }
 
@@ -3537,7 +3581,7 @@ class LevikVpnService : VpnService() {
         }
         reconnectJob = reconnect
         serviceCommands.trackReconnect(generation, reconnect)
-        if (revision != null) networkChanges.track(revision, reconnect)
+        if (revision != null) trackNetworkChange(revision, reconnect)
         reconnect.start()
     }
 
@@ -4729,6 +4773,7 @@ class LevikVpnService : VpnService() {
                         val interactive = container.powerState.interactive.value
                         val intervalMs = statsSampleIntervalMs(foreground, interactive)
                         withTimeoutOrNull(intervalMs) { statsWake.receive() }
+                        recoverLostNetwork(waking = false)
                         val now = SystemClock.elapsedRealtime()
                         // Forwarded bytes appear on both LAN and WAN in UID totals. Read each real
                         // inbound exactly once; unavailable stats never fall back to double counting.
