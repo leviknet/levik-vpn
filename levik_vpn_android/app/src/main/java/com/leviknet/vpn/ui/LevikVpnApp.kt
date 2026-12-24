@@ -335,6 +335,7 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                     state = state,
                     snackbarHostState = snackbarHostState,
                     onTabSelected = viewModel::selectTab,
+                    onPreviousTab = viewModel::backToPreviousTab,
                     onConnect = viewModel::connectOrDisconnect,
                     onReconnectAll = viewModel::reconnectAllVpn,
                     onTrial = viewModel::activateLteTrial,
@@ -1741,6 +1742,7 @@ private fun MainContent(
     state: AppUiState,
     snackbarHostState: SnackbarHostState,
     onTabSelected: (AppTab) -> Unit,
+    onPreviousTab: () -> Unit,
     onConnect: () -> Unit,
     onReconnectAll: () -> Unit,
     onTrial: () -> Unit,
@@ -1835,6 +1837,7 @@ private fun MainContent(
         AppTab.STATS -> statsNested
         else -> false
     }
+    BackHandler(enabled = !nested && state.previousTab != null, onBack = onPreviousTab)
     BackHandler(
         enabled = state.tab == AppTab.PROFILE && state.subscriptionManagementOpen,
         onBack = onCloseSubscriptionManagement,
@@ -2000,7 +2003,10 @@ private fun MainContent(
                     onDropConsumed = { showDrop = false },
                     onWebsiteSupport = onWebsiteSupport,
                     onRunDiagnostics = onRunDiagnostics,
-                    onHome = { onTabSelected(AppTab.HOME) },
+                    onHome = {
+                        if (state.previousTab == AppTab.HOME) onPreviousTab()
+                        else onTabSelected(AppTab.HOME)
+                    },
                     killSwitchEnabled = state.killSwitchEnabled,
                     wifiProtectionEnabled = state.autoConnectUntrustedWifi,
                     trustedWifiCount = state.trustedWifiSsids.size,

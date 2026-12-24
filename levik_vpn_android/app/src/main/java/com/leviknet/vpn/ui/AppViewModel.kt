@@ -128,6 +128,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
@@ -661,15 +662,17 @@ class AppViewModel(
     }
 
     fun selectTab(tab: AppTab) {
-        mutableState.update {
-            it.copy(
-                tab = tab,
-                subscriptionManagementOpen = it.subscriptionManagementOpen && tab == AppTab.PROFILE,
-            )
-        }
-        if (tab == AppTab.SERVERS &&
-            mutableState.value.profile == null &&
-            mutableState.value.vpn.state in setOf(
+        loadServersIfNeeded(mutableState.updateAndGet { it.selectTab(tab) })
+    }
+
+    fun backToPreviousTab() {
+        loadServersIfNeeded(mutableState.updateAndGet { it.backToPreviousTab() })
+    }
+
+    private fun loadServersIfNeeded(state: AppUiState) {
+        if (state.tab == AppTab.SERVERS &&
+            state.profile == null &&
+            state.vpn.state in setOf(
                 VpnConnectionState.DISCONNECTED,
                 VpnConnectionState.ERROR,
             )
@@ -2261,6 +2264,8 @@ class AppViewModel(
                         selectedSubscriptionId = null,
                         login = LoginUiState.Idle,
                         tab = AppTab.HOME,
+                        tabHistory = emptyList(),
+                        subscriptionManagementOpen = false,
                     )
                 }
             } catch (error: Throwable) {
@@ -3818,6 +3823,7 @@ data class AppUiState(
     /** «Подключить устройство» → «Показать QR-код» is open. */
     val devicePairing: DevicePairingUiState? = null,
     val tab: AppTab = AppTab.HOME,
+    val tabHistory: List<AppTab> = emptyList(),
     val refreshing: Boolean = false,
     val showAppDataDisclosure: Boolean = false,
     val offerVpnDisclosureWithData: Boolean = false,
@@ -3923,6 +3929,26 @@ data class AppUiState(
     val remoteSending: RemoteCommand? = null,
     val remoteError: RemoteSendError? = null,
 ) {
+    internal fun selectTab(next: AppTab): AppUiState =
+        if (next == tab) this else copy(
+            tab = next,
+            tabHistory = (tabHistory + tab).takeLast(MAX_TAB_HISTORY),
+            subscriptionManagementOpen = false,
+        )
+
+    // Home remains the root even when older visits have fallen out of the bounded history.
+    internal val previousTab: AppTab?
+        get() = tabHistory.lastOrNull() ?: AppTab.HOME.takeUnless { it == tab }
+
+    internal fun backToPreviousTab(): AppUiState {
+        val previous = previousTab ?: return this
+        return copy(
+            tab = previous,
+            tabHistory = tabHistory.dropLast(1),
+            subscriptionManagementOpen = false,
+        )
+    }
+
     /** Asked while the VPN is on, when the bank would actually notice it, and never over a sign-in request. */
     fun directAppPrompt(now: java.time.Instant): DirectAppSuggestion? =
         directAppSuggestion?.takeIf {
@@ -3959,6 +3985,8 @@ internal fun displayedServerId(state: AppUiState): String? {
         state.vpn.state !in setOf(VpnConnectionState.DISCONNECTED, VpnConnectionState.ERROR)
     } ?: state.selectedServerId
 }
+
+private const val MAX_TAB_HISTORY = 64
 
 enum class AppTab {
     HOME,
