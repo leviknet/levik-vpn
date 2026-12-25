@@ -5,6 +5,7 @@
     <string name="rules_default_mode">Use mode</string>
     <string name="rules_routes_limit">The limit of 100 saved subscriptions has been reached. The change is unconfirmed. Contact support.</string>
     <string name="rules_routes_applied">Applied. View individual routes in your account.</string>
+    <string name="rules_routes_lte_personal">Metered LTE uses only the dedicated IP rules in the loaded subscription.</string>
     <string name="rules_routes_suspended">Inactive on this connection.</string>
     <string name="rules_routes_pending">Waiting for changes to take effect.</string>
     <string name="rules_routes_error">Could not apply the changes. Previous routes remain active.</string>

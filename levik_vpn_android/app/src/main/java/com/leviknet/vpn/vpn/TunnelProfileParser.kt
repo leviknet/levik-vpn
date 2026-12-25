@@ -237,6 +237,16 @@ class TunnelProfileParser(
     }
 
     private fun validateRouting(routing: TunnelRouting?) {
+        routing?.ltePersonal?.let { plan ->
+            require(isValidDnsName(plan.entry) && isValidDnsName(plan.exit) && plan.entry != plan.exit)
+            require(plan.rules.size in 1..500 && plan.rules.any { it.personal })
+            plan.rules.forEach { rule ->
+                require(rule.domains.size in 1..500 && rule.domains.all {
+                    it.length in 3..1024 && it.none(Char::isISOControl) &&
+                        (it.startsWith("domain:") || it.startsWith("full:") || it.startsWith("regexp:^") && it.endsWith("$"))
+                })
+            }
+        }
         val directCidrs = routing?.directCidrs.orEmpty()
         require(directCidrs.size <= MAX_DIRECT_CIDRS) { "Too many direct routes" }
         directCidrs.forEach { cidr ->

@@ -98,6 +98,7 @@ class XrayRuntime(
             directDomains = profile.routing?.directDomains.orEmpty(),
             proxyDomains = profile.routing?.proxyDomains.orEmpty(),
             directApps = profile.routing?.directApps.orEmpty(),
+            ltePersonal = profile.routing?.ltePersonal,
         )
     }
 

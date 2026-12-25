@@ -127,6 +127,12 @@ enum class RelayTransport {
 }
 
 @Serializable
+data class LtePersonalRule(val domains: List<String>, val personal: Boolean)
+
+@Serializable
+data class LtePersonal(val entry: String, val exit: String, val rules: List<LtePersonalRule>)
+
+@Serializable
 data class TunnelRouting(
     val policyVersion: Int = 0,
     val directCidrs: List<String> = emptyList(),
@@ -134,6 +140,7 @@ data class TunnelRouting(
     val proxyDomains: List<String> = emptyList(),
     /** Apps the account's rules send around the VPN, docs/app-platform.md "Account rules". */
     val directApps: List<String> = emptyList(),
+    val ltePersonal: LtePersonal? = null,
 )
 
 @Serializable
@@ -232,6 +239,7 @@ data class PreparedTunnelProfile(
     val serviceRouteOwner: String? = null,
     val externalPool: ExternalServerPool? = null,
     val externalPoolAllowed: Boolean = false,
+    val ltePersonal: LtePersonal? = null,
 )
 
 @Serializable

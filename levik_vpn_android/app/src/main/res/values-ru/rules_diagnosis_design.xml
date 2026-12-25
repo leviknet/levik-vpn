@@ -5,6 +5,7 @@
     <string name="rules_default_mode">По режиму</string>
     <string name="rules_routes_limit">Достигнут лимит в 100 сохранённых подписок. Изменение не подтверждено. Обратитесь в поддержку.</string>
     <string name="rules_routes_applied">Настройки применены. Статус отдельных маршрутов доступен в кабинете.</string>
+    <string name="rules_routes_lte_personal">На основном LTE действуют только правила выделенного IP из загруженной подписки.</string>
     <string name="rules_routes_suspended">Не применяются при текущем способе подключения.</string>
     <string name="rules_routes_pending">Ждём применения настроек.</string>
     <string name="rules_routes_error">Не удалось применить изменения. Действуют прежние маршруты.</string>

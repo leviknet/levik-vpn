@@ -180,6 +180,7 @@ internal fun RulesScreen(
                             val status = when {
                                 serviceRouteDetail == "cache_limit" -> R.string.rules_routes_limit
                                 serviceRouteState == "applied" -> R.string.rules_routes_applied
+                                serviceRouteState == "suspended" && serviceRouteDetail == "lte_personal" -> R.string.rules_routes_lte_personal
                                 serviceRouteState == "suspended" -> R.string.rules_routes_suspended
                                 serviceRouteState == "pending" -> R.string.rules_routes_pending
                                 serviceRouteState == "error" -> R.string.rules_routes_error

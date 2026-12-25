@@ -6,6 +6,7 @@ import java.time.Instant
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -146,11 +147,23 @@ internal class XrayConfigBuilder(
         val xrayServers = profile.servers.filter { it.engine == TunnelEngineKind.XRAY && it.id != EXTERNAL_AUTO_ID }
         validateServers(xrayServers)
 
+        val pins = profile.ltePersonal?.takeIf {
+            !externalRoute && !profile.gameOnly && selected.isStandardMobileServer() &&
+                selected.syncHost() == it.entry && selected.syncPort() == 443 && selected.isXhttp("tls")
+        }
+        val privateServer = pins?.let { plan ->
+            xrayServers.singleOrNull { it.syncHost() == plan.exit && it.syncPort() == 10443 && it.isXhttp("reality") }
+        }
         var usesFragmenter = antiDpiEnabled
         val orderedServers = (listOf(selected) + xrayServers.filterNot { it.id == selected.id })
             .map { server ->
                 var repairedOutbound = enableXhttpMux(RealityRepair.repair(server.outbound), xhttpMuxHosts)
-                if (antiDpiEnabled || XrayTransportSni.shouldFragment(repairedOutbound, fragmentSniHosts)) {
+                if (server == privateServer) {
+                    // Only the outer LTE transport can use a fragmenter.
+                    val stream = repairedOutbound.getValue("streamSettings") as JsonObject
+                    val chained = JsonObject(stream + ("sockopt" to buildJsonObject { put("dialerProxy", selected.tag) }))
+                    repairedOutbound = JsonObject(repairedOutbound + ("streamSettings" to chained))
+                } else if (antiDpiEnabled || XrayTransportSni.shouldFragment(repairedOutbound, fragmentSniHosts)) {
                     repairedOutbound = injectFragmentDialer(repairedOutbound)
                     usesFragmenter = true
                 }
@@ -327,6 +340,17 @@ internal class XrayConfigBuilder(
                             put("network", "tcp,udp")
                             put("outboundTag", "levik-external-dns")
                         })
+                    }
+                    pins?.rules?.forEach { rule ->
+                        fun route(tag: String, udp: Boolean = false) = buildJsonObject {
+                            put("type", "field")
+                            put("inboundTag", JsonArray(listOf(JsonPrimitive(TUN_INBOUND_TAG))))
+                            put("domain", JsonArray(rule.domains.map(::JsonPrimitive)))
+                            if (udp) put("network", "udp")
+                            put("outboundTag", tag)
+                        }
+                        if (rule.personal) add(route(BLOCK_TAG, udp = true))
+                        add(route(if (rule.personal) privateServer?.tag ?: BLOCK_TAG else selected.tag))
                     }
                     if (proxyDomains.isNotEmpty()) {
                         add(buildJsonObject {
@@ -689,6 +713,17 @@ internal class XrayConfigBuilder(
             outbound.forEach { (k, v) -> put(k, v) }
             put("streamSettings", updatedStream)
         }
+    }
+
+    private fun TunnelServer.isXhttp(security: String): Boolean {
+        val stream = outbound["streamSettings"] as? JsonObject ?: return false
+        val xhttp = stream["xhttpSettings"] as? JsonObject ?: stream["splithttpSettings"] as? JsonObject
+        fun configured(value: kotlinx.serialization.json.JsonElement?) = value != null && value != JsonNull
+        return outbound["protocol"] == JsonPrimitive("vless") &&
+            (stream["network"] == JsonPrimitive("xhttp") || stream["network"] == JsonPrimitive("splithttp")) &&
+            stream["security"] == JsonPrimitive(security) && !configured(outbound["proxySettings"]) &&
+            (security != "reality" || (!configured(xhttp?.get("downloadSettings")) &&
+                !configured((xhttp?.get("extra") as? JsonObject)?.get("downloadSettings"))))
     }
 
     private fun requireRealityServerNames(server: TunnelServer) {

@@ -22,6 +22,30 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ServiceRouteControlInstrumentedTest {
     @Test
+    fun meteredProfileSurvivesNativeConversion() {
+        val links = listOf(
+            "vless://11111111-2222-4333-8444-555555555555@entry.example:443?security=tls&type=xhttp&mode=packet-up&sni=entry.example#LTE",
+            "vless://22222222-2222-4333-8444-555555555555@private.example:10443?security=reality&type=xhttp&sni=private.example&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=1234#Personal",
+        )
+        val profile = runtime.convertProfile(TunnelProfile(1, profileId = "test", subscriptionId = "test",
+            issuedAt = "2026-07-29T11:59:00Z", source = TunnelProfileSource("text/plain", links.joinToString("\n")),
+            routing = TunnelRouting(ltePersonal = LtePersonal("entry.example", "private.example",
+                listOf(LtePersonalRule(listOf("domain:claude.ai"), true))))))
+        val entry = profile.servers.single { it.syncHost() == "entry.example" }
+        val config = json.parseToJsonElement(XrayConfigBuilder(json).build(profile, entry.id, 42,
+            lteDirectCidrs = listOf("10.0.0.0/8"), lteDirectDomains = listOf("domain:ru"))).jsonObject
+        val exit = config.getValue("outbounds").jsonArray[1].jsonObject
+        val stream = exit.getValue("streamSettings").jsonObject
+        val dialer = (stream["sockopt"] as? JsonObject)?.get("dialerProxy")?.jsonPrimitive?.content
+        assertTrue("Missing chain: " + profile.servers.map {
+            val transport = it.outbound.getValue("streamSettings").jsonObject
+            listOf(it.category, it.syncHost(), it.syncPort(), transport["network"], transport["security"])
+        }, dialer == entry.tag)
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray
+        assertTrue(rules.any { "claude.ai" in it.toString() && it.jsonObject["outboundTag"] == exit["tag"] })
+    }
+
+    @Test
     fun privateUnixRoutingApiAcceptsConfirmedBalancerOverrides() {
         withCore { config, server ->
             val retired = ServiceRouteControl(config)

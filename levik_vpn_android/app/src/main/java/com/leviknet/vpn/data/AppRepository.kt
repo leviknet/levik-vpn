@@ -45,6 +45,7 @@ import com.leviknet.vpn.vpn.ServiceRouteEndpoint
 import com.leviknet.vpn.vpn.ServiceRouteProfile
 import com.leviknet.vpn.vpn.ServiceRouteReport
 import com.leviknet.vpn.vpn.isMobileServer
+import com.leviknet.vpn.vpn.isStandardMobileServer
 import com.leviknet.vpn.vpn.isHomeRoadServer
 import com.leviknet.vpn.vpn.syncHost
 import com.leviknet.vpn.vpn.syncPort
@@ -830,6 +831,9 @@ class AppRepository(
                 _serviceRouteExclusions.value = false
             }
             if (serviceRouteEndpoint(profile, selected) == null) {
+                if (selected.isStandardMobileServer() && profile.ltePersonal?.entry == selected.syncHost() && selected.syncPort() == 443) {
+                    _serviceRouteDetail.value = "lte_personal"
+                }
                 _serviceRouteState.value = "suspended"
                 return@withLock base
             }

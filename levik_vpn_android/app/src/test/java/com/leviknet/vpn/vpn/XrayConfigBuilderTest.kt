@@ -24,6 +24,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class XrayConfigBuilderTest {
+    @Test fun `only metered LTE chains pinned TCP and blocks an unavailable exit`() {
+        fun peer(tag: String, host: String, port: Int, security: String) = TunnelServer(
+            tag, tag, tag, "RU", json.parseToJsonElement("""
+            {"tag":"$tag","protocol":"vless","settings":{"vnext":[{"address":"$host","port":$port}]},
+             "streamSettings":{"network":"xhttp","security":"$security","realitySettings":{"serverName":"private.test"}}}
+            """).jsonObject,
+        )
+        val entry = peer("LTE", "entry.test", 443, "tls")
+        val exit = peer("private", "private.test", 10443, "reality")
+        val policy = LtePersonal("entry.test", "private.test", listOf(LtePersonalRule(listOf("domain:claude.ai"), true)))
+        val profile = PreparedTunnelProfile(1, "profile", "sub", "2026-07-29T11:59:00Z", servers = listOf(entry, exit), ltePersonal = policy)
+        fun build(p: PreparedTunnelProfile) = json.parseToJsonElement(builder.build(p, entry.id, 42,
+            lteDirectCidrs = listOf("10.0.0.0/8"), lteDirectDomains = listOf("domain:ru"))).jsonObject
+        val config = build(profile)
+        val stream = config.getValue("outbounds").jsonArray[1].jsonObject.getValue("streamSettings").jsonObject
+        assertEquals(JsonPrimitive("LTE"), stream.getValue("sockopt").jsonObject["dialerProxy"])
+        fun targets(cfg: JsonObject) = cfg.getValue("routing").jsonObject.getValue("rules").jsonArray
+            .filter { "claude.ai" in it.toString() }.map { it.jsonObject.getValue("outboundTag").jsonPrimitive.content }
+        assertEquals(listOf("levik-block", "private"), targets(config))
+        assertEquals(listOf("levik-block", "levik-block"), targets(build(profile.copy(servers = listOf(entry)))))
+        val unlimited = entry.copy(category = TunnelServerCategory.MOBILE_ALLOWLIST)
+        for (other in listOf(unlimited, entry.copy(category = TunnelServerCategory.REGULAR))) {
+            val p = profile.copy(servers = listOf(other, exit))
+            assertEquals(build(p.copy(ltePersonal = null)), build(p))
+        }
+    }
+
     @Test fun `selected app filtering preserves the socket address only when an eligible UID has rules`() {
         val server = server("a".repeat(64), "server-a")
         val profile = PreparedTunnelProfile(1, "profile", "subscription", "2026-07-29T11:59:00Z", servers = listOf(server))
