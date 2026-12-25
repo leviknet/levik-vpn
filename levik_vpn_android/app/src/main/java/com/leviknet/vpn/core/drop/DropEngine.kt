@@ -96,7 +96,7 @@ class DropEngine(
     private var creating = 0
     private var web = linkedMapOf<String, WebTransfer>()
     private var webLoaded = false
-    private var devices = emptyList<DropDevice>()
+    private var directory = Directory()
     private var available = false
     private var loadedAt: Long? = null
     private var quota: DropQuota? = null
@@ -118,6 +118,11 @@ class DropEngine(
 
     private val mutableNotices = MutableSharedFlow<DropNotice>(extraBufferCapacity = 8)
     val notices: SharedFlow<DropNotice> = mutableNotices.asSharedFlow()
+
+    internal data class Directory(
+        val currentDevice: DropDeviceLabel? = null,
+        val devices: List<DropDevice> = emptyList(),
+    )
 
     private class WebTransfer(
         val protocol: Int,
@@ -222,7 +227,7 @@ class DropEngine(
         store.flush()
         web = linkedMapOf()
         webLoaded = false
-        devices = emptyList()
+        directory = Directory()
         available = false
         loadedAt = null
         quota = null
@@ -437,7 +442,7 @@ class DropEngine(
         requireCurrent(generation)
         devicesCall.await()?.let { response ->
             available = (response["available"] as? JsonPrimitive)?.booleanOrNull == true
-            devices = parseDevices(response["devices"])
+            directory = parseDevices(response["devices"])
             (response["limits"] as? JsonObject)?.let { limits ->
                 val files = number(limits["maxFiles"])
                 val bytes = number(limits["maxBytes"])
@@ -460,7 +465,7 @@ class DropEngine(
         loadedAt = clock()
         error = null
         reconcile()
-        if (presenceSlowMode && (devices.isNotEmpty() || web.values.any { it.state.open })) {
+        if (presenceSlowMode && (directory.devices.isNotEmpty() || web.values.any { it.state.open })) {
             presenceWake.trySend(Unit)
         }
     }
@@ -579,7 +584,7 @@ class DropEngine(
                 val hasOpenTransfer = web.values.any { it.state.open }
                 val nextInterval = dropPresenceIntervalMs(
                     loaded = loadedAt != null,
-                    hasPeers = devices.isNotEmpty(),
+                    hasPeers = directory.devices.isNotEmpty(),
                     hasOpenTransfer = hasOpenTransfer,
                     interactive = interactive.value,
                 )
@@ -984,7 +989,8 @@ class DropEngine(
         mutableSnapshot.value = DropSnapshot(
             available = available,
             loadedAtMs = loadedAt,
-            devices = devices,
+            currentDevice = directory.currentDevice,
+            devices = directory.devices,
             transfers = web.values.sortedByDescending(WebTransfer::createdAtMs).map(::view),
             quota = quota,
             maxFiles = maxFiles,
@@ -1052,6 +1058,7 @@ class DropEngine(
             }
             val peerDeviceId = text(obj["peerDeviceId"]) ?: return null
             val peerName = text(obj["peerName"]) ?: return null
+            val peerPlatform = text(obj["peerPlatform"])?.takeIf(PLATFORMS::contains)
             val state = DropState.of(text(obj["state"])) ?: return null
             val createdAt = time(obj["createdAt"]) ?: return null
             val fileCount = number(obj["fileCount"]) ?: return null
@@ -1064,8 +1071,8 @@ class DropEngine(
                 id = id,
                 sender = sender,
                 peerDeviceId = peerDeviceId,
-                peerName = peerName.take(80),
-                peerPlatform = text(obj["peerPlatform"])?.takeIf(PLATFORMS::contains),
+                peerName = DropDeviceLabel.of(peerDeviceId, peerName, peerPlatform).text,
+                peerPlatform = peerPlatform,
                 state = state,
                 reason = text(obj["reason"])?.take(40),
                 fileCount = fileCount.toInt(),
@@ -1075,17 +1082,27 @@ class DropEngine(
             )
         }
 
-        internal fun parseDevices(value: JsonElement?): List<DropDevice> = (value as? JsonArray).orEmpty().mapNotNull { item ->
-            val obj = item as? JsonObject ?: return@mapNotNull null
-            if ((obj["current"] as? JsonPrimitive)?.booleanOrNull == true) return@mapNotNull null
-            val platform = text(obj["platform"])?.takeIf(PLATFORMS::contains) ?: return@mapNotNull null
-            DropDevice(
-                deviceId = text(obj["deviceId"]) ?: return@mapNotNull null,
-                name = text(obj["name"])?.take(80) ?: return@mapNotNull null,
-                platform = platform,
-                ready = (obj["ready"] as? JsonPrimitive)?.booleanOrNull == true,
-                supported = text(obj["keyId"]) != null,
-            )
+        internal fun parseDevices(value: JsonElement?): Directory {
+            val devices = mutableListOf<DropDevice>()
+            var currentDevice: DropDeviceLabel? = null
+            for (item in (value as? JsonArray).orEmpty()) {
+                val obj = item as? JsonObject ?: continue
+                val platform = text(obj["platform"])?.takeIf(PLATFORMS::contains) ?: continue
+                val id = text(obj["deviceId"])?.takeIf(String::isNotEmpty) ?: continue
+                val label = DropDeviceLabel.of(id, text(obj["name"]) ?: continue, platform)
+                if ((obj["current"] as? JsonPrimitive)?.booleanOrNull == true) {
+                    currentDevice = label
+                    continue
+                }
+                devices += DropDevice(
+                    deviceId = id,
+                    label = label,
+                    platform = platform,
+                    ready = (obj["ready"] as? JsonPrimitive)?.booleanOrNull == true,
+                    supported = text(obj["keyId"]) != null,
+                )
+            }
+            return Directory(currentDevice, devices)
         }
     }
 }

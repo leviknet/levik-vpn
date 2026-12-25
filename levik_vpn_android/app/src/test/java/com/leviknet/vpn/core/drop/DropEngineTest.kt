@@ -157,6 +157,7 @@ class DropEngineTest {
             val expected = withTimeout(5_000) { code.await() }
             delay(400)
             val outgoing = engine.snapshot.value.transfers.single()
+            assertEquals("Peer #23EQK3", outgoing.peerName)
             assertNull(outgoing.prompt)
             assertEquals(expected, outgoing.verificationCode)
         } finally {

@@ -61,6 +61,7 @@ import com.leviknet.vpn.core.drop.DropTransferView
 import com.leviknet.vpn.core.drop.DropUserError
 import com.leviknet.vpn.core.drop.LinkStatus
 import com.leviknet.vpn.core.drop.SessionPath
+import com.leviknet.vpn.core.drop.dropPlatformLabel
 import com.leviknet.vpn.ui.LevikGroup
 import com.leviknet.vpn.ui.LevikRow
 import com.leviknet.vpn.ui.LevikSheet
@@ -90,10 +91,19 @@ internal fun DropCard(state: DropUiState, controller: DropController) {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Box(Modifier.fillMaxWidth()) {
+            val local = snapshot.currentDevice?.takeIf { snapshot.available }
+            val repeated = snapshot.devices.distinctBy { it.label.name }.size < snapshot.devices.size
             ProfileHero(
                 icon = R.drawable.lv_send,
                 title = stringResource(R.string.ui_transfer_files),
-                subtitle = if (snapshot.devices.isEmpty()) "" else stringResource(R.string.transfer_pick_device),
+                subtitle = listOfNotNull(
+                    local?.let { stringResource(R.string.drop_this_device, it.text) },
+                    when {
+                        repeated -> stringResource(R.string.drop_check_tag)
+                        local == null && snapshot.devices.isNotEmpty() -> stringResource(R.string.transfer_pick_device)
+                        else -> null
+                    },
+                ).joinToString("\n"),
             )
             IconButton(onClick = controller::refresh, modifier = Modifier.align(Alignment.TopEnd)) {
                 Icon(painterResource(R.drawable.lv_refresh_cw), stringResource(R.string.drop_refresh))
@@ -177,14 +187,6 @@ private fun DropNote(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-private fun platformLabel(platform: String?): String = when (platform) {
-    "android" -> "Android"
-    "windows" -> "Windows"
-    "macos" -> "macOS"
-    "linux" -> "Linux"
-    else -> ""
-}
-
 @Composable
 private fun DropDeviceRow(
     device: DropDevice,
@@ -208,7 +210,7 @@ private fun DropDeviceRow(
         "macos", "linux" -> R.drawable.lv_laptop
         else -> R.drawable.lv_monitor_smartphone
     }
-    val label = stringResource(R.string.drop_send_to, device.name)
+    val label = stringResource(R.string.drop_send_to, device.label.text)
     // Files supplied by Android's share sheet are already selected. Keep a distinct send action.
     val action = if (shared) Modifier else Modifier.clickable(
         enabled = enabled && ready, role = Role.Button, onClickLabel = label, onClick = onSend,
@@ -225,10 +227,22 @@ private fun DropDeviceRow(
             Icon(painterResource(icon), null, Modifier.size(20.dp), tint)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(device.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val platform = platformLabel(device.platform)
-            DropNote(if (platform.isBlank()) status else "$platform · $status")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(device.label.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    device.label.tag,
+                    modifier = Modifier.background(tint.copy(alpha = .1f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = tint,
+                )
+            }
+            val platform = dropPlatformLabel(device.platform)
+            DropNote(if (device.label.name == platform) status else "$platform · $status")
         }
         when {
             sending -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)

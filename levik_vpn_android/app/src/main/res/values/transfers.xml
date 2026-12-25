@@ -1,5 +1,7 @@
 <resources>
     <string name="transfer_pick_device">Choose a device to send files to.</string>
+    <string name="drop_this_device">This device · %1$s</string>
+    <string name="drop_check_tag">Check the tag in LevikDrop on the receiving device.</string>
     <string name="transfer_received_files">Received files</string>
     <string name="transfer_share_wifi">Share over Wi-Fi</string>
     <string name="transfer_receive_wifi">Get internet access</string>

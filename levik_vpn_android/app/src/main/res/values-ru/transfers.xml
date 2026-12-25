@@ -1,5 +1,7 @@
 <resources>
     <string name="transfer_pick_device">Выберите устройство для отправки.</string>
+    <string name="drop_this_device">Это устройство · %1$s</string>
+    <string name="drop_check_tag">Сверьте метку в LevikDrop на нужном устройстве.</string>
     <string name="transfer_received_files">Полученные файлы</string>
     <string name="transfer_share_wifi">Раздать через Wi-Fi</string>
     <string name="transfer_receive_wifi">Получить интернет</string>

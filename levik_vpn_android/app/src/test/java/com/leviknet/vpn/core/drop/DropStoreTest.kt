@@ -86,7 +86,7 @@ class DropStoreTest {
 
     @Test
     fun devicesSkipThisPhoneAndUnknownPlatforms() {
-        val devices = DropEngine.parseDevices(
+        val directory = DropEngine.parseDevices(
             Json.parseToJsonElement(
                 """
                 [
@@ -99,12 +99,33 @@ class DropStoreTest {
                 """,
             ),
         )
+        assertEquals("Pixel #AEZPBF", directory.currentDevice?.text)
         assertEquals(
             listOf(
-                DropDevice("pc", "Домашний ПК", "windows", ready = true, supported = true),
-                DropDevice("mac", "MacBook", "macos", ready = false, supported = false),
+                DropDevice("pc", DropDeviceLabel("Домашний ПК", "#7G6LXW"), "windows", ready = true, supported = true),
+                DropDevice("mac", DropDeviceLabel("MacBook", "#NKXFZT"), "macos", ready = false, supported = false),
             ),
-            devices,
+            directory.devices,
         )
+    }
+
+    @Test
+    fun identicalDesktopsHaveTheSameTagsAsOnTheComputers() {
+        val directory = DropEngine.parseDevices(Json.parseToJsonElement("""
+            [
+              {"deviceId":"office-windows-1","name":"Levik VPN for Windows","platform":"windows","ready":true,"keyId":"k"},
+              {"deviceId":"work-linux-box01","name":"Levik VPN for Linux","platform":"linux","ready":true,"keyId":"k"},
+              {"deviceId":"office-windows-2","name":"Levik VPN for Windows","platform":"windows","ready":true,"keyId":"k"},
+              {"deviceId":"work-linux-box02","name":"Levik VPN for Linux","platform":"linux","ready":false,"keyId":"k"},
+              {"deviceId":"office-windows-3","name":"Levik VPN for Windows","platform":"windows","ready":false}
+            ]
+        """))
+        assertNull(directory.currentDevice)
+        assertEquals(
+            listOf("Windows #AWTB3S", "Linux #SD2V5Y", "Windows #9CP54R", "Linux #XGEJN8", "Windows #B3JB55"),
+            directory.devices.map { it.label.text },
+        )
+        assertEquals("office-windows-2", directory.devices[2].deviceId)
+        assertEquals("Рабочий ПК #AWTB3S", DropDeviceLabel.of("office-windows-1", "Рабочий ПК", "windows").text)
     }
 }

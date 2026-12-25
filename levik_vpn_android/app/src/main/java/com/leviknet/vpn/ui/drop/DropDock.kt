@@ -128,7 +128,7 @@ internal fun DropDock(state: DropUiState, controller: DropController, modifier: 
         ?: transfers.firstOrNull { it.state.open }
         ?: transfers.firstOrNull { !it.state.open && it.id in seenOpen && it.id !in dismissed }
     val sendingName = state.sendingTo?.takeIf { featured == null || !featured.state.open }
-        ?.let { id -> state.snapshot.devices.firstOrNull { it.deviceId == id }?.name.orEmpty() }
+        ?.let { id -> state.snapshot.devices.firstOrNull { it.deviceId == id }?.label?.text.orEmpty() }
 
     val phase = featured?.let(::phaseOf)
     LaunchedEffect(featured?.id, phase) {

@@ -277,6 +277,15 @@ that blocks the connection simply leaves the transfer on the relay.
 
 ## Platforms
 
+The LevikDrop screen shows the current device above the recipients. Each device
+has the same short tag in the picker, on its own screen and in transfer history.
+To reproduce the tag, hash the UTF-8 string `levik-drop/device/<deviceId>` with
+SHA-256. Use the low five bits of each of the first six bytes as zero-based
+indices into `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` and prefix the result with
+`#`. For example, `office-windows-2` gives `#9CP54R`. Tags are display hints.
+Transfers still target the full device ID and use the separate verification
+code for trust decisions.
+
 - **Android** (Direct builds only, inside Levik VPN: the profile card under
   «Мои устройства», and «Поделиться» from other apps) is ready while the app
   is visible or the VPN is connected (the event stream is open); otherwise the

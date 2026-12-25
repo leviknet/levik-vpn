@@ -20,9 +20,40 @@ enum class DropState(val wire: String) {
     }
 }
 
+internal fun dropPlatformLabel(platform: String?): String = when (platform) {
+    "android" -> "Android"
+    "windows" -> "Windows"
+    "macos" -> "macOS"
+    "linux" -> "Linux"
+    else -> "Levik VPN"
+}
+
+data class DropDeviceLabel(val name: String, val tag: String) {
+    val text: String get() = "$name $tag"
+
+    companion object {
+        private const val TAG_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+
+        /** Same display tag as desktop, independent of list order, readiness and key rotation. */
+        fun of(id: String, rawName: String, platform: String?): DropDeviceLabel {
+            val system = dropPlatformLabel(platform)
+            val name = when (val value = rawName.trim().take(80)) {
+                "", "Levik VPN", "Levik VPN for $system" -> system
+                else -> value
+            }
+            val hash = DropWire.sha256("levik-drop/device/$id".encodeToByteArray())
+            val tag = buildString {
+                append('#')
+                repeat(6) { append(TAG_ALPHABET[hash[it].toInt() and 31]) }
+            }
+            return DropDeviceLabel(name, tag)
+        }
+    }
+}
+
 data class DropDevice(
     val deviceId: String,
-    val name: String,
+    val label: DropDeviceLabel,
     /** android, windows, macos or linux. */
     val platform: String,
     /** The app said in the last minutes that it can receive. */
@@ -81,6 +112,7 @@ data class DropSnapshot(
     /** The website offers LevikDrop. */
     val available: Boolean = false,
     val loadedAtMs: Long? = null,
+    val currentDevice: DropDeviceLabel? = null,
     val devices: List<DropDevice> = emptyList(),
     val transfers: List<DropTransferView> = emptyList(),
     val quota: DropQuota? = null,
