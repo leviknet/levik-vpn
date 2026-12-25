@@ -48,13 +48,16 @@ object ServerPinger {
      * unanswered: a single probe that lost its first packet looked a second
      * slower than the server is.
      */
-    suspend fun measure(server: TunnelServer): Long? {
-        if (server.engine != TunnelEngineKind.XRAY && server.engine != TunnelEngineKind.LEVIK_TUIC) return null
+    suspend fun measure(server: TunnelServer, requireProtection: Boolean = false): Long? {
+        when (server.engine) {
+            TunnelEngineKind.XRAY, TunnelEngineKind.LEVIK_TUIC, TunnelEngineKind.LEVIK_TRUSTTUNNEL -> Unit
+            else -> return null
+        }
         return coroutineScope {
             List(PROBES) { index ->
                 async(Dispatchers.IO) {
                     delay(index * PROBE_STAGGER_MS)
-                    measure(server.outbound)
+                    measure(server.outbound, requireProtection)
                 }
             }.awaitAll()
         }.let(::robustLatency)
@@ -74,22 +77,24 @@ object ServerPinger {
         return protocol !in UNANSWERED_PROTOCOLS
     }
 
-    fun measure(outbound: JsonObject): Long? {
+    fun measure(outbound: JsonObject, requireProtection: Boolean = false): Long? {
+        val protector = socketProtector.get()
+        if (requireProtection && protector == null) return null
         val endpoint = extractEndpoint(outbound) ?: return null
         val protocol = (outbound["protocol"] as? JsonPrimitive)?.contentOrNull?.lowercase()
         return when (protocol) {
-            "hysteria", "hysteria2", "tuic" -> measureUdp(endpoint.first, endpoint.second)
+            "hysteria", "hysteria2", "tuic", "trusttunnel-h3" -> measureUdp(endpoint.first, endpoint.second, protector)
             // WireGuard and obfuscated QUIC have no unauthenticated generic ping.
             "wireguard" -> null
-            else -> measureTcp(endpoint.first, endpoint.second)
+            else -> measureTcp(endpoint.first, endpoint.second, protector)
         }
     }
 
-    private fun measureTcp(host: String, port: Int): Long? {
+    private fun measureTcp(host: String, port: Int, protector: SocketProtector?): Long? {
         val startedAt = System.nanoTime()
         return try {
             Socket().use { socket ->
-                if (socketProtector.get()?.protectSocket?.invoke(socket) == false) return null
+                if (protector?.protectSocket?.invoke(socket) == false) return null
                 socket.connect(InetSocketAddress(host, port), TIMEOUT_MS)
             }
             (System.nanoTime() - startedAt) / 1_000_000
@@ -98,13 +103,12 @@ object ServerPinger {
         }
     }
 
-    private fun measureUdp(host: String, port: Int): Long? {
+    private fun measureUdp(host: String, port: Int, protector: SocketProtector?): Long? {
         val startedAt = System.nanoTime()
         return try {
             val address = InetAddress.getByName(host)
             DatagramSocket().use { socket ->
                 socket.soTimeout = TIMEOUT_MS
-                val protector = socketProtector.get()
                 if (protector != null && protector.protectDatagramSocket?.invoke(socket) != true) return null
                 // A connected datagram socket accepts responses only from this endpoint.
                 socket.connect(InetSocketAddress(address, port))

@@ -143,6 +143,25 @@ class ConnectionOverviewInstrumentedTest {
         }
     }
 
+    @Test fun latencyFollowsTheConfirmedServerWhileOtherMeasurementsArePending() {
+        mount()
+        compose.runOnIdle {
+            model.value = AppUiState(
+                vpn = connected(), selectedServerId = "saved",
+                serverPings = mapOf("saved" to 105L), pingingServers = true,
+            )
+        }
+        text(R.string.server_ping_checking_short).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(strings.getString(R.string.ping_ms, 105)).assertDoesNotExist()
+        compose.runOnIdle {
+            model.value = model.value.copy(serverPings = model.value.serverPings + ("synthetic" to 28L))
+        }
+        compose.onNodeWithText(strings.getString(R.string.ping_ms, 28)).performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { model.value = model.value.copy(vpn = connected().copy(serverId = "saved")) }
+        compose.onNodeWithText(strings.getString(R.string.ping_ms, 105)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(strings.getString(R.string.ping_ms, 28)).assertDoesNotExist()
+    }
+
     @Test fun unverifiedOrUnavailableInternetNeverAnnouncesSuccess() {
         mount()
         show(connected())
@@ -206,7 +225,7 @@ class ConnectionOverviewInstrumentedTest {
         compose.runOnIdle {
             screen.value = size
             model.value = AppUiState(
-                vpn = vpn, pingMs = 28L,
+                vpn = vpn, serverPings = mapOf("synthetic" to 28L),
                 liveSpeedHistory = listOf(14, 7, 29, 34, 24, 43, 82, 32, 35, 57, 48, 73, 41, 52, 69, 48)
                     .mapIndexed { index, rate -> SpeedSample(rate * 125_000L, (rate + index % 4 * 13) * 14_000L) },
             )

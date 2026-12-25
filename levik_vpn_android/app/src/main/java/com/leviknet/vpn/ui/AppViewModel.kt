@@ -563,7 +563,7 @@ class AppViewModel(
                     mutableState.update { current ->
                         if (current.vpn.state == VpnConnectionState.CONNECTED &&
                             (!current.vpn.mainSelectionCertain || current.vpn.serverId != switch.toServerId)
-                        ) current else current.copy(selectedServerId = switch.toServerId, pingMs = current.serverPings[switch.toServerId])
+                        ) current else current.copy(selectedServerId = switch.toServerId)
                     }
                 }
             }
@@ -575,7 +575,6 @@ class AppViewModel(
                         ) return@update current
                         current.copy(
                             selectedServerId = switch.toServerId,
-                            pingMs = current.serverPings[switch.toServerId],
                             smartSwitch = switch.takeIf { it.reason.noticed } ?: current.smartSwitch,
                         )
                     }
@@ -1258,7 +1257,6 @@ class AppViewModel(
                 ) vpn.failure.asProblem() else current.problem,
                 vpn = vpn,
                 selectedServerId = selected,
-                pingMs = selected?.let(current.serverPings::get),
                 liveSpeedHistory = newHistory,
                 whitelistMode = vpn.whitelistMode.takeUnless {
                     it == WhitelistMode.UNKNOWN
@@ -1997,12 +1995,7 @@ class AppViewModel(
                 }
                 persistServerSelection(serverId)
                 ensureActive()
-                mutableState.update { current ->
-                    current.copy(
-                        selectedServerId = serverId,
-                        pingMs = current.serverPings[serverId],
-                    )
-                }
+                mutableState.update { it.copy(selectedServerId = serverId) }
                 if (mutableState.value.vpn.state in ACTIVE_TUNNEL_STATES) {
                     AppLogger.i("AppViewModel", "Switching VPN server with reconnection")
                     vpnController.switchServer(serverId)
@@ -2066,7 +2059,7 @@ class AppViewModel(
                     persistServerSelection(selected)
                     ensureActive()
                     if (mutableState.value.profile === profile && settings.automaticServer.value) {
-                        mutableState.update { it.copy(selectedServerId = selected, pingMs = it.serverPings[selected]) }
+                        mutableState.update { it.copy(selectedServerId = selected) }
                     }
                 }
                 // Connection preparation may cancel this selection job. The shared warmup must
@@ -2581,20 +2574,6 @@ class AppViewModel(
             ?: profile.servers.firstOrNull { it.isEligibleForAutomaticSelection() && appPlatform?.isProtocolDisabled(it) != true }?.id
             ?: error("No server is eligible for automatic selection")
         persistServerSelection(selected)
-        viewModelScope.launch {
-            runCatching {
-                val measured = measureServers(profile.servers)
-                mutableState.update { current ->
-                    if (current.profile === profile) {
-                        current.copy(
-                            pingMs = current.selectedServerId?.let(measured::get),
-                            serverPings = measured,
-                            pingingServers = false,
-                        )
-                    } else current
-                }
-            }
-        }
         return selected
     }
 
@@ -2621,8 +2600,7 @@ class AppViewModel(
                 throw CancellationException("Automatic selection superseded")
             }
             mutableState.update { current ->
-                current.copy(selectedServerId = selected, pingMs = measured[selected],
-                    serverPings = current.serverPings + measured)
+                current.copy(selectedServerId = selected, serverPings = current.serverPings + measured)
             }
             return selected
         } finally {
@@ -2738,31 +2716,59 @@ class AppViewModel(
             .mapTo(mutableSetOf(), TunnelServer::id)
     }
 
-    private suspend fun measureServers(servers: List<TunnelServer>): Map<String, Long?> =
-        serverPingMutex.withLock {
-            val network = pingNetworkKey()
-            val fingerprints = pingFingerprints(servers)
-            val cached = serverPingCache.read(network, fingerprints, SystemClock.elapsedRealtime())
-            val missing = servers.filter { it.id !in cached }
-            if (missing.isEmpty()) return@withLock cached
-            mutableState.update { it.copy(pingingServers = true) }
-            try {
-                val limit = Semaphore(4)
-                val entryPings = supervisorScope {
-                    missing.map { server ->
-                        async(Dispatchers.IO) { limit.withPermit { server.id to ServerPinger.measure(server) } }
-                    }.awaitAll().toMap()
-                }
-                if (network != pingNetworkKey()) return@withLock emptyMap()
-                serverPingCache.store(network, fingerprints, entryPings, SystemClock.elapsedRealtime())
-                val routes = appPlatform?.smartAuto?.routeMeasurements(servers).orEmpty()
-                (cached + entryPings).mapValues { (id, entry) -> routes[id]?.samplesMs?.sorted()?.let { values ->
-                    values.getOrNull(values.size / 2)?.toLong()
-                } ?: entry }
-            } finally {
-                mutableState.update { it.copy(pingingServers = false) }
+    private suspend fun measureServers(
+        servers: List<TunnelServer>,
+        request: ServerPingRequest? = null,
+        previousNetwork: String? = null,
+    ): Map<String, Long?> = serverPingMutex.withLock {
+        val network = pingNetworkKey()
+        val fingerprints = pingFingerprints(servers)
+        val cached = serverPingCache.read(network, fingerprints, SystemClock.elapsedRealtime())
+        val routes = appPlatform?.smartAuto?.routeMeasurements(servers).orEmpty().mapNotNull { (id, route) ->
+            val samples = route.samplesMs.filter { it.isFinite() && it > 0 }.sorted()
+            samples.getOrNull(samples.size / 2)?.let { id to it.toLong() }
+        }.toMap()
+        val known = cached + routes
+        val missing = request?.targets(known) ?: servers.filter { it.id !in known }
+        val connected = request?.connected ?: (vpnController.state.value.state == VpnConnectionState.CONNECTED)
+        if (request != null) {
+            // Keep the previous round visible during renewal on the same screen and network.
+            val load = serverLoad(request.profile)
+            mutableState.update { current ->
+                if (current.profile != request.profile) current else current.copy(
+                    serverPings = if (network != null && previousNetwork == network) current.serverPings + known else known,
+                    serverLoad = load,
+                )
             }
         }
+        if (missing.isEmpty()) return@withLock known
+        mutableState.update { it.copy(pingingServers = true) }
+        try {
+            val limit = Semaphore(4)
+            val fresh = supervisorScope {
+                missing.map { server ->
+                    async(Dispatchers.IO) {
+                        limit.withPermit {
+                            val value = ServerPinger.measure(server, requireProtection = connected)
+                            ensureActive()
+                            val result = server.id to value
+                            if (network == pingNetworkKey()) {
+                                serverPingCache.store(network, fingerprints, mapOf(result), SystemClock.elapsedRealtime())
+                                if (request != null) mutableState.update { current ->
+                                    if (current.profile == request.profile) current.copy(serverPings = current.serverPings + result)
+                                    else current
+                                }
+                            }
+                            result
+                        }
+                    }
+                }.awaitAll().toMap()
+            }
+            if (network == pingNetworkKey()) known + fresh else emptyMap()
+        } finally {
+            mutableState.update { it.copy(pingingServers = false) }
+        }
+    }
 
     private fun ensureSelectedSubscription(subscriptionId: String) {
         if (settings.selectedSubscriptionId.value != subscriptionId) {
@@ -2771,37 +2777,23 @@ class AppViewModel(
     }
 
     private suspend fun serverPingLoop() {
-        combine(
-            appInForeground,
-            state.map { it.tab in setOf(AppTab.HOME, AppTab.SERVERS) }.distinctUntilChanged(),
-        ) { visible, tabActive ->
-            visible && tabActive
-        }
+        combine(appInForeground, state, ::serverPingRequest)
             .distinctUntilChanged()
-            .collectLatest { tabActive ->
-                if (!tabActive) return@collectLatest
+            .collectLatest { request ->
+                if (request == null) return@collectLatest
+                var previousNetwork: String? = null
                 while (true) {
-                    val snapshot = mutableState.value
-                    val profile = snapshot.profile
                     val network = pingNetworkKey()
-                    if (profile != null && !snapshot.refreshing) {
-                        // A connected SmartAuto session owns full-route probing. The UI consumes
-                        // those results instead of running a second TCP/UDP scan behind it.
-                        val measured = if (snapshot.tab == AppTab.SERVERS && snapshot.vpn.state in PINGABLE_STATES) {
-                            measureServers(profile.servers)
-                        } else cachedServerPings(profile.servers)
-                        val routes = appPlatform?.smartAuto?.routeMeasurements(profile.servers).orEmpty()
-                        val pings = measured + routes.mapNotNull { (id, route) ->
-                            route.samplesMs.sorted().let { it.getOrNull(it.size / 2)?.toLong() }?.let { id to it }
-                        }.toMap()
-                        if (network == pingNetworkKey()) mutableState.update { current ->
-                            if (current.profile === profile) current.copy(
-                                pingMs = current.selectedServerId?.let(pings::get),
-                                serverPings = pings,
-                                serverLoad = serverLoad(profile),
-                            ) else current
-                        }
+                    val pings = measureServers(request.profile.servers, request, previousNetwork)
+                    if (network != pingNetworkKey()) {
+                        previousNetwork = null
+                        delay(1_000L)
+                        continue
                     }
+                    mutableState.update { current ->
+                        if (current.profile == request.profile) current.copy(serverPings = pings) else current
+                    }
+                    previousNetwork = network
                     delay(SERVER_PING_INTERVAL_MS)
                 }
             }
@@ -3814,7 +3806,6 @@ data class AppUiState(
     val selectedSubscriptionId: String? = null,
     val vpn: VpnSnapshot = VpnSnapshot(),
     val lteTraffic: TrafficSummary? = null,
-    val pingMs: Long? = null,
     val serverPings: Map<String, Long?> = emptyMap(),
     val pingingServers: Boolean = false,
     val login: LoginUiState = LoginUiState.Idle,

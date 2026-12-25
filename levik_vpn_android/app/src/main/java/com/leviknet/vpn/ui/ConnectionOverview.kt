@@ -275,8 +275,13 @@ private fun RouteOverview(state: AppUiState, onServers: () -> Unit, onMode: () -
         else -> name?.takeUnless { it == title }
     }
     val colors = MaterialTheme.colorScheme
-    val latency = state.pingMs?.takeIf { !auto && !uncertain && selectedId != null && it >= 0L }
-    val ping = latency?.let { stringResource(R.string.ping_ms, it.toInt()) }
+    val latency = selectedId?.let(state.serverPings::get)
+    val ping = when {
+        auto || uncertain || selectedId == null || selectedId == EXTERNAL_AUTO_ID -> null
+        latency != null -> stringResource(R.string.ping_ms, latency.toInt())
+        state.pingingServers && selectedId !in state.serverPings -> stringResource(R.string.server_ping_checking_short)
+        else -> stringResource(R.string.not_available)
+    }
     val scale = LocalDensity.current.fontScale
     LevikGroup {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
