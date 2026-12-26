@@ -290,14 +290,18 @@ class SmartAuto(
     suspend fun checkTraffic(vpnNetwork: Network, size: TrafficCheckSize = TrafficCheckSize.REGULAR): Long? {
         repeat(TRAFFIC_CHECK_ROUNDS) { round ->
             if (round > 0) delay(TRAFFIC_CHECK_RETRY_MS)
-            firstAnswer(TRAFFIC_CHECK_URLS) { download(vpnNetwork, it, size) }?.let { return it }
+            // The system resolver can outlive both HTTP socket timeouts.
+            withTimeoutOrNull(size.deadlineMs) {
+                firstAnswer(TRAFFIC_CHECK_URLS) { download(vpnNetwork, it, size) }
+            }?.let { return it }
         }
         return null
     }
 
     /** Whether the phone's own network reaches foreign sites; without that a failed check says nothing about the protocol. */
-    suspend fun physicalWorks(network: Network): Boolean =
+    suspend fun physicalWorks(network: Network): Boolean = withTimeoutOrNull(CHECK_TIMEOUT_MS.toLong()) {
         firstAnswer(PHYSICAL_CHECK_URLS) { url -> 0L.takeIf { reaches(network, url) } } != null
+    } == true
 
     /** Mobile recovery checks domestic sites: foreign sites may be blocked by the allowlist itself. */
     suspend fun mobilePhysicalWorks(network: Network): Boolean = withTimeoutOrNull(CHECK_TIMEOUT_MS.toLong()) {

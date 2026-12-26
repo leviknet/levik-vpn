@@ -126,7 +126,11 @@ internal class SmartRouteProber(
     }
 
     /** A dead test provider must not prevent a healthy authenticated route from recovering. */
-    suspend fun verifyData(id: String, preferredHosts: Set<String> = emptySet()): Boolean = coroutineScope {
+    suspend fun verifyData(
+        id: String,
+        preferredHosts: Set<String> = emptySet(),
+        size: TrafficCheckSize = TrafficCheckSize.REGULAR,
+    ): Boolean = coroutineScope {
         val answers = Channel<Boolean>(Channel.UNLIMITED)
         val limit = Semaphore(2)
         // Keep two known large bodies: catalog reachability pages may legitimately be only 16 KiB.
@@ -139,7 +143,7 @@ internal class SmartRouteProber(
                 withTimeoutOrNull(2_500L) {
                     exchange(id, Request.Builder().url(url)
                         .header("Accept-Encoding", "identity").header("Cache-Control", "no-store")
-                        .header("Range", "bytes=0-65535").build(), 64 * 1024) != null
+                        .header("Range", "bytes=0-${size.bytes - 1}").build(), size.bytes) != null
                 } == true
             }
             answers.send(passed)

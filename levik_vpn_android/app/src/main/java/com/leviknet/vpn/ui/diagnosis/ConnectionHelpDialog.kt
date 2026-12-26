@@ -248,6 +248,7 @@ private fun Summary(state: AppUiState, report: DiagnosticReport, model: AppViewM
         verdict?.verdict in listOf(Verdict.ALL_OK, Verdict.ALL_OK_VPN_OFF) &&
             report.serviceChecks.any { serviceResult(it.statusCode) == ServiceResult.REFUSED } ->
             DiagnosisSummary(stringResource(R.string.help_denied_hint))
+        verdict?.verdict == Verdict.ALL_OK && check == InternetCheck.CHECKING -> DiagnosisSummary(stringResource(R.string.internet_checking))
         verdict?.verdict == Verdict.ALL_OK && check != InternetCheck.VERIFIED -> DiagnosisSummary(stringResource(R.string.internet_unknown))
         verdict != null -> {
             val safe = if (verdict.action == VerdictAction.BEST_SERVER) verdict.copy(action = VerdictAction.MOBILE_SERVERS) else verdict

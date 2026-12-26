@@ -29,6 +29,19 @@ class SmartRouteProberTest {
     }
     private val candidates = (0..2).map { SmartRouteProbeConfig.Candidate("r$it", "r$it", "/unused-$it") }
 
+    @Test fun `a private mobile check uses only the chosen exit and the 32 KiB limit`() = runTest {
+        val candidate = candidates.last()
+        val attempts = mutableListOf<String>()
+        SmartRouteProber(listOf(candidate), SmartRouteProbeTransport { id, request, bytes, _ ->
+            attempts += id
+            assertEquals(32 * 1024, bytes)
+            assertEquals("bytes=0-32767", request.header("Range"))
+            assertEquals("identity", request.header("Accept-Encoding"))
+            SmartRouteExchange(40.0, 100.0)
+        }).use { assertTrue(it.verifyData(candidate.id, size = TrafficCheckSize.ALLOWLIST)) }
+        assertEquals(setOf(candidate.id), attempts.toSet())
+    }
+
     @Test fun `background RTT rounds stay tiny and failed data body cannot verify a candidate`() = runTest {
         var downloaded = 0
         val transport = SmartRouteProbeTransport { _, _, bytes, _ ->

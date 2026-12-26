@@ -111,6 +111,18 @@ internal fun VpnSnapshot.checked(check: InternetCheck): VpnSnapshot = copy(
     trafficBlockedServerId = serverId.takeIf { check == InternetCheck.BLOCKED },
 )
 
+/** Smart Auto has already downloaded data through this exit. Publish that proof only after
+ * the live core acknowledges the same target, never on a rollback or an uncertain write. */
+internal fun VpnSnapshot.verifiedAutomaticSwitch(targetId: String, saved: Boolean): VpnSnapshot {
+    val pending = hotSwitch ?: return this
+    if (state != VpnConnectionState.CONNECTED || !mainSelectionCertain || serverId != targetId ||
+        pending.phase != HotSwitchPhase.PREPARING || pending.targetServerId != targetId ||
+        repair == RepairState.TESTING
+    ) return this
+    return copy(hotSwitch = if (saved) null else pending.copy(phase = HotSwitchPhase.APPLIED, preferenceSaved = false))
+        .checked(InternetCheck.VERIFIED)
+}
+
 object VpnStateStore {
     private val mutableState = MutableStateFlow(VpnSnapshot())
     val state: StateFlow<VpnSnapshot> = mutableState.asStateFlow()

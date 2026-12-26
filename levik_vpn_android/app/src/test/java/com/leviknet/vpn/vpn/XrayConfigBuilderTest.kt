@@ -565,6 +565,27 @@ class XrayConfigBuilderTest {
     }
 
     @Test
+    fun `Anti-Block check forces the selected exit without changing user routing`() {
+        val selected = server("b".repeat(64), "server-b")
+        val profile = PreparedTunnelProfile(1, "profile", "subscription", "2026-07-29T11:59:00Z", servers = listOf(selected))
+        val probe = SmartRouteProbeConfig.Candidate(selected.id, selected.tag, "/tmp/test-check.sock")
+        val withProbe = XrayConfigBuilder(json, trafficProbe = probe)
+        fun build(builder: XrayConfigBuilder, preset: RoutingPreset) = json.parseToJsonElement(
+            builder.build(profile, selected.id, 42, routingPreset = preset),
+        ).jsonObject
+        val plain = build(builder, RoutingPreset.BLOCKED_ONLY)
+        val checked = build(withProbe, RoutingPreset.BLOCKED_ONLY)
+        val inbound = checked.getValue("inbounds").jsonArray.single {
+            it.jsonObject["listen"] == JsonPrimitive("${probe.path},0600")
+        }.jsonObject
+        val rules = checked.getValue("routing").jsonObject.getValue("rules").jsonArray
+        val rule = rules.single { it.jsonObject["inboundTag"] == buildJsonArray { add(inbound.getValue("tag")) } }
+        assertEquals(JsonPrimitive(selected.tag), rule.jsonObject["outboundTag"])
+        assertEquals(plain.getValue("routing").jsonObject.getValue("rules").jsonArray.toList(), rules - rule)
+        assertEquals(build(builder, RoutingPreset.GLOBAL), build(withProbe, RoutingPreset.GLOBAL))
+    }
+
+    @Test
     fun `routes blocked only when BLOCKED_ONLY preset selected`() {
         val selected = server("b".repeat(64), "server-b")
         val profile = PreparedTunnelProfile(

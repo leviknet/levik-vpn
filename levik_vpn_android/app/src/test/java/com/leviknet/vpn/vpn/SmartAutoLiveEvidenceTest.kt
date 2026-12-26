@@ -20,8 +20,19 @@ class SmartAutoLiveEvidenceTest {
     private val metric = SmartRouteMeasurement(listOf(50.0, 50.0), 2, 100.0, 30.0, successfulTargets = setOf("one", "two"))
     private fun route(suffix: Char) = SmartRouteResource("r1" + suffix.toString().repeat(20), true, 1.0, "healthy", 0.1, 0.9)
 
+    @Test fun `bandwidth inherited from another core ranks routes but cannot verify the live VPN`() {
+        val cache = SmartAutoLiveEvidence(mapOf("a" to metric, "b" to metric.copy(screeningMbps = 1.0)), emptyMap(), 0L)
+        assertNotNull(cache.bandwidth("a", 1L))
+        assertFalse(cache.proven("a", 1L))
+        assertFalse(cache.proven("b", 1L))
+        cache.verified("b", 2L)
+        assertTrue(cache.proven("b", 3L))
+        assertFalse(cache.proven("a", 3L))
+    }
+
     @Test fun `same endpoint with a new cascade path loses old capacity and body proof`() {
         val cache = SmartAutoLiveEvidence(mapOf("a" to metric), mapOf("a" to route('a')), 0L)
+        cache.verified("a", 0L)
         assertTrue(cache.proven("a", 1L))
         assertNotNull(cache.bandwidth("a", 1L))
         assertEquals(setOf("a"), cache.refresh(mapOf("a" to route('b'))))
@@ -32,6 +43,7 @@ class SmartAutoLiveEvidenceTest {
 
     @Test fun `temporary missing metadata retains the known route until a different identity arrives`() {
         val cache = SmartAutoLiveEvidence(mapOf("a" to metric), mapOf("a" to route('a')), 0L)
+        cache.verified("a", 0L)
         assertTrue(cache.refresh(emptyMap()).isEmpty())
         assertTrue(cache.proven("a", 1L))
         assertTrue(cache.refresh(mapOf("a" to route('a'))).isEmpty())

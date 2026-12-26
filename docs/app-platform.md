@@ -204,6 +204,9 @@ the incumbent and up to two rotating alternatives. Successful 64 KB body
 verification is reused for at most five minutes within that core lease;
 ordinary rounds use small latency requests. Bounded sequential speed samples
 run at most once every five minutes and only in a quiet window.
+On Android, once the core acknowledges a verified Smart Auto choice, the
+overview and notification show the result for that exit. Earlier connections
+can inform ranking but cannot verify the current tunnel.
 
 A single coordinator owns the ordinary main balancer. Service-specific rules
 retain their own routing and follow the acknowledged main choice where their
@@ -280,11 +283,12 @@ nothing. If the download fails while the phone's own network reaches foreign
 sites, the protocol is noted as failing and the app moves to the next rung of
 the ladder: the best server of a protocol not yet tried, else the best untried
 server, three moves at most until the user connects again or the network
-changes. In the Anti-Block routing mode the check is skipped, because
-unlisted sites go around the tunnel. On Android a server the user chose is
-checked only when the tunnel sends but hardly receives; a failure is recorded
-the same way, but the server stays and the home screen says the operator
-probably blocks it, offering the automatic choice. Each 64 KB check (not the allowlist one)
+changes. On Android, Anti-Block checks use a private socket in the running
+core that sends the download through the selected server. Unlisted sites
+still go directly over the ordinary connection. A manual selection is
+checked after connection and can be checked again from the home screen.
+If the check fails, the user's selection stays in place. Each 64 KB automatic
+traffic check on a regular server
 is recorded as a `check` event in [connection telemetry](connection-telemetry.md)
 when the user allows it; a failure only when the phone's own network works.
 Before connecting, the app asks for the [live node load](#live-node-load). The

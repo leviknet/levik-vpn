@@ -18,6 +18,7 @@ internal class XrayConfigBuilder(
     private val clock: Clock = Clock.systemUTC(),
     private val geminiAppRouting: GeminiAppRouting = GeminiAppRouting(),
     private val appAdBlock: AppAdBlockRouting = AppAdBlockRouting.OFF,
+    private val trafficProbe: SmartRouteProbeConfig.Candidate? = null,
 ) {
     fun buildRelayProxy(
         profile: PreparedTunnelProfile,
@@ -267,6 +268,7 @@ internal class XrayConfigBuilder(
             })
         }
 
+        val privateProbe = trafficProbe?.takeIf { isBlockedOnly }
         val config = buildJsonObject {
             put("log", buildJsonObject {
                 put("loglevel", "none")
@@ -310,6 +312,12 @@ internal class XrayConfigBuilder(
                         })
                     })
                 })
+                if (privateProbe != null) add(buildJsonObject {
+                    put("tag", TRAFFIC_PROBE_IN)
+                    put("listen", "${privateProbe.path},0600")
+                    put("protocol", "http")
+                    put("settings", buildJsonObject {})
+                })
             })
             put("outbounds", JsonArray(
                 orderedServers.map(TunnelServer::outbound) + additionalOutbounds
@@ -326,6 +334,13 @@ internal class XrayConfigBuilder(
                             add(JsonPrimitive(IPV6_DEFAULT_ROUTE))
                         })
                         put("outboundTag", BLOCK_TAG)
+                    })
+                    // This private check must use the selected exit even when unlisted
+                    // TUN destinations go direct. Relay profiles use their synthetic tag.
+                    if (privateProbe != null) add(buildJsonObject {
+                        put("type", "field")
+                        put("inboundTag", buildJsonArray { add(JsonPrimitive(TRAFFIC_PROBE_IN)) })
+                        put("outboundTag", selected.tag)
                     })
                     if (externalRoute) {
                         add(buildJsonObject {
@@ -767,6 +782,7 @@ internal class XrayConfigBuilder(
         private const val SECONDARY_DNS_IP = "8.8.8.8"
         private const val TUN_FD_ENV = "xray.tun.fd"
         private const val TUN_INBOUND_TAG = "levik-tun-in"
+        private const val TRAFFIC_PROBE_IN = "levik-traffic-probe-in"
         private const val DIRECT_TAG = "levik-direct"
         private const val BLOCK_TAG = "levik-block"
         private const val FRAGMENT_TAG = "levik-fragment"

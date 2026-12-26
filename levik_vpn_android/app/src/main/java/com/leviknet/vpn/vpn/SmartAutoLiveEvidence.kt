@@ -7,8 +7,8 @@ internal class SmartAutoLiveEvidence(initial: Map<String, SmartRouteMeasurement>
     private data class Entry(val routeId: String?, val bandwidth: SmartRouteMeasurement? = null, val bandwidthAt: Long? = null, val proofAt: Long? = null)
     private val entries = (initial.keys + routes.keys).associateWith { id ->
         val value = initial[id]
-        Entry(routes[id]?.id, value?.takeIf { it.hasBandwidth }, nowMs.takeIf { value?.hasBandwidth == true },
-            nowMs.takeIf { value?.hasBandwidth == true || (value?.screeningMbps ?: 0.0) > 0.0 })
+        // Ranking measurements can survive a reconnect. Only this live core can prove traffic.
+        Entry(routes[id]?.id, value?.takeIf { it.hasBandwidth }, nowMs.takeIf { value?.hasBandwidth == true })
     }.toMutableMap()
 
     @Synchronized fun refresh(routes: Map<String, SmartRouteResource>): Set<String> {

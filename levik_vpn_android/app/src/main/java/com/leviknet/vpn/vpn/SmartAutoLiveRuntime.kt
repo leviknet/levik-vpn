@@ -36,7 +36,7 @@ internal class SmartAutoLiveRuntime(
     private val metered: () -> Boolean = { false },
     private val interactive: StateFlow<Boolean> = MutableStateFlow(true),
     private val probeTargets: () -> List<String> = { emptyList() },
-    private val onDataVerified: () -> Unit = {},
+    private val onDataVerified: (String) -> Unit = {},
     private val onRoutePoolUnreachable: () -> Unit = {},
     private val refreshLoad: suspend () -> Unit,
     private val readTraffic: suspend (ServiceRouteControl?) -> SmartAutoTrafficCounters?,
@@ -146,7 +146,7 @@ internal class SmartAutoLiveRuntime(
             if (!verified) { evidence.failed(current); dataFailed += current; forgetSuccess(current); return false }
             evidence.verified(current, System.currentTimeMillis())
             AppLogger.i(TAG, "Current route verified: 65536 bytes through VPN")
-            onDataVerified()
+            onDataVerified(current)
         }
         dataFailed.remove(current)
         // One large response proves current traffic, but cannot promote a startup winner

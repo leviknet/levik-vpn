@@ -2342,8 +2342,7 @@ private fun HomeScreen(
                     state.vpn.internetCheck == InternetCheck.OFFLINE)) {
                 Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (!BuildConfig.IS_PLAY_DISTRIBUTION) ConnectionRepair(state.vpn, state.automaticServer, onRepair, onServers)
-                    if (state.routingPreset != RoutingPreset.BLOCKED_ONLY &&
-                        (check == InternetCheck.UNKNOWN || check == InternetCheck.OFFLINE || check == InternetCheck.BLOCKED)) {
+                    if (check == InternetCheck.UNKNOWN || check == InternetCheck.OFFLINE || check == InternetCheck.BLOCKED) {
                         TextButton(onClick = onRecheckInternet) { Text(stringResource(R.string.internet_retry)) }
                     }
                     TextButton(onClick = onRunDiagnostics, enabled = !state.runningDiagnostics) {

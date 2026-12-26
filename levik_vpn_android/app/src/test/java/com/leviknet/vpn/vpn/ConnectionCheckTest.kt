@@ -12,6 +12,45 @@ import org.junit.Test
 class ConnectionCheckTest {
     private val connected = VpnSnapshot(state = VpnConnectionState.CONNECTED, serverId = "current")
 
+    @Test fun smartAutoPublishesAnAcknowledgedDownloadForTheExactNewMain() {
+        val switching = connected.checked(InternetCheck.BLOCKED).copy(
+            serverId = "new", hotSwitch = HotSwitchSnapshot(HotSwitchPhase.PREPARING, "new", "New"),
+        )
+        assertEquals(InternetCheck.CHECKING, switching.connectionCheck())
+        val applied = switching.verifiedAutomaticSwitch("new", saved = true)
+        assertEquals(InternetCheck.VERIFIED, applied.connectionCheck())
+        assertNull(applied.hotSwitch)
+        assertNull(applied.trafficBlockedServerId)
+        val unsaved = switching.verifiedAutomaticSwitch("new", saved = false)
+        assertEquals(InternetCheck.VERIFIED, unsaved.connectionCheck())
+        assertEquals(false, unsaved.hotSwitch?.preferenceSaved)
+    }
+
+    @Test fun staleFailedOrUncertainSwitchCannotVerifyAnotherConnection() {
+        val pending = connected.copy(hotSwitch = HotSwitchSnapshot(HotSwitchPhase.PREPARING, "current"))
+        for (invalid in listOf(
+            pending.copy(serverId = "previous"),
+            pending.copy(hotSwitch = null),
+            pending.copy(hotSwitch = HotSwitchSnapshot(HotSwitchPhase.PREPARING, "other")),
+            pending.copy(hotSwitch = HotSwitchSnapshot(HotSwitchPhase.FAILED, "current")),
+            pending.copy(state = VpnConnectionState.RECONNECTING),
+            pending.copy(mainSelectionCertain = false),
+            pending.copy(repair = RepairState.TESTING),
+        )) assertEquals(invalid, invalid.verifiedAutomaticSwitch("current", saved = true))
+    }
+
+    @Test fun delayedAndroidVpnRegistrationIsRetriedLocallyAndBounded() = runTest {
+        var reads = 0
+        assertEquals("vpn", awaitVpnNetwork { if (++reads == 4) "vpn" else null })
+        assertEquals(4, reads)
+        reads = 0
+        assertNull(awaitVpnNetwork<String> { reads++; null })
+        assertEquals(6, reads)
+        reads = 0
+        assertEquals("ready", awaitVpnNetwork { reads++; "ready" })
+        assertEquals(1, reads)
+    }
+
     @Test fun queuedSelectionNeverRestartsAfterOffOrSwitchesAcrossARepair() {
         val start = connected.copy(ownerGeneration = 11L, ownerActive = true, subscriptionId = "access", routeRevision = 42L)
         fun allowed(next: VpnSnapshot) = next.permitsMeasuredSwitch(start.ownerGeneration, start.routeRevision)
