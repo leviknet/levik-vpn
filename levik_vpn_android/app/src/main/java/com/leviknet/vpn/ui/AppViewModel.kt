@@ -1381,7 +1381,27 @@ class AppViewModel(
         viewModelScope.launch {
             mutableState.update { it.copy(purchaseLoading = true, message = null) }
             try {
-                val order = repository.createOrder(request)
+                val state = mutableState.value
+                val catalog = requireNotNull(state.purchaseCatalog)
+                val method = catalog.paymentMethods.first { it.id == request.paymentMethodId && it.supported }
+                val subscription = state.account?.subscriptions?.firstOrNull { it.uuid == request.subscriptionId }
+                val expected = if (method.fixedTotal) {
+                    val base = when (request.kind) {
+                        "personal_ip", "personal_renew" -> subscription?.personalIp?.priceRub
+                        "slot_addon", CreateOrderRequest.TRAFFIC_ADDON -> catalog.addons
+                            .firstOrNull { it.enabled && it.id == (request.addonId ?: request.kind) }
+                            ?.priceFor(subscription?.tariffId)
+                        else -> catalog.tariffs.firstOrNull { it.id == request.tariffId }
+                            ?.periods?.firstOrNull { it.months == request.months }?.amountRub
+                    }
+                    val discount = if (request.kind == "access_purchase" ||
+                        (request.kind == "access_renewal" && subscription?.actions?.chooseTariff == true)
+                    ) catalog.purchaseDiscountPercent else 0
+                    method.total(requireNotNull(base), discount)
+                } else null
+                val order = repository.createOrder(request.copy(expectedAmountRub = expected))
+                check(order.paymentMethodId == request.paymentMethodId)
+                if (expected != null) check(order.amountRub == expected)
                 val paymentUrl = requireNotNull(order.paymentUrl) { "Payment URL is unavailable" }
                 if (request.country != null) {
                     check(order.kind == request.kind && order.paymentMethodId == request.paymentMethodId)

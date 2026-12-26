@@ -67,7 +67,7 @@ internal fun SubscriptionManagementScreen(
     onContinueOrder: (Long) -> Unit,
     personalIpCard: @Composable (SubscriptionSummary) -> Unit = {},
 ) {
-    val paymentMethods = catalog?.paymentMethods.orEmpty()
+    val paymentMethods = catalog?.paymentMethods.orEmpty().filter { it.supported }
     var paymentMethodId by remember(catalog) {
         mutableStateOf(paymentMethods.firstOrNull()?.id.orEmpty())
     }
@@ -182,6 +182,13 @@ internal fun SubscriptionManagementScreen(
             else -> item {
                 LevikGroup {
                     Column(Modifier.selectableGroup()) {
+                        if (selectedPaymentMethod?.fixedTotal == true) {
+                            Text(
+                                stringResource(R.string.payment_single),
+                                modifier = Modifier.padding(16.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                         paymentMethods.forEachIndexed { index, method ->
                             if (index > 0) ProfileDivider()
                             PaymentMethodRow(
@@ -215,7 +222,10 @@ internal fun SubscriptionManagementScreen(
                 TariffPurchaseCard(
                     tariff = tariff,
                     subscription = subscription,
-                    paymentMethodId = selectedPaymentMethod?.id.orEmpty(),
+                    paymentMethod = selectedPaymentMethod,
+                    discountPercent = if (subscription == null || subscription.actions.chooseTariff) {
+                        catalog?.purchaseDiscountPercent ?: 0
+                    } else 0,
                     loading = loading,
                     onPurchase = onPurchase,
                 )
@@ -252,6 +262,8 @@ private fun ManagedSubscriptionCard(
     onPurchase: (String, String?, String?, Int?, String) -> Unit,
 ) {
     val tariff = catalog?.tariffs?.firstOrNull { it.id == subscription.tariffId }
+    val method = catalog?.paymentMethods?.firstOrNull { it.id == paymentMethodId && it.supported }
+    val slot = catalog?.addons?.firstOrNull { it.id == "slot_addon" && it.enabled }
     var renewalMonths by remember(subscription.uuid, tariff) {
         mutableIntStateOf(tariff?.periods?.firstOrNull()?.months ?: 0)
     }
@@ -299,7 +311,7 @@ private fun ManagedSubscriptionCard(
                                     text = stringResource(
                                         R.string.subscription_management_period_price,
                                         period.title,
-                                        period.amountRub,
+                                        method?.total(period.amountRub) ?: period.amountRub,
                                     ),
                                 )
                             },
@@ -326,13 +338,18 @@ private fun ManagedSubscriptionCard(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.subscription_management_renew))
+                    val period = tariff.periods.find { it.months == renewalMonths }
+                    Text(
+                        if (period != null && method?.fixedTotal == true) {
+                            stringResource(R.string.subscription_management_renew_for, method.total(period.amountRub))
+                        } else stringResource(R.string.subscription_management_renew),
+                    )
                 }
             }
 
             if (subscription.actions.slotAddon || subscription.actions.trafficAddon) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (subscription.actions.slotAddon) {
+                    if (subscription.actions.slotAddon && (method?.fixedTotal != true || slot != null)) {
                         OutlinedButton(
                             onClick = {
                                 onPurchase(
@@ -351,14 +368,19 @@ private fun ManagedSubscriptionCard(
                                 modifier = Modifier.size(17.dp),
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.subscription_buy_slots_btn))
+                            val label = stringResource(R.string.subscription_buy_slots_btn)
+                            Text(
+                                if (slot != null && method?.fixedTotal == true) {
+                                    stringResource(R.string.subscription_management_period_price, label, method.total(slot.priceFor(subscription.tariffId)))
+                                } else label,
+                            )
                         }
                     }
                     if (subscription.actions.trafficAddon) {
                         val packs = catalog?.addons.orEmpty().filter {
                             it.enabled && it.trafficDeltaBytes > 0 && CreateOrderRequest.isTrafficPack(it.id)
                         }
-                        val choices = packs.ifEmpty { listOf(null) }
+                        val choices = if (method?.fixedTotal == true) packs else packs.ifEmpty { listOf(null) }
                         choices.forEach { pack ->
                             OutlinedButton(
                                 onClick = {
@@ -385,7 +407,7 @@ private fun ManagedSubscriptionCard(
                                         stringResource(
                                             R.string.subscription_buy_traffic_pack_btn,
                                             formatBytes(pack.trafficDeltaBytes),
-                                            pack.amountRub,
+                                            method?.total(pack.amountRub) ?: pack.amountRub,
                                         )
                                     },
                                 )
@@ -413,10 +435,13 @@ internal fun checkoutSubscription(
 private fun TariffPurchaseCard(
     tariff: CatalogTariff,
     subscription: SubscriptionSummary?,
-    paymentMethodId: String,
+    paymentMethod: CatalogPaymentMethod?,
+    discountPercent: Int,
     loading: Boolean,
     onPurchase: (String, String?, String?, Int?, String) -> Unit,
 ) {
+    val paymentMethodId = paymentMethod?.id.orEmpty()
+    fun price(amount: Int) = paymentMethod?.total(amount, discountPercent) ?: amount
     var months by remember(tariff.id) { mutableIntStateOf(tariff.periods.first().months) }
     val selectedPeriod = tariff.periods.firstOrNull { it.months == months }
 
@@ -465,7 +490,7 @@ private fun TariffPurchaseCard(
                                 stringResource(
                                     R.string.subscription_management_period_price,
                                     period.title,
-                                    period.amountRub,
+                                    price(period.amountRub),
                                 ),
                             )
                         },
@@ -499,7 +524,7 @@ private fun TariffPurchaseCard(
                             subscription.actions.chooseTariff -> R.string.subscription_management_pay_for
                             else -> R.string.subscription_management_renew_for
                         }
-                        stringResource(label, it.amountRub)
+                        stringResource(label, price(it.amountRub))
                     } ?: stringResource(R.string.purchase_continue),
                     textAlign = TextAlign.Center,
                 )
@@ -536,7 +561,7 @@ internal fun PaymentMethodRow(
             if (method.feePercent > 0.0) {
                 Text(
                     text = stringResource(
-                        R.string.subscription_management_payment_fee,
+                        if (method.fixedTotal) R.string.payment_included else R.string.subscription_management_payment_fee,
                         method.feePercent,
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

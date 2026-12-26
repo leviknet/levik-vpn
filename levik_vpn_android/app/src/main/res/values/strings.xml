@@ -178,6 +178,8 @@
     <string name="subscription_management_buy_for">Buy for ₽%1$d</string>
     <string name="subscription_management_pay_for">Continue to payment · ₽%1$d</string>
     <string name="subscription_management_renew_for">Renew · ₽%1$d</string>
+    <string name="payment_single">One-time payment. This will not enable auto-renewal.</string>
+    <string name="payment_included">Included in the total · %1$.1f%%</string>
     <string name="subscription_management_payment_fee">Fee %1$.1f%%</string>
     <string name="subscription_management_amount">₽%1$s</string>
     <string name="subscription_management_continue_payment">Continue payment</string>

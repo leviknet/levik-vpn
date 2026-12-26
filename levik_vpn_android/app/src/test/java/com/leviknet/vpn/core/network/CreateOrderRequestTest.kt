@@ -16,6 +16,23 @@ class CreateOrderRequestTest {
     }
 
     @Test
+    fun `fixed totals apply discounts before the customer share and round up once`() {
+        val backup = CatalogPaymentMethod("sbp_backup", "Запасной", 4.0, true)
+        val card = CatalogPaymentMethod("card", "Карта", 0.0, true)
+        assertTrue(backup.supported && card.supported)
+        assertEquals(100, card.total(100))
+        assertEquals(104, backup.total(100))
+        assertEquals(84, backup.total(100, 20))
+        assertEquals(363, backup.total(349))
+        assertEquals(4523, backup.total(4349))
+        val addon = CatalogAddon("slot_addon", "Слот", true, 49, 1, 0, 59)
+        assertEquals(62, backup.total(addon.priceFor("family")))
+        assertEquals(51, backup.total(addon.priceFor("regular")))
+        val request = CreateOrderRequest("slot_addon", "sub", paymentMethodId = backup.id, expectedAmountRub = 51)
+        assertTrue(json.encodeToString(CreateOrderRequest.serializer(), request).contains("\"expectedAmountRub\":51"))
+    }
+
+    @Test
     fun `an extra traffic pack is sent as a traffic order with its id`() {
         val request = CreateOrderRequest.of("traffic_addon_50", "sub", null, null, "sbp")
         assertEquals(
@@ -57,7 +74,7 @@ class CreateOrderRequestTest {
             actions = SubscriptionActions(true, false, false, false, false),
         )
         val target = checkoutSubscription("regular", listOf(owned))
-        for (method in listOf("sbp", "crypto")) {
+        for (method in listOf("sbp", "card", "sbp_backup", "crypto")) {
             val request = CreateOrderRequest.of("access_renewal", target?.uuid, "regular", 1, method)
             assertEquals(
                 """{"kind":"access_renewal","subscriptionId":"owned","tariffId":"regular","months":1,"paymentMethodId":"$method"}""",

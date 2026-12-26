@@ -178,6 +178,8 @@
     <string name="subscription_management_buy_for">Купить за %1$d ₽</string>
     <string name="subscription_management_pay_for">Перейти к оплате · %1$d ₽</string>
     <string name="subscription_management_renew_for">Продлить · %1$d ₽</string>
+    <string name="payment_single">Разовая оплата. Автопродление не подключается.</string>
+    <string name="payment_included">Уже включено в итоговую цену · %1$.1f%%</string>
     <string name="subscription_management_payment_fee">Комиссия %1$.1f%%</string>
     <string name="subscription_management_amount">%1$s ₽</string>
     <string name="subscription_management_continue_payment">Продолжить оплату</string>

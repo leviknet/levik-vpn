@@ -261,6 +261,7 @@ data class CatalogResponse(
     val paymentMethods: List<CatalogPaymentMethod>,
     val addons: List<CatalogAddon> = emptyList(),
     val accountRequiredForNewPurchase: Boolean = false,
+    val purchaseDiscountPercent: Int = 0,
 )
 
 @Serializable
@@ -286,7 +287,21 @@ data class CatalogPaymentMethod(
     val id: String,
     val title: String,
     val feePercent: Double,
-)
+    val fixedTotal: Boolean = false,
+) {
+    val supported get() = id in supportedIds && feePercent in 0.0..100.0 &&
+        (!fixedTotal || feePercent == feePercent.toInt().toDouble())
+
+    fun total(baseRub: Int, discountPercent: Int = 0): Int {
+        if (!fixedTotal) return baseRub
+        val discounted = (baseRub - baseRub.toLong() * discountPercent.coerceIn(0, 100) / 100).coerceAtLeast(1)
+        return ((discounted * (100 + feePercent.toInt()) + 99) / 100).toInt()
+    }
+
+    companion object {
+        val supportedIds = setOf("sbp", "card", "sbp_backup", "crypto")
+    }
+}
 
 @Serializable
 data class CatalogAddon(
@@ -296,7 +311,10 @@ data class CatalogAddon(
     val amountRub: Int,
     val deviceDelta: Int,
     val trafficDeltaBytes: Long,
-)
+    val multiAmountRub: Int? = null,
+) {
+    fun priceFor(tariff: String?): Int = if (tariff == "multi" || tariff == "family") multiAmountRub ?: amountRub else amountRub
+}
 
 @Serializable
 data class CreateOrderRequest(
@@ -308,6 +326,7 @@ data class CreateOrderRequest(
     /** An extra traffic pack such as `traffic_addon_50`; omitted for the base pack. */
     val addonId: String? = null,
     val country: String? = null,
+    val expectedAmountRub: Int? = null,
 ) {
     companion object {
         const val TRAFFIC_ADDON = "traffic_addon"

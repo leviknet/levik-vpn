@@ -66,7 +66,7 @@ internal fun PersonalIpCard(
     val direct = BuildConfig.EXTERNAL_PURCHASES_ENABLED
     if (ip.state !in setOf("available", "waiting", "active", "suspended")) return
     if (ip.state == "available" && (!direct || !ip.canBuy) && !ip.refundPending) return
-    val options = methods.filter { it.id == "sbp" || it.id == "crypto" }
+    val options = methods.filter { it.supported }
     val id = subscription.uuid
     var expanded by rememberSaveable(id, ip.state, ip.refundPending) { mutableStateOf(false) }
     var picking by rememberSaveable(id, ip.state) { mutableStateOf(false) }
@@ -150,7 +150,7 @@ internal fun PersonalIpCard(
                         onClick = { expanded = true; picking = ip.canBuy && region == null; onLoadMethods() },
                         enabled = !loading, modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(stringResource(if (ip.canRenew) R.string.pip_renew_price else R.string.pip_buy, ip.priceRub))
+                        Text(stringResource(if (ip.canRenew) R.string.pip_renew_price else R.string.pip_buy, payment?.total(ip.priceRub) ?: ip.priceRub))
                     }
                 } else {
                     ProfileDivider()
@@ -187,7 +187,7 @@ internal fun PersonalIpCard(
                                 onPurchase(id, region, payment.id)
                             }
                         },
-                    ) { Text(stringResource(R.string.pip_checkout, ip.priceRub)) }
+                    ) { Text(stringResource(R.string.pip_checkout, payment?.total(ip.priceRub) ?: ip.priceRub)) }
                     TextButton(onClick = { expanded = false }, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.cancel))
                     }

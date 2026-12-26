@@ -28,7 +28,7 @@ data class PersonalIp(
     val canRenew get() = state == "active" && !address.isNullOrBlank() && country in supported && !refundPending && priceRub > 0
 
     fun order(subscriptionId: String, region: String, method: String): CreateOrderRequest? {
-        if (subscriptionId.isBlank() || method !in setOf("sbp", "crypto")) return null
+        if (subscriptionId.isBlank() || method !in CatalogPaymentMethod.supportedIds) return null
         val kind = when {
             canBuy && region in regions -> "personal_ip"
             canRenew && region == country -> "personal_renew"
