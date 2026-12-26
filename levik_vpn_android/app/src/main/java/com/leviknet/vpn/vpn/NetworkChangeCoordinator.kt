@@ -9,18 +9,25 @@ internal fun <T> networkHandoverTarget(selected: T?, preferred: T?, returningToR
 /** Check the actual binding even when Android delivered no network callback or traffic. */
 internal class NetworkBindingCheck<T : Any>(
     private val isUsable: (T) -> Boolean,
-    private val hasNetwork: () -> Boolean,
+    private val preferred: (T?) -> T?,
 ) {
     private var lastCheckMs: Long? = null
+    private var lastScanMs: Long? = null
 
     @Synchronized
     fun needsRecovery(nowMs: Long, current: T?, bound: T?, waking: Boolean): Boolean {
         // Traffic stats can tick every second. A screen-on or Doze exit must not wait.
         if (!waking && lastCheckMs?.let { nowMs - it < 5_000L } == true) return false
         lastCheckMs = nowMs
-        // After losing all networks the old core stays up as a traffic barrier.
-        // Wait for a replacement instead of repeatedly tearing down the offline session.
-        return if (current == null) hasNetwork() else current != bound || !isUsable(current)
+        if (current != null && current != bound) return true
+        // Most ticks need a single local capability lookup, not a scan of all radios.
+        if (!waking && current != null && lastScanMs?.let { nowMs - it < 30_000L } == true) {
+            return !isUsable(current)
+        }
+        lastScanMs = nowMs
+        // A live cellular binding can outlast the callback that announced validated Wi-Fi.
+        // With no coverage the old core may stay bound as a traffic barrier.
+        return preferred(current) != current
     }
 }
 

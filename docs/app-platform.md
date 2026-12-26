@@ -318,16 +318,19 @@ busy below 0.75, crowded above.
 
 #### Allowlists
 
-While connected on mobile data or to a mobile server, the Android app probes
-the physical network for allowlists: four domestic and five foreign sites,
-each with its own 6-second deadline, so one that hangs never spoils the
-answer. A foreign site counts only after 32 KB of its body arrive
-uncompressed: Beeline lets a handshake and a tiny answer through under
-allowlists and stalls the transfer after a few kilobytes. The foreign sites
-(Cloudflare, Fastly, OVH, GitHub, Wikipedia) have no caches inside Russian
-operators. Allowlists are on when at least two domestic sites answer and at
-most one foreign site delivers; the internet is open only when most foreign
-sites (three of five) deliver; anything else is unknown and changes nothing.
+Android checks for allowlists on the physical cellular network. Each site has
+a six-second deadline. A foreign site must deliver the configured amount of
+uncompressed data (32 KB by default). A majority of successful foreign
+downloads proves open internet, so routine checks cancel outstanding attempts
+and skip domestic requests. Anonymous map reports still use the full set.
+
+A possible restriction requires failed connections, stalled reads or
+deadlines on a majority of foreign sites, at most one successful foreign
+download, and responses from at least half the domestic sites (at least two).
+DNS, TLS and HTTP errors or short pages alone are inconclusive. Before
+showing a new warning or switching to a mobile server, the detector checks
+again six seconds later on the same network. A network change or an
+inconclusive result clears the warning.
 The sites are not fixed: allowlists differ by region and operator, so the app
 uses a signed probe catalog (`GET /api/mobile/v1/allowlist-probes`, ECDSA P-256,
 refreshed every 6 hours, also through the LTE CDN path). It picks the set of its
@@ -337,14 +340,13 @@ missing, expired or fails verification, and refuses catalogs whose foreign
 sites would count under 16 KB. Each map report also measures up to four other
 sites on the side, which never change the answer, and sends every probe's
 outcome with the report, so the server learns which sites open under allowlists
-where. It probes on every network change, then every 30 seconds, every 2 minutes after
+where. One loop runs on a cellular connection, initially every 30 seconds, every 2 minutes after
 two equal answers, and every 5 minutes after two more (2 minutes at most on a
 mobile server, whose traffic is limited). A changed answer, a new network, a
 failing health check or a tunnel that looks frozen starts over at 30 seconds.
-On Wi-Fi with a regular server the app does not probe at all, since
-allowlists change nothing there. Two probes in a row, the second 6 seconds
-after the first, move
-the connection to a mobile server, whether the server was chosen in Auto mode
+With the screen off and a known answer, the loop waits at least 15 minutes
+unless the screen wakes or the tunnel struggles. Wi-Fi skips these probes.
+Confirmed restrictions move the connection to a mobile server, whether the server was chosen in Auto mode
 or by hand. A regular server the user picks by hand while allowlists are on
 stays until the network changes or allowlists end. A regular server that
 carries no traffic on mobile data under allowlists is not held against its
@@ -391,7 +393,11 @@ stays on cellular unless the app has a pending return to a regular server, or
 cellular disappears. Repeated network callbacks do not postpone the same
 pending allowlist probe. A handover rechecks the preferred physical network
 after server ranking, so disappearing Wi-Fi cannot move the session back to a
-regular server on restricted cellular.
+regular server on restricted cellular. During a coverage gap Android keeps
+the VPN interface and foreground service while waiting for a replacement
+network. The existing traffic sampler checks the binding at most every five
+seconds and reviews available networks every 30 seconds. Screen-on and Doze
+exit trigger an immediate review. These checks use local system state.
 
 OFF cancels preparation, permission waits, native relay handshakes and queued
 reconnects. Native VK/Yandex control reads check cancellation at every socket
@@ -644,10 +650,11 @@ not answer. The verdicts, first match wins:
 1. No network: open network settings. A Wi-Fi sign-in page: open Wi-Fi settings.
 2. Neither Levik nor any service answers: the internet is down without the
    VPN, the server is broken with it (best server).
-3. The VPN fails to connect, or is connected and nothing opens: whitelists on
-   a mobile network (choose a "Mobile network" server), the server is down or
-   under maintenance (best server), a protocol works better on this operator
-   (best server), otherwise the server is unreachable (best server).
+3. If the VPN fails to connect or nothing opens, Android requires both a
+   regional report and a current local cellular confirmation before recommending
+   a "Mobile network" server for allowlists. Otherwise it checks for downtime,
+   maintenance or a better protocol on the operator's network and recommends
+   the best available server.
 4. A failing service is down everywhere: not the VPN, nothing to do.
 5. Without the VPN: a failing service restricted in Russia, failing on the
    operator or failing for no known reason asks to connect; nothing failing

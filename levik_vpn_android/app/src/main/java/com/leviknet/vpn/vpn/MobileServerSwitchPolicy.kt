@@ -72,7 +72,10 @@ internal class MobileServerSwitchPolicy(
         }
         val cooldownElapsed = lastDecisionAtMs == Long.MIN_VALUE ||
             nowMs - lastDecisionAtMs >= cooldownMs
-        if (confirmations < requiredConfirmations || !cooldownElapsed) {
+        // ACTIVE already requires two independent rounds in WhitelistDetector, including
+        // for the UI and startup. Only the return to a regular server needs a second open round.
+        val needed = if (next == MobileServerSwitchDecision.TO_MOBILE) 1 else requiredConfirmations
+        if (confirmations < needed || !cooldownElapsed) {
             return MobileServerSwitchDecision.NONE
         }
         lastDecisionAtMs = nowMs
@@ -83,12 +86,17 @@ internal class MobileServerSwitchPolicy(
     /** A switch waits for its confirmation: the next probe should come soon. */
     fun hasPendingCandidate(): Boolean = candidate != MobileServerSwitchDecision.NONE
 
+    /** A probe cannot trigger a switch during cooldown. Avoid another radio burst every six seconds. */
+    fun confirmationDelayMs(nowMs: Long, minimumMs: Long): Long =
+        if (lastDecisionAtMs == Long.MIN_VALUE) minimumMs
+        else maxOf(minimumMs, cooldownMs - (nowMs - lastDecisionAtMs))
+
     fun reset() {
         lastDecisionAtMs = Long.MIN_VALUE
         resetCandidate()
     }
 
-    private fun resetCandidate() {
+    fun resetCandidate() {
         candidate = MobileServerSwitchDecision.NONE
         candidateNetwork = null
         confirmations = 0

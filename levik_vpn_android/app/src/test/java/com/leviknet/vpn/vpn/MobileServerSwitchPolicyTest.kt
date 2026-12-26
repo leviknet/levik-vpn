@@ -25,16 +25,12 @@ class MobileServerSwitchPolicyTest {
     }
 
     @Test
-    fun `switches regular server only after two active cellular confirmations`() {
+    fun `confirmed cellular restriction does not require a third probe`() {
         val policy = MobileServerSwitchPolicy(requiredConfirmations = 2, cooldownMs = 0)
 
         assertEquals(
-            MobileServerSwitchDecision.NONE,
-            policy.evaluate(true, false, true, WhitelistMode.ACTIVE, "cell", 1),
-        )
-        assertEquals(
             MobileServerSwitchDecision.TO_MOBILE,
-            policy.evaluate(true, false, true, WhitelistMode.ACTIVE, "cell", 2),
+            policy.evaluate(true, false, true, WhitelistMode.ACTIVE, "cell", 1),
         )
     }
 
@@ -50,6 +46,21 @@ class MobileServerSwitchPolicyTest {
             MobileServerSwitchDecision.NONE,
             policy.evaluate(true, false, true, WhitelistMode.UNKNOWN, "cell", 2),
         )
+    }
+
+    @Test
+    fun `a pending return waits out cooldown and an unknown round resets its evidence`() {
+        val policy = MobileServerSwitchPolicy()
+        assertEquals(MobileServerSwitchDecision.TO_MOBILE,
+            policy.evaluate(true, false, true, WhitelistMode.ACTIVE, "cell", 1000))
+        assertEquals(MobileServerSwitchDecision.NONE,
+            policy.evaluate(true, true, true, WhitelistMode.INACTIVE, "cell", 9000))
+        assertEquals(82_000L, policy.confirmationDelayMs(9000, 6000))
+        policy.evaluate(true, true, true, WhitelistMode.UNKNOWN, "cell", 91000)
+        assertTrue(!policy.hasPendingCandidate())
+        assertEquals(MobileServerSwitchDecision.NONE,
+            policy.evaluate(true, true, true, WhitelistMode.INACTIVE, "cell", 92000))
+        assertEquals(6_000L, policy.confirmationDelayMs(92000, 6000))
     }
 
     @Test
@@ -101,7 +112,8 @@ class MobileServerSwitchPolicyTest {
             policy.evaluate(false, false, true, WhitelistMode.ACTIVE, "cell", 1, userOverride = true),
         )
         assertTrue(!policy.hasPendingCandidate())
-        policy.evaluate(true, false, true, WhitelistMode.ACTIVE, "cell", 2)
-        assertTrue(policy.hasPendingCandidate())
+        assertEquals(MobileServerSwitchDecision.TO_MOBILE,
+            policy.evaluate(true, false, true, WhitelistMode.ACTIVE, "cell", 2))
+        assertTrue(!policy.hasPendingCandidate())
     }
 }

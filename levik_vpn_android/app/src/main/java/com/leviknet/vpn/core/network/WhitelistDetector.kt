@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.SystemClock
 import com.leviknet.vpn.core.logger.AppLogger
 import java.io.IOException
@@ -21,8 +22,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -77,6 +80,17 @@ internal data class WhitelistProbeResult(
     val id: String,
     val domestic: Boolean,
     val reachable: Boolean,
+    val transferFailed: Boolean = !reachable,
+)
+
+internal fun WhitelistProbeDiagnostic.asEvidence() = WhitelistProbeResult(
+    id = id,
+    domestic = domestic,
+    reachable = reachable && (!domestic || (httpStatus ?: 0) < 500),
+    // A redirect, a small page, a certificate error or a DNS failure alone tells us
+    // nothing about whether the operator stopped the transfer.
+    transferFailed = outcome == WhitelistProbeOutcome.CONNECT ||
+        outcome == WhitelistProbeOutcome.READ || outcome == WhitelistProbeOutcome.DEADLINE,
 )
 
 internal fun whitelistProbeFailureOutcome(error: Exception, readingBody: Boolean): WhitelistProbeOutcome {
@@ -119,9 +133,62 @@ internal fun classifyWhitelistMode(results: List<WhitelistProbeResult>): Whiteli
     val externalReachable = external.count(WhitelistProbeResult::reachable)
     return when {
         externalReachable * 2 > external.size -> WhitelistMode.INACTIVE
-        domesticReachable >= 2 && externalReachable <= 1 -> WhitelistMode.ACTIVE
+        domesticReachable >= 2 && domesticReachable * 2 >= domestic.size && externalReachable <= 1 &&
+            external.count(WhitelistProbeResult::transferFailed) * 2 > external.size -> WhitelistMode.ACTIVE
         else -> WhitelistMode.UNKNOWN
     }
+}
+
+internal data class WhitelistRound(val mode: WhitelistMode, val probes: List<WhitelistProbeDiagnostic>)
+
+/** A normal connection often proves open internet before any domestic probes are necessary.
+ * The opt-in map always measures the complete set, including its non-voting candidates. */
+internal suspend fun measureWhitelistRound(
+    decisive: List<AllowlistProbe>,
+    extra: List<AllowlistProbe>,
+    fullReport: Boolean,
+    probe: suspend (AllowlistProbe, Boolean) -> WhitelistProbeDiagnostic,
+): WhitelistRound = coroutineScope {
+    val foreign = decisive.filterNot { it.domestic }
+    val domestic = decisive.filter { it.domestic }
+    val results = if (fullReport) {
+        (decisive.map { async { probe(it, false) } } + extra.map { async { probe(it, true) } }).awaitAll()
+    } else {
+        val answers = Channel<WhitelistProbeDiagnostic>(foreign.size)
+        val attempts = foreign.map { site -> async { answers.send(probe(site, false)) } }
+        val received = mutableListOf<WhitelistProbeDiagnostic>()
+        var successes = 0
+        repeat(foreign.size) {
+            val answer = answers.receive()
+            received += answer
+            if (answer.reachable) successes++
+            if (foreign.size >= 4 && domestic.size >= 3 && successes * 2 > foreign.size) {
+                attempts.forEach { it.cancel() }
+                return@coroutineScope WhitelistRound(WhitelistMode.INACTIVE, received)
+            }
+        }
+        if (successes > 1 || received.count { it.asEvidence().transferFailed } * 2 <= foreign.size) {
+            return@coroutineScope WhitelistRound(WhitelistMode.UNKNOWN, received)
+        }
+        received + domestic.map { async { probe(it, false) } }.awaitAll()
+    }
+    val mode = classifyWhitelistMode(results.filterNot { it.candidate }.map { it.asEvidence() })
+    WhitelistRound(mode, results)
+}
+
+/** A single bad round while the radio is moving between networks must never become a warning. */
+internal suspend fun confirmedWhitelistRound(
+    alreadyActive: Boolean,
+    stillCurrent: () -> Boolean,
+    measure: suspend () -> WhitelistRound,
+): WhitelistRound {
+    val first = measure()
+    if (!stillCurrent()) return WhitelistRound(WhitelistMode.UNKNOWN, emptyList())
+    if (first.mode != WhitelistMode.ACTIVE || alreadyActive) return first
+    delay(6_000L)
+    if (!stillCurrent()) return WhitelistRound(WhitelistMode.UNKNOWN, emptyList())
+    val second = measure()
+    return if (stillCurrent()) second else WhitelistRound(WhitelistMode.UNKNOWN, emptyList())
 }
 
 /**
@@ -140,26 +207,34 @@ class WhitelistDetector(
     private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private data class CachedObservation(val network: Network, val set: String, val timeMs: Long, val mode: WhitelistMode)
 
-    @Volatile
-    private var cachedObservation: CachedObservation? = null
+    private val cachedObservation = AtomicReference<CachedObservation?>()
+
+    /** The same SIM can keep its Network handle while Wi-Fi briefly takes over. */
+    internal fun onNetworkChanged(network: Network?) {
+        val previous = cachedObservation.get() ?: return
+        if (previous.network != network) cachedObservation.compareAndSet(previous, null)
+    }
 
     internal fun cachedMode(network: Network): WhitelistMode {
+        nonMobileMode(network)?.let { return it }
         val probeCatalog = catalog()
         val set = "${probeCatalog.sequence}:${probeCatalog.setNameFor(scopeOf(network))}"
-        return cachedObservation?.takeIf {
+        return cachedObservation.get()?.takeIf {
             it.network == network && it.set == set && SystemClock.elapsedRealtime() - it.timeMs < CACHE_TTL_MS
         }?.mode ?: WhitelistMode.UNKNOWN
     }
 
     suspend fun detect(forceRefresh: Boolean = false): WhitelistMode {
         val network = directNetwork() ?: return WhitelistMode.UNKNOWN
-        return detect(network, forceRefresh = forceRefresh)
+        val mode = detect(network, forceRefresh = forceRefresh)
+        return if (network == directNetwork()) mode else WhitelistMode.UNKNOWN
     }
 
     suspend fun detect(
         network: Network,
         forceRefresh: Boolean,
-    ): WhitelistMode = measure(network, forceRefresh, scopeOf(network), candidates = 0).mode
+    ): WhitelistMode = nonMobileMode(network)
+        ?: measure(network, forceRefresh, scopeOf(network), candidates = 0).mode
 
     /**
      * A fresh measurement with [scope] (from the map's region token) plus a few candidate
@@ -182,24 +257,30 @@ class WhitelistDetector(
         val now = SystemClock.elapsedRealtime()
         val probeCatalog = catalog()
         val set = "${probeCatalog.sequence}:${probeCatalog.setNameFor(scope)}"
-        if (!forceRefresh) {
-            cachedObservation?.takeIf { it.network == network && it.set == set && now - it.timeMs < CACHE_TTL_MS }
-                ?.let { return@withLock WhitelistDetectionDiagnostic(it.mode, 0L, emptyList()) }
+        fun current() = directNetwork() == network && nonMobileMode(network) == null
+        if (!current()) return@withLock WhitelistDetectionDiagnostic(WhitelistMode.UNKNOWN, 0L, emptyList())
+        val previous = cachedObservation.get()?.takeIf { it.network == network && it.set == set }
+        if (candidates == 0 && previous != null) {
+            val ttl = if (forceRefresh || previous.mode == WhitelistMode.UNKNOWN) BURST_TTL_MS else CACHE_TTL_MS
+            if (now - previous.timeMs < ttl) {
+                return@withLock WhitelistDetectionDiagnostic(previous.mode, 0L, emptyList())
+            }
         }
         val decisive = probeCatalog.probesFor(scope)
         val extra = probeCatalog.candidatesFor(scope, minOf(MAX_CANDIDATES, candidates - decisive.size))
 
-        // Every probe has its own deadline, so a slow one never discards the others' answers.
-        val probes = coroutineScope {
-            decisive.map { probe -> async { reachable(network, probe, candidate = false) } } +
-                extra.map { probe -> async { reachable(network, probe, candidate = true) } }
-        }.awaitAll()
-        val mode = classifyWhitelistMode(
-            probes.filterNot(WhitelistProbeDiagnostic::candidate).map { WhitelistProbeResult(it.id, it.domestic, it.reachable) },
-        )
+        val (mode, probes) = confirmedWhitelistRound(
+            alreadyActive = previous?.mode == WhitelistMode.ACTIVE && now - previous.timeMs < CACHE_TTL_MS,
+            stillCurrent = ::current,
+        ) {
+            measureWhitelistRound(decisive, extra, fullReport = candidates > 0) { site, candidate ->
+                reachable(network, site, candidate)
+            }
+        }
         currentCoroutineContext().ensureActive()
 
-        cachedObservation = mode.takeUnless { it == WhitelistMode.UNKNOWN }?.let { CachedObservation(network, set, now, it) }
+        if (probes.isEmpty()) return@withLock WhitelistDetectionDiagnostic(WhitelistMode.UNKNOWN, 0L, emptyList())
+        cachedObservation.set(CachedObservation(network, set, SystemClock.elapsedRealtime(), mode))
         val diagnostic = WhitelistDetectionDiagnostic(
             mode = mode,
             elapsedMs = (SystemClock.elapsedRealtime() - now).coerceAtLeast(0L),
@@ -258,6 +339,24 @@ class WhitelistDetector(
         connectivityManager.getNetworkCapabilities(network)
             ?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
 
+    /** Only cellular data can trigger the operator warning. Never probe a captive portal. */
+    private fun nonMobileMode(network: Network): WhitelistMode? {
+        val caps = connectivityManager.getNetworkCapabilities(network) ?: return WhitelistMode.UNKNOWN
+        return when {
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)) ||
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) -> WhitelistMode.UNKNOWN
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> null
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) -> WhitelistMode.INACTIVE
+            else -> WhitelistMode.UNKNOWN
+        }
+    }
+
     /**
      * Under allowlists a foreign address can hang in DNS or in connect past the socket
      * timeouts, and a blocking call ignores coroutine cancellation. The probe runs on its
@@ -310,7 +409,7 @@ class WhitelistDetector(
                 val buffer = ByteArray(8 * 1024)
                 var total = 0
                 while (total < probe.minBytes) {
-                    val count = input.read(buffer)
+                    val count = input.read(buffer, 0, minOf(buffer.size, probe.minBytes - total))
                     if (count < 0) break
                     total += count
                     progress.receivedBytes.set(total)
@@ -357,6 +456,7 @@ class WhitelistDetector(
         private const val SOCKET_TIMEOUT_MS = 4_000
         private const val PROBE_DEADLINE_MS = 6_000L
         private const val CACHE_TTL_MS = 60_000L
+        private const val BURST_TTL_MS = 5_000L
         /** A map report carries at most this many probe outcomes (server limit 16). */
         internal const val MAX_REPORTED_PROBES = 16
         private const val MAX_CANDIDATES = 4

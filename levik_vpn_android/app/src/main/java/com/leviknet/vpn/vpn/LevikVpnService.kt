@@ -118,6 +118,7 @@ class LevikVpnService : VpnService() {
     private val connectionMutex = Mutex()
     private data class NetworkChangeTarget(val network: Network?, val dns: String?, val returnToRegular: Boolean)
     private val networkChanges = NetworkChangeCoordinator<NetworkChangeTarget>()
+    private val networkEvents = Channel<Long>(Channel.CONFLATED)
     @Volatile private var connectingServer: TunnelServer? = null
     @Volatile private var handoverServer: TunnelServer? = null
     // Kept across superseding handovers; a cancelled old attempt must not remove the traffic barrier.
@@ -144,10 +145,18 @@ class LevikVpnService : VpnService() {
             handleLost = ::onNetworkLost,
         )
     }
-    private val networkBindingCheck = NetworkBindingCheck<Network>(
-        isUsable = { networkMonitor.isUsable(it) },
-        hasNetwork = { networkMonitor.activeNetwork() != null },
-    )
+    private val networkBindingCheck = NetworkBindingCheck<Network>(isUsable = { networkMonitor.isUsable(it) }) { current ->
+        // Ask for a validation-loss check once even if the corresponding callback was missed.
+        // The handover itself still applies the live tunnel's hysteresis and carrier policy.
+        val preferred = networkMonitor.activeNetwork(
+            current = current,
+            currentHealthy = validationLossCheckedNetwork == current && effectiveCurrentNetworkHealthy(),
+        )
+        if (preferred != null && preferred != current && current != null &&
+            currentServer?.networkRequirement == TunnelNetworkRequirement.CELLULAR_ALLOWLIST &&
+            !shouldReturnToRegularNetwork(preferred) && networkMonitor.isUsable(current)
+        ) current else preferred
+    }
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var currentEngineRequest: TunnelEngineRequest? = null
@@ -199,10 +208,7 @@ class LevikVpnService : VpnService() {
     private var yandexRefreshJob: Job? = null
     @Volatile private var connectionJob: Job? = null
     private var pauseJob: Job? = null
-    private var mobileAutomationJob: Job? = null
-    private var mobileNetworkEvaluationJob: Job? = null
-    private val mobileEvaluationLock = Any()
-    @Volatile private var mobileEvaluationNetwork: Network? = null
+    @Volatile private var mobileAutomationJob: Job? = null
     @Volatile
     private var pendingRegularNetwork: Network? = null
     private var trafficCheckJob: Job? = null
@@ -224,9 +230,6 @@ class LevikVpnService : VpnService() {
     private var allowlistOverride = false
     @Volatile
     private var lastWhitelistMode = WhitelistMode.UNKNOWN
-    /** The last probe's answer, unknown included; it paces the next probe. */
-    @Volatile
-    private var lastProbeMode = WhitelistMode.UNKNOWN
 
     /** The mobile server left when allowlists seemed to end, and on which network: the way back. */
     private var allowlistOffSource: Pair<String, Network>? = null
@@ -610,6 +613,20 @@ class LevikVpnService : VpnService() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         startDeviceWakeObserver()
+        // ConnectivityManager delivers capabilities and links in bursts. Read a fresh
+        // snapshot off the callback thread and coalesce updates while one is being handled.
+        serviceScope.launch {
+            for (generation in networkEvents) {
+                if (!serviceCommands.permitsAutomaticConnection(generation)) continue
+                try {
+                    handleUnderlyingNetworkChange()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: RuntimeException) {
+                    AppLogger.w(LOG_TAG, "Network update failed: ${error.javaClass.simpleName}")
+                }
+            }
+        }
     }
 
     private fun startDeviceWakeObserver() {
@@ -629,8 +646,9 @@ class LevikVpnService : VpnService() {
                 }
                 try {
                     for (ignored in wakeEvents) {
-                        if (destroyed.get() || !coreRunning || sharingGuest != null) continue
+                        if (destroyed.get() || sharingGuest != null) continue
                         recoverLostNetwork(waking = true)
+                        if (!coreRunning || currentNetwork == null || networkChanges.isExecuting()) continue
                         runCatching { currentEngine?.onDeviceWake(coreOwner, currentPreparedSession) }
                         smartAutoNativeProbes.forEach { probe -> runCatching { probe.onDeviceWake() } }
                     }
@@ -753,7 +771,6 @@ class LevikVpnService : VpnService() {
                 // OFF wins over a reconnect in flight: it holds the connection lock the stop waits
                 // for, and the probes and checks below would otherwise start another attempt.
                 reconnectJob?.cancel()
-                mobileNetworkEvaluationJob?.cancel()
                 mobileAutomationJob?.cancel()
                 autoHealingJob?.cancel()
                 trafficCheckJob?.cancel()
@@ -954,10 +971,8 @@ class LevikVpnService : VpnService() {
             yandexRefreshJob = null
             relayEntitlementWatchdogJob?.cancel()
             mobileAutomationJob?.cancel()
-            mobileNetworkEvaluationJob?.cancel()
             deviceWakeObserverJob?.cancel()
             deviceWakeObserverJob = null
-            clearMobileEvaluationNetwork()
             networkMonitor.stop(releaseCellular = false)
             underlyingNetwork.set(null)
             detachNativeLocked()
@@ -1158,11 +1173,9 @@ class LevikVpnService : VpnService() {
         val attemptCause = if (fallbackAttempt != null) AttemptCause.FAILOVER else nextAttemptCause
         nextAttemptCause = AttemptCause.RECONNECT
         val progress = AttemptProgress(AttemptStage.PROFILE, "profile_missing")
-        VpnStateStore.set(
-            coreOwner,
-            VpnSnapshot(state = VpnConnectionState.CONNECTING),
-        )
-        showForeground(VpnConnectionState.CONNECTING, null)
+        val startingState = if (handoverTun.get() != null) VpnConnectionState.RECONNECTING else VpnConnectionState.CONNECTING
+        VpnStateStore.set(coreOwner, VpnSnapshot(state = startingState))
+        showForeground(startingState, null)
 
         try {
             checkDisclosureConsent()
@@ -1250,6 +1263,7 @@ class LevikVpnService : VpnService() {
                     throw NetworkSetupException("No usable underlying network")
                 }
             currentNetwork = network
+            container.whitelistDetector.onNetworkChanged(network)
             currentNetworkHealthy = true
             validationLossCheckedNetwork = null
             lastValidationLossWakeAtMs = 0L
@@ -1661,11 +1675,11 @@ class LevikVpnService : VpnService() {
                 startStats()
                 startAutoHealing()
                 startSmartAutoLive(network, generation, initialRound = true)
-                startMobileServerAutomation()
                 startRelayEntitlementWatchdog(selected, prepared)
                 connectionExpiryDeadline?.let(::scheduleProfileExpiry)
                 admittedYandexAuth = selected.yandexConfig?.bootstrap?.providerAuth
                 startYandexRefresh(prepared)
+                lastWhitelistMode = container.whitelistDetector.cachedMode(network)
                 VpnStateStore.set(
                     coreOwner,
                     VpnSnapshot(
@@ -1676,10 +1690,12 @@ class LevikVpnService : VpnService() {
                         serverName = selectedName,
                         serverCountryCode = selected.countryCode,
                         effectiveRoutingProfile = routingProfile,
+                        whitelistMode = lastWhitelistMode,
                         hotSwitchServerIds = availableHotSwitchIds(),
                         serviceRouteFingerprint = profile.serviceRoutes?.fingerprint,
                     ),
                 )
+                startMobileServerAutomation()
                 startTrafficCheck(selected, network)
                 showForeground(VpnConnectionState.CONNECTED, selectedName)
                 true
@@ -1707,10 +1723,17 @@ class LevikVpnService : VpnService() {
             throw error
         } catch (error: Throwable) {
             val failedNetwork = currentNetwork ?: networkMonitor.activeNetwork()
+            val lostDuringHandover = handoverTun.get() != null && connectingServer != null &&
+                (error is NetworkSetupException || error is java.io.IOException) &&
+                !networkMonitor.isUsable(currentNetwork)
             preserveHandoverBarrier()
             stopCoreAndTun()
             coroutineContext.ensureActive()
             if (!serviceCommands.permitsConnection(generation)) return@connection
+            if (lostDuringHandover) {
+                waitForReplacementNetwork(generation)
+                return@connection
+            }
             AppLogger.e(LOG_TAG, "VPN startup failed", error)
             val (failedStage, failedCode) = progress.failure(error)
             telemetry.record { it.attemptFailed(failedStage, failedCode) }
@@ -1846,15 +1869,26 @@ class LevikVpnService : VpnService() {
         if (stopService) clearSharing()
         cancelPauseResumeAlarm()
         lockdownActive = false
-        if (!preserveError) {
+        if (preserveNetworkMonitoring) {
+            // Rebuilding a tunnel is part of the same foreground VPN session. Retain the
+            // previous interface (also when leaving a cellular relay) until its replacement.
+            retainHandoverTun()
+            VpnStateStore.update(coreOwner) {
+                it.copy(state = VpnConnectionState.RECONNECTING, whitelistMode = WhitelistMode.UNKNOWN)
+                    .checked(InternetCheck.UNKNOWN)
+            }
+            showForeground(VpnConnectionState.RECONNECTING, currentServerName)
+        } else if (!preserveError) {
             VpnStateStore.update(coreOwner) { state ->
                 state.copy(state = VpnConnectionState.STOPPING, failure = null)
             }
         }
         reconnectJob?.cancel()
         reconnectJob = null
-        statsJob?.cancel()
-        statsJob = null
+        if (!preserveNetworkMonitoring) {
+            statsJob?.cancel()
+            statsJob = null
+        }
         profileExpiryJob?.cancel()
         profileExpiryJob = null
         activeProfileDeadline = null
@@ -1867,9 +1901,6 @@ class LevikVpnService : VpnService() {
         relayEntitlementWatchdogJob = null
         mobileAutomationJob?.cancel()
         mobileAutomationJob = null
-        mobileNetworkEvaluationJob?.cancel()
-        mobileNetworkEvaluationJob = null
-        clearMobileEvaluationNetwork()
         trafficCheckJob?.cancel()
         trafficCheckJob = null
         if (!preserveNetworkMonitoring) networkMonitor.stop(releaseCellular = false)
@@ -1879,6 +1910,7 @@ class LevikVpnService : VpnService() {
             runCatching { handoverTun.getAndSet(null)?.close() }
         }
         runCatching { container.trafficHistoryStore.flush() }
+        if (preserveNetworkMonitoring) return@withLock
         // onStartCommand and this final decision must run on the same thread: an old OFF
         // must neither remove a newer foreground notification nor stop a newer ON request.
         withContext(Dispatchers.Main.immediate) {
@@ -1896,10 +1928,25 @@ class LevikVpnService : VpnService() {
     /** A newly established TUN supersedes the previous Android interface even before publication. */
     private fun preserveHandoverBarrier() {
         if (handoverTun.get() == null || serviceCommands.connectionGeneration == null || destroyed.get()) return
+        retainHandoverTun()
+    }
+
+    private fun retainHandoverTun() {
         tunInterface?.let { tun ->
             handoverTun.getAndSet(tun)?.takeIf { it !== tun }?.let { runCatching { it.close() } }
             tunInterface = null
         }
+    }
+
+    /** A second radio loss during startup is recoverable. Keep the listener, TUN and stats
+     * fallback alive without starting a reconnect loop or holding a wake lock while offline. */
+    private fun waitForReplacementNetwork(generation: Long) {
+        container.whitelistDetector.onNetworkChanged(null)
+        VpnStateStore.update(coreOwner) {
+            it.copy(state = VpnConnectionState.RECONNECTING, whitelistMode = WhitelistMode.UNKNOWN)
+                .checked(InternetCheck.OFFLINE)
+        }
+        if (networkMonitor.activeNetwork() != null) networkEvents.trySend(generation)
     }
 
     private fun stopCoreAndTun() {
@@ -2238,11 +2285,8 @@ class LevikVpnService : VpnService() {
                     currentSubscriptionId != target.subscriptionId || currentServer?.id != target.serverId ||
                     currentServer?.let(::protocolDisabled) == true
                 ) return@launch
-                val tun = tunInterface ?: return@launch
+                if (tunInterface == null) return@launch
                 if (!hotSwitchReconnectTargetExists(container.repository.tunnelProfile.value, target.subscriptionId, target.serverId)) return@launch
-                // Keep the previous TUN as a traffic barrier while the new Xray policy starts.
-                handoverTun.getAndSet(tun)?.takeIf { it !== tun }?.let { runCatching { it.close() } }
-                tunInterface = null
             }
             stopConnection(stopService = false, preserveNetworkMonitoring = true)
             coroutineContext.ensureActive()
@@ -2524,33 +2568,27 @@ class LevikVpnService : VpnService() {
         if (violation != null) throw TunnelNetworkRequirementException(violation)
     }
 
-    /** Allowlists move both an automatic and a hand-picked server, docs/app-platform.md "Allowlists". */
+    /** One probe loop per live cellular connection. Capability callbacks only change the binding. */
     private fun startMobileServerAutomation() {
         mobileAutomationJob?.cancel()
-        clearMobileEvaluationNetwork()
+        allowlistProbeWake.tryReceive()
+        val network = currentNetwork ?: return
+        if (currentServer?.engine == TunnelEngineKind.LEVIK_GAME || !networkMonitor.isCellular(network)) return
         allowlistProbeSchedule.reset()
         mobileAutomationJob = serviceScope.launch {
-            delay(MOBILE_AUTOMATION_INITIAL_DELAY_MS)
-            while (coreRunning) {
-                val network = networkMonitor.activeNetwork(current = currentNetwork, currentHealthy = effectiveCurrentNetworkHealthy())
-                val probeNeeded = allowlistProbeNeeded(network)
-                val waitMs = if (probeNeeded) {
-                    evaluateMobileServerPolicy(network)
-                    // A switch waiting for its confirmation should not wait minutes.
-                    if (mobileSwitchPolicy.hasPendingCandidate()) {
-                        MOBILE_CONFIRM_INTERVAL_MS
-                    } else {
-                        allowlistProbeSchedule.next(lastProbeMode, currentServer?.isMobileServer() == true)
-                    }
-                } else {
-                    // Wi-Fi on a regular server: allowlists change nothing there; a new network wakes the loop.
-                    MOBILE_IDLE_INTERVAL_MS
+            awaitDelayOrWake(MOBILE_AUTOMATION_INITIAL_DELAY_MS, allowlistProbeWake)
+            while (isActive && coreRunning && currentNetwork == network && coreBoundNetwork == network) {
+                evaluateMobileServerPolicy(network)
+                if (mobileSwitchPolicy.hasPendingCandidate()) {
+                    // A burst of health checks must not count the same cached answer twice.
+                    delay(mobileSwitchPolicy.confirmationDelayMs(SystemClock.elapsedRealtime(), MOBILE_CONFIRM_INTERVAL_MS))
+                    allowlistProbeWake.tryReceive()
+                    continue
                 }
-                val screenOffSteady = !container.powerState.interactive.value &&
-                    (!probeNeeded || (!mobileSwitchPolicy.hasPendingCandidate() && lastProbeMode != WhitelistMode.UNKNOWN))
-                val effectiveWaitMs = if (screenOffSteady) maxOf(waitMs, MOBILE_SCREEN_OFF_INTERVAL_MS) else waitMs
+                val waitMs = allowlistProbeSchedule.next(lastWhitelistMode, currentServer?.isMobileServer() == true)
+                val screenOffSteady = !container.powerState.interactive.value && lastWhitelistMode != WhitelistMode.UNKNOWN
                 awaitDelayOrWake(
-                    timeoutMs = effectiveWaitMs,
+                    timeoutMs = if (screenOffSteady) maxOf(waitMs, MOBILE_SCREEN_OFF_INTERVAL_MS) else waitMs,
                     wake = allowlistProbeWake,
                     interactive = container.powerState.interactive,
                     waitForInteractive = screenOffSteady,
@@ -2559,73 +2597,21 @@ class LevikVpnService : VpnService() {
         }
     }
 
-    /** Allowlists move a connection only on mobile data, or back from a mobile server. */
-    private fun allowlistProbeNeeded(network: Network?): Boolean =
-        network != null && (networkMonitor.isCellular(network) || currentServer?.isMobileServer() == true)
-
-    /** The tunnel struggles: probe for allowlists now and at the short interval again. */
     private fun wakeAllowlistProbe() {
+        if (mobileAutomationJob?.isActive != true) return
         allowlistProbeSchedule.reset()
         allowlistProbeWake.trySend(Unit)
     }
 
-    private fun clearMobileEvaluationNetwork(expected: Network? = null) {
-        synchronized(mobileEvaluationLock) {
-            if (expected == null || mobileEvaluationNetwork == expected) {
-                mobileEvaluationNetwork = null
-            }
-        }
-    }
-
-    private fun scheduleMobilePolicyEvaluation() {
-        if (!coreRunning || serviceCommands.isStopping || serviceCommands.connectionGeneration == null) return
-        // A retained cellular request emits callbacks too. Always evaluate the preferred network,
-        // and do not let repeated LinkProperties/capability updates re-trigger probes on the same network.
-        val network = networkMonitor.activeNetwork(
-            current = currentNetwork,
-            currentHealthy = effectiveCurrentNetworkHealthy(),
-        ) ?: return
-        val shouldSchedule = synchronized(mobileEvaluationLock) {
-            if (!allowlistProbeNeeded(network)) {
-                mobileEvaluationNetwork = null
-                false
-            } else if (mobileEvaluationNetwork == network) {
-                false
-            } else {
-                mobileEvaluationNetwork = network
-                true
-            }
-        }
-        if (!shouldSchedule) return
-        // A new network: probe it at the short interval again and wake the automation loop
-        // out of any Wi-Fi idle sleep so confirmation 2/2 does not wait minutes.
-        wakeAllowlistProbe()
-        mobileNetworkEvaluationJob?.cancel()
-        mobileNetworkEvaluationJob = serviceScope.launch {
-            var completedProbe = false
-            try {
-                delay(MOBILE_NETWORK_DEBOUNCE_MS)
-                completedProbe = evaluateMobileServerPolicy(network)
-            } finally {
-                if (!completedProbe) {
-                    clearMobileEvaluationNetwork(expected = network)
-                }
-            }
-        }
-    }
-
-    private suspend fun evaluateMobileServerPolicy(candidateNetwork: Network?): Boolean =
+    private suspend fun evaluateMobileServerPolicy(network: Network) =
         mobileEvaluationMutex.withLock {
-            val generation = serviceCommands.connectionGeneration ?: return@withLock false
-            if (VpnStateStore.state.value.repair == RepairState.TESTING) return@withLock false
-            val network = candidateNetwork ?: return@withLock false
-            val server = connectionMutex.withLock {
-                currentServer?.takeIf {
-                    serviceCommands.permitsAutomaticConnection(generation) && pendingRegularNetwork == null &&
-                        coreRunning && !lockdownActive &&
-                        it.engine != TunnelEngineKind.LEVIK_GAME
-                }
-            } ?: return@withLock false
+            val generation = serviceCommands.connectionGeneration ?: return@withLock
+            val lease = coreLease
+            fun current() = serviceCommands.permitsAutomaticConnection(generation) && pendingRegularNetwork == null &&
+                coreRunning && !lockdownActive && coreLease == lease && currentNetwork == network &&
+                coreBoundNetwork == network && !networkChanges.hasPendingHandover() &&
+                VpnStateStore.state.value.repair != RepairState.TESTING
+            val server = connectionMutex.withLock { currentServer?.takeIf { current() } } ?: return@withLock
 
             val probed = try {
                 container.whitelistDetector.detect(network, forceRefresh = true)
@@ -2636,15 +2622,17 @@ class LevikVpnService : VpnService() {
             }
             // Leaving the mobile server already failed on this network: one "open" answer is not enough.
             val mode = if (probed == WhitelistMode.INACTIVE && allowlistHeld(network)) WhitelistMode.UNKNOWN else probed
-            if (!serviceCommands.permitsAutomaticConnection(generation) ||
+            if (!current() || currentServer !== server ||
                 networkMonitor.activeNetwork(current = currentNetwork, currentHealthy = effectiveCurrentNetworkHealthy()) != network
-            ) return@withLock true
-            lastProbeMode = mode
+            ) return@withLock
+            lastWhitelistMode = mode
             VpnStateStore.update(coreOwner) { snapshot ->
                 snapshot.copy(whitelistMode = mode)
             }
-            if (mode == WhitelistMode.UNKNOWN) return@withLock true
-            lastWhitelistMode = mode
+            if (mode == WhitelistMode.UNKNOWN) {
+                mobileSwitchPolicy.resetCandidate()
+                return@withLock
+            }
             // Allowlists went off: the next time they come on, they move the user again.
             if (mode == WhitelistMode.INACTIVE) allowlistOverride = false
 
@@ -2659,10 +2647,9 @@ class LevikVpnService : VpnService() {
                 returnPending = returnServerId != null,
                 userOverride = allowlistOverride,
             )
-            if (decision == MobileServerSwitchDecision.NONE) return@withLock true
-            if (networkMonitor.activeNetwork(current = currentNetwork, currentHealthy = effectiveCurrentNetworkHealthy()) != network) return@withLock true
+            if (decision == MobileServerSwitchDecision.NONE) return@withLock
 
-            val profile = runCatching { readPreparedProfile() }.getOrNull() ?: return@withLock true
+            val profile = runCatching { readPreparedProfile() }.getOrNull() ?: return@withLock
             val target = when (decision) {
                 MobileServerSwitchDecision.TO_MOBILE -> {
                     allowlistLadder.reset()
@@ -2670,46 +2657,44 @@ class LevikVpnService : VpnService() {
                 }
                 MobileServerSwitchDecision.TO_REGULAR -> returnTarget(profile, returnServerId, network)
                 MobileServerSwitchDecision.NONE -> null
-            } ?: return@withLock true
-            val accepted = connectionMutex.withLock {
-                serviceCommands.permitsAutomaticConnection(generation) && pendingRegularNetwork == null &&
-                    coreRunning && currentServer?.id == server.id && VpnStateStore.state.value.repair != RepairState.TESTING
+            } ?: return@withLock
+            connectionMutex.withLock switch@{
+                if (!current() || currentServer !== server ||
+                    networkMonitor.activeNetwork(current = network, currentHealthy = effectiveCurrentNetworkHealthy()) != network
+                ) return@switch
+                if (server.isMobileServer()) {
+                    allowlistLadder.reset()
+                } else {
+                    container.secureStore.put(SecureFileStore.LAST_REGULAR_SERVER, server.id.encodeToByteArray())
+                    // Where the user returns when allowlists end, whether Auto chose it or they did.
+                    container.secureStore.put(SecureFileStore.ALLOWLIST_RETURN_SERVER, server.id.encodeToByteArray())
+                }
+                container.secureStore.put(
+                    SecureFileStore.SELECTED_SERVER,
+                    target.id.encodeToByteArray(),
+                )
+                automaticRollbackServerId = server.id
+                automaticTargetServerId = target.id
+                allowlistOffSource = if (decision == MobileServerSwitchDecision.TO_REGULAR) server.id to network else null
+                val reason = if (decision == MobileServerSwitchDecision.TO_MOBILE) {
+                    SmartSwitchReason.ALLOWLIST_ON
+                } else {
+                    SmartSwitchReason.ALLOWLIST_OFF
+                }
+                container.appPlatform.smartAuto.reportSwitch(
+                    SmartSwitch(server.id, server.smartProtocol(), target.id, target.smartProtocol(), reason),
+                )
+                AppLogger.i(
+                    LOG_TAG,
+                    "Carrier policy changed; automatically switching server class",
+                )
+                nextAttemptCause = AttemptCause.NETWORK_CHANGE
+                connectionJob?.cancel()
+                connectionJob = serviceScope.launch {
+                    stopConnection(stopService = false, preserveNetworkMonitoring = true)
+                    if (serviceCommands.permitsAutomaticConnection(generation)) connect()
+                }
             }
-            if (!accepted) return@withLock true
-
-            if (server.isMobileServer()) {
-                allowlistLadder.reset()
-            } else {
-                container.secureStore.put(SecureFileStore.LAST_REGULAR_SERVER, server.id.encodeToByteArray())
-                // Where the user returns when allowlists end, whether Auto chose it or they did.
-                container.secureStore.put(SecureFileStore.ALLOWLIST_RETURN_SERVER, server.id.encodeToByteArray())
-            }
-            container.secureStore.put(
-                SecureFileStore.SELECTED_SERVER,
-                target.id.encodeToByteArray(),
-            )
-            automaticRollbackServerId = server.id
-            automaticTargetServerId = target.id
-            allowlistOffSource = if (decision == MobileServerSwitchDecision.TO_REGULAR) server.id to network else null
-            val reason = if (decision == MobileServerSwitchDecision.TO_MOBILE) {
-                SmartSwitchReason.ALLOWLIST_ON
-            } else {
-                SmartSwitchReason.ALLOWLIST_OFF
-            }
-            container.appPlatform.smartAuto.reportSwitch(
-                SmartSwitch(server.id, server.smartProtocol(), target.id, target.smartProtocol(), reason),
-            )
-            AppLogger.i(
-                LOG_TAG,
-                "Carrier policy changed; automatically switching server class",
-            )
-            nextAttemptCause = AttemptCause.NETWORK_CHANGE
-            connectionJob?.cancel()
-            connectionJob = serviceScope.launch {
-                stopConnection(stopService = false)
-                connect()
-            }
-            true
         }
 
     private fun allowlistHeld(network: Network): Boolean =
@@ -2727,19 +2712,20 @@ class LevikVpnService : VpnService() {
         val source = runCatching { readPreparedProfile() }.getOrNull()?.servers
             ?.firstOrNull { it.id == sourceId && it.isMobileServer() } ?: return false
         val accepted = connectionMutex.withLock {
-            coreRunning && currentServer?.id == current.id
+            coreRunning && currentServer === current && currentNetwork == network && coreBoundNetwork == network &&
+                !networkChanges.hasPendingHandover()
         }
         if (!accepted) return false
         allowlistHold = network to SystemClock.elapsedRealtime() + ALLOWLIST_HOLD_MS
-        lastWhitelistMode = WhitelistMode.ACTIVE
+        lastWhitelistMode = WhitelistMode.UNKNOWN
         pendingAutoFallback = null
         container.secureStore.put(SecureFileStore.ALLOWLIST_RETURN_SERVER, current.id.encodeToByteArray())
         container.secureStore.put(SecureFileStore.SELECTED_SERVER, source.id.encodeToByteArray())
         container.appPlatform.smartAuto.reportSwitch(
-            SmartSwitch(current.id, current.smartProtocol(), source.id, source.smartProtocol(), SmartSwitchReason.ALLOWLIST_ON),
+            SmartSwitch(current.id, current.smartProtocol(), source.id, source.smartProtocol(), SmartSwitchReason.PROTOCOL_FAILED),
         )
         AppLogger.w(LOG_TAG, "Allowlists: the regular server carries nothing on this mobile network; back to the mobile server")
-        VpnStateStore.update(coreOwner) { it.copy(whitelistMode = WhitelistMode.ACTIVE) }
+        VpnStateStore.update(coreOwner) { it.copy(whitelistMode = WhitelistMode.UNKNOWN) }
         nextAttemptCause = AttemptCause.NETWORK_CHANGE
         connectionJob?.cancel()
         connectionJob = serviceScope.launch {
@@ -2828,7 +2814,8 @@ class LevikVpnService : VpnService() {
         container.secureStore.put(SecureFileStore.SELECTED_SERVER, target.id.encodeToByteArray())
         automaticTargetServerId = target.id
         container.appPlatform.smartAuto.reportSwitch(
-            SmartSwitch(failed.id, failed.smartProtocol(), target.id, target.smartProtocol(), SmartSwitchReason.ALLOWLIST_NEXT),
+            SmartSwitch(failed.id, failed.smartProtocol(), target.id, target.smartProtocol(),
+                if (lastWhitelistMode == WhitelistMode.ACTIVE) SmartSwitchReason.ALLOWLIST_NEXT else SmartSwitchReason.PROTOCOL_FAILED),
         )
         AppLogger.i(LOG_TAG, "Allowlists: ${failed.smartProtocol()} server carries nothing; trying ${target.smartProtocol()}")
         telemetry.record { it.recovery(RecoveryAction.FAILOVER) }
@@ -2849,10 +2836,10 @@ class LevikVpnService : VpnService() {
         if (destroyed.get() || sharingGuest != null) return
         // Capability updates repeat this callback; only a newly usable network is an event.
         if (telemetryNetworks.add(network)) {
-            telemetry.record { it.network(networkType(network), NetworkState.AVAILABLE) }
+            val type = telemetryNetworkType(networkMonitor.reportedCapabilities(network))
+            telemetry.record { it.network(type, NetworkState.AVAILABLE) }
         }
-        scheduleMobilePolicyEvaluation()
-        handleUnderlyingNetworkChange()
+        serviceCommands.connectionGeneration?.let { networkEvents.trySend(it) }
     }
 
     private fun onNetworkLost(network: Network) {
@@ -2860,9 +2847,7 @@ class LevikVpnService : VpnService() {
         if (telemetryNetworks.remove(network)) {
             telemetry.record { it.network(NetworkType.UNKNOWN, NetworkState.LOST) }
         }
-        clearMobileEvaluationNetwork(expected = network)
-        scheduleMobilePolicyEvaluation()
-        handleUnderlyingNetworkChange()
+        serviceCommands.connectionGeneration?.let { networkEvents.trySend(it) }
     }
 
     private fun hasActiveTunnelHealthMonitor(): Boolean =
@@ -2879,7 +2864,7 @@ class LevikVpnService : VpnService() {
     private fun requestValidationLossHealthCheck(network: Network) {
         if (validationLossCheckedNetwork == network) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastValidationLossWakeAtMs < VALIDATION_LOSS_PROBE_COOLDOWN_MS) return
+        if (lastValidationLossWakeAtMs > 0L && now - lastValidationLossWakeAtMs < VALIDATION_LOSS_PROBE_COOLDOWN_MS) return
         validationLossCheckedNetwork = network
         lastValidationLossWakeAtMs = now
         smartAutoLiveRuntime?.checkSoon()
@@ -2899,7 +2884,8 @@ class LevikVpnService : VpnService() {
     }
 
     private fun canCheckNetworkBinding(): Boolean =
-        coreRunning && !lockdownActive && connectionJob?.isActive != true &&
+        (coreRunning || (handoverServer != null && VpnStateStore.state.value.state == VpnConnectionState.RECONNECTING)) &&
+            !lockdownActive && connectionJob?.isActive != true &&
             reconnectJob?.isActive != true && !networkChanges.hasPendingHandover()
 
     /** A lost Wi-Fi callback can leave an apparently connected VPN pinned to a dead network. */
@@ -2931,15 +2917,15 @@ class LevikVpnService : VpnService() {
         }
         val source = currentServer ?: connectingServer ?: handoverServer ?: return
         val activeCurrent = currentNetwork
-        if (activeCurrent != null && networkMonitor.isValidated(activeCurrent) &&
-            validationLossCheckedNetwork == activeCurrent
+        if (activeCurrent != null && validationLossCheckedNetwork == activeCurrent &&
+            networkMonitor.isValidated(activeCurrent)
         ) {
             validationLossCheckedNetwork = null
         }
         val healthy = effectiveCurrentNetworkHealthy()
         val preferred = networkMonitor.activeNetwork(current = activeCurrent, currentHealthy = healthy)
         val returningToRegular = preferred != null && shouldReturnToRegularNetwork(preferred)
-        val selected = networkMonitor.activeNetwork(
+        val selected = if (source.networkRequirement == TunnelNetworkRequirement.ANY) preferred else networkMonitor.activeNetwork(
             requirement = source.networkRequirement,
             current = activeCurrent,
             currentHealthy = healthy,
@@ -2951,6 +2937,21 @@ class LevikVpnService : VpnService() {
         if (!returningToRegular && selected == activeCurrent && selectedDns == currentBootstrapDnsServer &&
             (coreReadyOnCurrent || inFlightConnect)) {
             networkChanges.cancelPendingDebounce()
+            // A manually pinned relay may keep its cellular socket while the phone uses
+            // Wi-Fi. Its previous carrier verdict no longer describes the user's network.
+            if (coreReadyOnCurrent && activeCurrent != null && !inFlightConnect &&
+                source.networkRequirement == TunnelNetworkRequirement.CELLULAR_ALLOWLIST
+            ) {
+                if (preferred != activeCurrent) {
+                    mobileAutomationJob?.cancel()
+                    mobileSwitchPolicy.resetCandidate()
+                    lastWhitelistMode = WhitelistMode.UNKNOWN
+                    container.whitelistDetector.onNetworkChanged(preferred)
+                    VpnStateStore.update(coreOwner) { it.copy(whitelistMode = WhitelistMode.UNKNOWN) }
+                } else if (mobileAutomationJob?.isActive != true) {
+                    startMobileServerAutomation()
+                }
+            }
             if (coreReadyOnCurrent && healthy && activeCurrent != null &&
                 !networkMonitor.isValidated(activeCurrent) &&
                 networkMonitor.hasValidatedAlternative(source.networkRequirement, excluding = activeCurrent)
@@ -2988,7 +2989,8 @@ class LevikVpnService : VpnService() {
             val h = effectiveCurrentNetworkHealthy()
             val pref = networkMonitor.activeNetwork(current = cur, currentHealthy = h)
             if (pref != null && shouldReturnToRegularNetwork(pref)) return true
-            val sel = networkMonitor.activeNetwork(s.networkRequirement, current = cur, currentHealthy = h)
+            val sel = if (s.networkRequirement == TunnelNetworkRequirement.ANY) pref else
+                networkMonitor.activeNetwork(s.networkRequirement, current = cur, currentHealthy = h)
             val selDns = sel?.takeIf { serverUsesPhysicalBootstrapDns(s) }
                 ?.let { networkMonitor.bootstrapDnsServer(it, currentBootstrapDnsServer.takeIf { sel == cur }) }
             return !(sel == cur && selDns == currentBootstrapDnsServer && coreRunning && coreBoundNetwork == cur)
@@ -3023,7 +3025,6 @@ class LevikVpnService : VpnService() {
                     if (pendingRegularNetwork != preferredNetwork || connectionJob?.isActive != true) {
                         retireNetworkRuntime()
                         pendingRegularNetwork = preferredNetwork
-                        mobileNetworkEvaluationJob?.cancel()
                         mobileAutomationJob?.cancel()
                         smartLadder.reset()
                         allowlistLadder.reset()
@@ -3032,7 +3033,8 @@ class LevikVpnService : VpnService() {
                         allowlistOffSource = null
                         allowlistHold = null
                         lastWhitelistMode = WhitelistMode.INACTIVE
-                        lastProbeMode = WhitelistMode.INACTIVE
+                        container.whitelistDetector.onNetworkChanged(preferredNetwork)
+                        VpnStateStore.update(coreOwner) { it.copy(whitelistMode = WhitelistMode.UNKNOWN) }
                         pendingAutoFallback = null
                         automaticRollbackServerId = null
                         automaticTargetServerId = null
@@ -3040,7 +3042,7 @@ class LevikVpnService : VpnService() {
                     }
                     return@withLock
                 }
-                val replacement = networkMonitor.activeNetwork(
+                val replacement = if (server.networkRequirement == TunnelNetworkRequirement.ANY) preferredNetwork else networkMonitor.activeNetwork(
                     requirement = server.networkRequirement,
                     current = lockedCurrent,
                     currentHealthy = lockedHealthy,
@@ -3070,14 +3072,23 @@ class LevikVpnService : VpnService() {
                     )
                     return@withLock
                 }
-                if (replacement != null && (tunInterface != null || handoverTun.get() != null) &&
-                    !setUnderlyingNetworks(arrayOf(replacement))) {
-                    AppLogger.w(LOG_TAG, "Android rejected VPN network change")
-                    return@withLock
+                if (tunInterface != null || handoverTun.get() != null) {
+                    val accepted = setUnderlyingNetworks(if (replacement == null) emptyArray() else arrayOf(replacement))
+                    if (!accepted && replacement != null) {
+                        AppLogger.w(LOG_TAG, "Android rejected VPN network change")
+                        return@withLock
+                    }
                 }
                 retireNetworkRuntime()
+                trafficCheckJob?.cancel()
+                mobileAutomationJob?.cancel()
+                autoHealingJob?.cancel()
                 currentNetwork = replacement
-                VpnStateStore.update(coreOwner) { it.checked(if (replacement == null) InternetCheck.OFFLINE else InternetCheck.UNKNOWN) }
+                container.whitelistDetector.onNetworkChanged(replacement)
+                VpnStateStore.update(coreOwner) {
+                    it.copy(state = VpnConnectionState.RECONNECTING, whitelistMode = WhitelistMode.UNKNOWN)
+                        .checked(if (replacement == null) InternetCheck.OFFLINE else InternetCheck.UNKNOWN)
+                }
                 currentBootstrapDnsServer = replacementDns
                 currentNetworkHealthy = true
                 validationLossCheckedNetwork = null
@@ -3098,7 +3109,9 @@ class LevikVpnService : VpnService() {
                             "validated=${networkMonitor.isValidated(replacement)}, dnsChanged=$dnsChanged)",
                     )
                     telemetry.record { it.network(networkType(replacement), NetworkState.CHANGED) }
-                    if (!coreRunning || currentEngineRequest == null ||
+                    // A live pool can contain native sidecars whose sockets belong to the
+                    // old network even after a manual selection. Rebuild them with the core.
+                    if (!coreRunning || currentEngineRequest == null || smartAutoNativeProbes.isNotEmpty() ||
                         container.settings.automaticServer.value && server.isSmartAutoCandidate()) {
                         reconnectMeasuredNetwork(generation, revision)
                         return@withLock
@@ -3111,7 +3124,7 @@ class LevikVpnService : VpnService() {
                     )
                     return@withLock
                 }
-                val otherNetwork = networkMonitor.activeNetwork()
+                val otherNetwork = preferredNetwork
                     ?.takeIf { server.networkRequirement != TunnelNetworkRequirement.ANY }
                 if (otherNetwork != null) {
                     leaveCellularOnlyServer(server, otherNetwork, revision)
@@ -3171,11 +3184,6 @@ class LevikVpnService : VpnService() {
                         networkMonitor.activeNetwork(source.networkRequirement, current = physical, currentHealthy = true) != physical
                     ) return@launch
                 }
-                tunInterface?.let { tun ->
-                    // A new established TUN supersedes the older barrier, if any.
-                    handoverTun.getAndSet(tun)?.takeIf { it !== tun }?.let { runCatching { it.close() } }
-                    tunInterface = null
-                }
             }
             stopConnection(stopService = false, preserveNetworkMonitoring = true)
             coroutineContext.ensureActive()
@@ -3188,13 +3196,18 @@ class LevikVpnService : VpnService() {
         reconnect.start()
     }
 
-    private fun shouldReturnToRegularNetwork(network: Network): Boolean = shouldReturnFromMobileServer(
-        currentServerIsMobile = (currentServer ?: connectingServer ?: handoverServer)?.isMobileServer() == true,
-        preferredNetworkIsCellular = networkMonitor.isCellular(network),
-        preferredNetworkIsValidated = networkMonitor.isValidated(network),
-        automaticServer = container.settings.automaticServer.value,
-        returnPending = readSecureString(SecureFileStore.ALLOWLIST_RETURN_SERVER) != null,
-    )
+    private fun shouldReturnToRegularNetwork(network: Network): Boolean {
+        if ((currentServer ?: connectingServer ?: handoverServer)?.isMobileServer() != true) return false
+        val automatic = container.settings.automaticServer.value
+        val cellular = networkMonitor.isCellular(network)
+        return shouldReturnFromMobileServer(
+            currentServerIsMobile = true,
+            preferredNetworkIsCellular = cellular,
+            preferredNetworkIsValidated = networkMonitor.isValidated(network),
+            automaticServer = automatic,
+            returnPending = !automatic && !cellular && readSecureString(SecureFileStore.ALLOWLIST_RETURN_SERVER) != null,
+        )
+    }
 
     /**
      * A validated Wi-Fi network can take over an automatic mobile session even while the relay
@@ -3327,6 +3340,7 @@ class LevikVpnService : VpnService() {
             connectionMutex.withLock {
                 if (destroyed.get() || !serviceCommands.permitsAutomaticConnection(generation)) return@withLock
                 if (revision != null && !networkChanges.current(revision)) return@withLock
+                if (currentNetwork == null || (revision == null && networkChanges.hasPendingHandover())) return@withLock
                 if (!coreRunning && tunInterface == null) return@withLock
                 val originalRequest = currentEngineRequest ?: return@withLock
                 val engine = currentEngine ?: return@withLock
@@ -3497,8 +3511,10 @@ class LevikVpnService : VpnService() {
                     }
                     val published = lifecycleGate.withLock {
                         if (destroyed.get() || !serviceCommands.permitsConnection(generation)) return@withLock false
+                        lastWhitelistMode = container.whitelistDetector.cachedMode(network)
                         VpnStateStore.update(coreOwner) {
-                            it.copy(state = VpnConnectionState.CONNECTED, failure = null).checked(InternetCheck.UNKNOWN)
+                            it.copy(state = VpnConnectionState.CONNECTED, failure = null, whitelistMode = lastWhitelistMode)
+                                .checked(InternetCheck.UNKNOWN)
                         }
                         // The reconnect cancelled the health probes; without them a tunnel
                         // that dies later stays up until the user reconnects by hand.
@@ -3515,21 +3531,32 @@ class LevikVpnService : VpnService() {
                     telemetry.record { it.connected() }
                     telemetry.flushSoon()
                     AppLogger.i(LOG_TAG, "VPN successfully reconnected")
-                    clearMobileEvaluationNetwork()
-                    if (allowlistProbeNeeded(network)) wakeAllowlistProbe()
+                    startMobileServerAutomation()
                     // A new network may block what worked on the old one, and a reconnect
                     // after failed probes must prove the server carries traffic again.
                     startTrafficCheck(server, network)
-                } catch (error: CancellationException) {
-                    engine.stop(coreOwner, currentPreparedSession, coreLease)
-                    coreRunning = false
-                    coreBoundNetwork = null
-                    coreLease = null
-                    currentPreparedSession = null
-                    throw error
                 } catch (error: Throwable) {
                     coreRunning = false
                     coreBoundNetwork = null
+                    // A blocking native call can report an I/O failure instead of cancellation.
+                    // A superseded attempt must not tear down the new handover's listener or TUN.
+                    if (error is CancellationException || !coroutineContext.isActive) {
+                        engine.stop(coreOwner, currentPreparedSession, coreLease)
+                        coreLease = null
+                        currentPreparedSession = null
+                        coroutineContext.ensureActive()
+                        throw error
+                    }
+                    if (revision != null && networkChanges.current(revision) &&
+                        serviceCommands.permitsAutomaticConnection(generation) && handoverServer != null &&
+                        (error is NetworkSetupException || error is java.io.IOException) &&
+                        !networkMonitor.isUsable(currentNetwork)
+                    ) {
+                        retainHandoverTun()
+                        stopCoreAndTun()
+                        waitForReplacementNetwork(generation)
+                        return@withLock
+                    }
                     networkMonitor.stop(releaseCellular = false)
                     statsJob?.cancel()
                     statsJob = null
@@ -4774,6 +4801,7 @@ class LevikVpnService : VpnService() {
                         val intervalMs = statsSampleIntervalMs(foreground, interactive)
                         withTimeoutOrNull(intervalMs) { statsWake.receive() }
                         recoverLostNetwork(waking = false)
+                        if (!coreRunning || currentNetwork == null || coreBoundNetwork != currentNetwork) continue
                         val now = SystemClock.elapsedRealtime()
                         // Forwarded bytes appear on both LAN and WAN in UID totals. Read each real
                         // inbound exactly once; unavailable stats never fall back to double counting.
@@ -5081,9 +5109,7 @@ class LevikVpnService : VpnService() {
         private const val RECONNECT_DEBOUNCE_MS = 750L
         private const val NETWORK_HANDOVER_DEBOUNCE_MS = 2_000L
         private const val VALIDATION_LOSS_PROBE_COOLDOWN_MS = 60_000L
-        private const val MOBILE_NETWORK_DEBOUNCE_MS = 1_500L
         private const val MOBILE_AUTOMATION_INITIAL_DELAY_MS = 8_000L
-        private const val MOBILE_IDLE_INTERVAL_MS = 5 * 60_000L
         private const val MOBILE_SCREEN_OFF_INTERVAL_MS = 15 * 60_000L
         private const val MOBILE_CONFIRM_INTERVAL_MS = 6_000L
         private const val ALLOWLIST_HOLD_MS = 30 * 60_000L
@@ -5133,7 +5159,7 @@ private class NetworkSetupException(
 private val DOCUMENT_RELAY_ENGINES = setOf(TunnelEngineKind.LEVIK_RELAY, TunnelEngineKind.LEVIK_YANDEX)
 
 internal fun statsSampleIntervalMs(foreground: Boolean, interactive: Boolean): Long = when {
+    !interactive -> 30_000L
     foreground -> 1_000L
-    interactive -> 5_000L
-    else -> 30_000L
+    else -> 5_000L
 }

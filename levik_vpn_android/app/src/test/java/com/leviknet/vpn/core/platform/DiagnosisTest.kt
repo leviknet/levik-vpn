@@ -1,5 +1,6 @@
 package com.leviknet.vpn.core.platform
 
+import com.leviknet.vpn.core.network.WhitelistMode
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -45,7 +46,10 @@ class DiagnosisTest {
     @Test
     fun `a failing connection names whitelists, a server down or a better protocol`() {
         val whitelists = healthy.copy(whitelist = DiagnoseWhitelist("active"))
-        assertEquals(Verdict.WHITELISTS, verdictOf(input(vpn = VpnPhase.FAILED, report = whitelists, cellular = true)))
+        val cell = input(vpn = VpnPhase.FAILED, report = whitelists, cellular = true)
+        assertEquals(Verdict.WHITELISTS, verdictOf(cell.copy(localWhitelist = WhitelistMode.ACTIVE)))
+        assertEquals(Verdict.VPN_UNREACHABLE, verdictOf(cell.copy(localWhitelist = WhitelistMode.INACTIVE)))
+        assertEquals(Verdict.VPN_UNREACHABLE, verdictOf(cell))
         // Whitelists are for mobile networks: on Wi-Fi something else is wrong.
         assertEquals(Verdict.VPN_UNREACHABLE, verdictOf(input(vpn = VpnPhase.FAILED, report = whitelists, cellular = false)))
         assertEquals(Verdict.SERVER_DOWN, verdictOf(input(vpn = VpnPhase.CONNECTING, country = "FI")))

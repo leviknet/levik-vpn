@@ -6,6 +6,7 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlinx.coroutines.delay
@@ -40,9 +41,20 @@ class NetworkMonitor(
             network: Network,
             networkCapabilities: NetworkCapabilities,
         ) {
-            knownCapabilities[network] = NetworkCapabilities(networkCapabilities)
+            val previous = knownCapabilities.put(network, NetworkCapabilities(networkCapabilities))
             if (networkCapabilities.isUsableUnderlyingNetwork()) {
+                // Signal strength and bandwidth frequently change on mobile data. Only
+                // routing changes need a new snapshot. DNS updates arrive with the links.
+                if (previous != null && previous.isUsableUnderlyingNetwork() &&
+                    transportRank(previous) == transportRank(networkCapabilities) &&
+                    previous.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ==
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+                    previous.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) ==
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+                ) return
                 handleAvailable(network)
+            } else if (previous.isUsableUnderlyingNetwork()) {
+                handleLost(network)
             }
         }
 
@@ -69,19 +81,17 @@ class NetworkMonitor(
     }
 
     fun isUsable(network: Network?): Boolean =
-        network != null &&
-            connectivityManager.allNetworks.contains(network) &&
-            connectivityManager.getNetworkCapabilities(network).isUsableUnderlyingNetwork()
+        network != null && connectivityManager.getNetworkCapabilities(network).isUsableUnderlyingNetwork()
 
     fun hasValidatedAlternative(
         requirement: TunnelNetworkRequirement = TunnelNetworkRequirement.ANY,
         excluding: Network?,
     ): Boolean = connectivityManager.allNetworks.any { network ->
         if (network == excluding) return@any false
-        val capabilities = connectivityManager.getNetworkCapabilities(network)
+        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return@any false
         capabilities.isUsableUnderlyingNetwork() &&
-            isCompatible(network, requirement) &&
-            capabilities!!.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            capabilities.matches(requirement) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
     fun activeNetwork(
@@ -90,14 +100,14 @@ class NetworkMonitor(
         currentHealthy: Boolean = true,
     ): Network? {
         val candidates = connectivityManager.allNetworks.mapNotNull { network ->
-            val capabilities = connectivityManager.getNetworkCapabilities(network)
-            if (!capabilities.isUsableUnderlyingNetwork() || !isCompatible(network, requirement)) {
+            val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (!capabilities.isUsableUnderlyingNetwork() || !capabilities.matches(requirement)) {
                 return@mapNotNull null
             }
             UnderlyingNetworkCandidate(
                 network = network,
                 handle = network.networkHandle,
-                validated = capabilities!!.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
                 transportRank = transportRank(capabilities),
             )
         }
@@ -202,10 +212,16 @@ class NetworkMonitor(
         cellularRequestCallback === callback
     }
 
+    internal fun reportedCapabilities(network: Network): NetworkCapabilities? = knownCapabilities[network]
+
     fun isCompatible(network: Network, requirement: TunnelNetworkRequirement): Boolean =
+        requirement == TunnelNetworkRequirement.ANY ||
+            connectivityManager.getNetworkCapabilities(network)?.matches(requirement) == true
+
+    private fun NetworkCapabilities.matches(requirement: TunnelNetworkRequirement): Boolean =
         when (requirement) {
             TunnelNetworkRequirement.ANY -> true
-            TunnelNetworkRequirement.CELLULAR_ALLOWLIST -> isCellular(network)
+            TunnelNetworkRequirement.CELLULAR_ALLOWLIST -> hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
         }
 
     fun isCellular(network: Network): Boolean =
@@ -242,6 +258,8 @@ class NetworkMonitor(
         this != null &&
             hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.P ||
+                hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)) &&
             !hasTransport(NetworkCapabilities.TRANSPORT_VPN)
 
     private companion object {

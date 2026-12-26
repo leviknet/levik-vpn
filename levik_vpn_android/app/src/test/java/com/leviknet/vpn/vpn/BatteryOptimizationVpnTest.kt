@@ -141,7 +141,7 @@ class BatteryOptimizationVpnTest {
     @Test
     fun `stats sample interval adapts to foreground and screen state`() {
         assertEquals(1_000L, statsSampleIntervalMs(foreground = true, interactive = true))
-        assertEquals(1_000L, statsSampleIntervalMs(foreground = true, interactive = false))
+        assertEquals(30_000L, statsSampleIntervalMs(foreground = true, interactive = false))
         assertEquals(5_000L, statsSampleIntervalMs(foreground = false, interactive = true))
         assertEquals(30_000L, statsSampleIntervalMs(foreground = false, interactive = false))
     }

@@ -7,14 +7,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NetworkChangeCoordinatorTest {
+    @Test fun `a missed wifi upgrade must be noticed even when cellular is still usable`() {
+        val wifi = UnderlyingNetworkCandidate("wifi", 202L, validated = true, transportRank = 2)
+        val cell = UnderlyingNetworkCandidate("cell", 176L, validated = true, transportRank = 1)
+        var networks = listOf(cell)
+        val check = NetworkBindingCheck<String>({ true }) { selectPreferredUnderlyingNetwork(networks, it) }
+        assertFalse(check.needsRecovery(0, "cell", "cell", waking = false))
+        networks = listOf(cell, wifi)
+        assertEquals("wifi", selectPreferredUnderlyingNetwork(networks, current = "cell"))
+        assertTrue(check.needsRecovery(100, "cell", "cell", waking = true))
+    }
+
     @Test fun `wake catches missed Wi-Fi loss without traffic even just after a stats tick`() {
         val wifi = UnderlyingNetworkCandidate("wifi", 202L, validated = true, transportRank = 2)
         val cell = UnderlyingNetworkCandidate("cell", 176L, validated = true, transportRank = 1)
         var networks = listOf(wifi, cell)
-        val check = NetworkBindingCheck<String>(
-            isUsable = { current -> networks.any { it.network == current } },
-            hasNetwork = { networks.isNotEmpty() },
-        )
+        val check = NetworkBindingCheck<String>({ name -> networks.any { it.network == name } }) {
+            selectPreferredUnderlyingNetwork(networks, it)
+        }
         assertFalse(check.needsRecovery(0, "wifi", "wifi", waking = false))
         networks = listOf(cell) // No onLost, no onAvailable: cellular was already up.
         assertTrue(check.needsRecovery(100, "wifi", "wifi", waking = true))
@@ -25,10 +35,7 @@ class NetworkChangeCoordinatorTest {
     @Test fun `background ticks retry a lost binding and wait across a gap in coverage`() {
         var available = setOf("wifi")
         var reads = 0
-        val check = NetworkBindingCheck<String>(
-            isUsable = { reads++; it in available },
-            hasNetwork = { available.isNotEmpty() },
-        )
+        val check = NetworkBindingCheck<String>({ reads++; it in available }) { reads++; available.firstOrNull() }
         repeat(5) { assertFalse(check.needsRecovery(it * 1_000L, "wifi", "wifi", waking = false)) }
         assertEquals(1, reads)
         available = emptySet()
@@ -40,6 +47,19 @@ class NetworkChangeCoordinatorTest {
         assertTrue(check.needsRecovery(70_000, null, "wifi", waking = false))
         assertTrue(check.needsRecovery(75_000, "cell", "wifi", waking = false))
         assertFalse(check.needsRecovery(80_000, "cell", "cell", waking = false))
+    }
+
+    @Test fun `steady binding scans alternatives twice a minute and recovers a missed upgrade`() {
+        var scans = 0
+        var checks = 0
+        val check = NetworkBindingCheck<String>({ checks++; true }) {
+            scans++
+            if (scans < 3) "cell" else "wifi"
+        }
+        repeat(60) { assertFalse(check.needsRecovery(it * 1_000L, "cell", "cell", waking = false)) }
+        assertEquals(2, scans)
+        assertEquals(10, checks)
+        assertTrue(check.needsRecovery(60_000L, "cell", "cell", waking = false))
     }
 
     @Test fun `VK relay ignores repeated carrier updates but reconnects when its DNS changes`() = runTest {

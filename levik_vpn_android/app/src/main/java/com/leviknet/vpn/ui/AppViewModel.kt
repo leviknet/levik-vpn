@@ -4,7 +4,6 @@ import android.app.usage.NetworkStats
 import android.app.usage.NetworkStatsManager
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.ConnectivityManager
 import android.net.Network
 import android.net.TrafficStats
 import android.os.Build
@@ -71,6 +70,7 @@ import com.leviknet.vpn.vpn.YandexProviderAuth
 import com.leviknet.vpn.vpn.refreshYandexGuest
 import com.leviknet.vpn.vpn.relayHosts
 import com.leviknet.vpn.vpn.selectYandexGuestNetwork
+import com.leviknet.vpn.vpn.NetworkMonitor
 import com.leviknet.vpn.vpn.GameApps
 import com.leviknet.vpn.vpn.GameRuntimeStatus
 import com.leviknet.vpn.vpn.GameStatusStore
@@ -116,13 +116,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -621,7 +624,7 @@ class AppViewModel(
         viewModelScope.launch {
             serverPingLoop()
         }
-        refreshWhitelistStatus()
+        viewModelScope.launch { observeWhitelistNetwork() }
         viewModelScope.launch { refreshLevikStatus() }
         viewModelScope.launch {
             val hadCachedProfile = syncCachedProfile() != null
@@ -1258,9 +1261,9 @@ class AppViewModel(
                 vpn = vpn,
                 selectedServerId = selected,
                 liveSpeedHistory = newHistory,
-                whitelistMode = vpn.whitelistMode.takeUnless {
-                    it == WhitelistMode.UNKNOWN
-                } ?: current.whitelistMode,
+                whitelistMode = if (vpn.state in ACTIVE_TUNNEL_STATES || current.vpn.state in ACTIVE_TUNNEL_STATES) {
+                    vpn.whitelistMode
+                } else current.whitelistMode,
             )
             withVpn.copy(lteTraffic = calculateLteTraffic(withVpn, vpn))
         }
@@ -1764,7 +1767,9 @@ class AppViewModel(
                 if (!attemptAllowlistConnection &&
                     selectedServer?.isAllowlistMobileServer() == true
                 ) {
-                    var currentMode = mutableState.value.whitelistMode
+                    var currentMode = whitelistDetector?.let { detector ->
+                        detector.directNetwork()?.let(detector::cachedMode) ?: WhitelistMode.UNKNOWN
+                    } ?: mutableState.value.whitelistMode
                     if (currentMode != WhitelistMode.ACTIVE && whitelistDetector != null && reusableCached == null) {
                         currentMode = try {
                             whitelistDetector.detect(forceRefresh = false)
@@ -2647,7 +2652,7 @@ class AppViewModel(
             WhitelistMode.UNKNOWN
         }
         if (network != detector.directNetwork()) return null
-        if (mode != WhitelistMode.UNKNOWN) mutableState.update { it.copy(whitelistMode = mode) }
+        if (vpnController.state.value.state !in ACTIVE_TUNNEL_STATES) mutableState.update { it.copy(whitelistMode = mode) }
         return network.takeIf { mode == WhitelistMode.ACTIVE }
     }
 
@@ -3320,6 +3325,7 @@ class AppViewModel(
                 anyServiceWorks = report.serviceChecks.any { it.statusCode != null },
                 report = diagnose,
                 nowMs = System.currentTimeMillis(),
+                localWhitelist = trialRecommendation(),
             ),
         )
     }
@@ -3386,7 +3392,6 @@ class AppViewModel(
             mutableState.update { it.copy(trafficHistory = store.history.value) }
         }
         updateLteTrafficSync(latestVpn)
-        refreshWhitelistStatus()
         appPlatform?.onForeground()
         // A bank may have been installed meanwhile.
         if (appCatalog != null) viewModelScope.launch { refreshDirectAppSuggestion() }
@@ -3400,19 +3405,52 @@ class AppViewModel(
         }
     }
 
+    /** While connected the service owns both the binding and the warning. While disconnected
+     * listen only with the app visible, so leaving cellular clears the banner without polling. */
+    private suspend fun observeWhitelistNetwork() {
+        val context = appContext ?: return
+        val detector = whitelistDetector ?: return
+        combine(appInForeground, vpnController.state.map { it.state }.distinctUntilChanged()) { visible, state ->
+            visible && state !in ACTIVE_TUNNEL_STATES
+        }.distinctUntilChanged().collectLatest { observe ->
+            whitelistDetectionJob?.cancel()
+            if (!observe) return@collectLatest
+            callbackFlow {
+                val monitor = NetworkMonitor(context, { trySend(Unit) }, { trySend(Unit) })
+                trySend(Unit)
+                try {
+                    monitor.start()
+                } catch (_: RuntimeException) {
+                    AppLogger.w("AppViewModel", "Network updates unavailable")
+                }
+                awaitClose { monitor.stop() }
+            }.conflate().map { detector.directNetwork() }.distinctUntilChanged().collect { network ->
+                whitelistDetectionJob?.cancel()
+                if (vpnController.state.value.state in ACTIVE_TUNNEL_STATES) return@collect
+                detector.onNetworkChanged(network)
+                val cached = network?.let(detector::cachedMode) ?: WhitelistMode.UNKNOWN
+                mutableState.update { it.copy(whitelistMode = cached) }
+                if (network != null && cached == WhitelistMode.UNKNOWN) refreshWhitelistStatus()
+            }
+        }
+    }
+
     private fun refreshWhitelistStatus(forceRefresh: Boolean = false) {
         val detector = whitelistDetector ?: return
-        if (whitelistDetectionJob?.isActive == true && !forceRefresh) return
+        if (!appInForeground.value || vpnController.state.value.state in ACTIVE_TUNNEL_STATES) return
         whitelistDetectionJob?.cancel()
         whitelistDetectionJob = viewModelScope.launch {
+            val network = detector.directNetwork() ?: return@launch
             val mode = try {
-                detector.detect(forceRefresh = forceRefresh)
+                detector.detect(network, forceRefresh = forceRefresh)
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 AppLogger.w("AppViewModel", "Allow-list detection failed")
                 WhitelistMode.UNKNOWN
             }
-            mutableState.update { it.copy(whitelistMode = mode) }
+            if (network == detector.directNetwork() && vpnController.state.value.state !in ACTIVE_TUNNEL_STATES) {
+                mutableState.update { it.copy(whitelistMode = mode) }
+            }
         }
     }
 

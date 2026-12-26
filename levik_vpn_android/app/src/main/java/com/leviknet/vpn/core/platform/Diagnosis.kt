@@ -2,6 +2,7 @@ package com.leviknet.vpn.core.platform
 
 import kotlinx.serialization.Serializable
 import com.leviknet.vpn.core.network.serviceRouteId
+import com.leviknet.vpn.core.network.WhitelistMode
 
 /**
  * "It's not the VPN, it's the internet", docs/app-platform.md "Diagnosis":
@@ -62,6 +63,7 @@ data class DiagnosisInput(
     /** Null when Levik could not be reached. */
     val report: DiagnoseReport?,
     val nowMs: Long,
+    val localWhitelist: WhitelistMode = WhitelistMode.UNKNOWN,
 )
 
 enum class Verdict {
@@ -113,7 +115,7 @@ object DiagnosisPolicy {
         val vpnFailing = input.vpn == VpnPhase.CONNECTING || input.vpn == VpnPhase.FAILED ||
             (input.vpn == VpnPhase.CONNECTED && !input.anyServiceWorks)
         if (vpnFailing) {
-            if (report?.whitelist?.status == "active" && input.cellular) {
+            if (report?.whitelist?.status == "active" && input.cellular && input.localWhitelist == WhitelistMode.ACTIVE) {
                 return DiagnosisVerdict(Verdict.WHITELISTS, VerdictAction.MOBILE_SERVERS, provider = provider)
             }
             if (report != null && serverDown(report, input)) {
