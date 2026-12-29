@@ -1,0 +1,51 @@
+AntiFeatures:
+  NonFreeNet:
+    en-US: VPN connectivity requires the Levik VPN service.
+  TetheredNet:
+    en-US: The service cannot be replaced with a self-hosted instance.
+Categories:
+  - VPN & Proxy
+License: AGPL-3.0-only
+AuthorName: Levik VPN
+WebSite: https://leviknet.org
+SourceCode: https://github.com/leviknet/levik-vpn
+IssueTracker: https://github.com/leviknet/levik-vpn/issues
+Changelog: https://github.com/leviknet/levik-vpn/blob/HEAD/CHANGELOG.md
+
+AutoName: Levik VPN
+
+RepoType: git
+Repo: https://github.com/leviknet/levik-vpn.git
+
+Builds:
+  - versionName: 2.8.46
+    versionCode: 132
+    commit: ce89a013f8430aa84f956c2db05d3dcdcd2e826d
+    timeout: 7200
+    subdir: fdroid/project/app
+    init: python3 ../../prepare.py
+    gradle:
+      - fdroid
+    rm:
+      - levik_vpn_android/probes/external-traffic-v1.bin
+      - packages
+    build:
+      - export ANDROID_HOME=$$SDK$$ ANDROID_NDK_HOME=$$NDK$$
+      - export GO_BIN="$PWD/go9/bin/go" GO_1268="$PWD/go8/bin/go"
+      - mkdir go8 go9
+      - curl -fsSL https://go.dev/dl/go1.26.9.linux-amd64.tar.gz -o go9.tar.gz
+      - echo '42d158b4d8f7b61ac0a830567c940a86098fb7aac52e467a5ebec03ef5cc2f8d  go9.tar.gz'
+        | sha256sum -c -
+      - tar -xzf go9.tar.gz --strip-components=1 -C go9
+      - curl -fsSL https://go.dev/dl/go1.26.8.linux-amd64.tar.gz -o go8.tar.gz
+      - echo 'd0f743b33e8d8945e6b1f432edd15785c70507121d6e2a723b21285eddf8b57b  go8.tar.gz'
+        | sha256sum -c -
+      - tar -xzf go8.tar.gz --strip-components=1 -C go8
+      - bash ../../native.sh
+    ndk: 29.0.14206865
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^fdroid-v[0-9]+\.[0-9]+\.[0-9]+$
+UpdateCheckData: levik_vpn_android/app/build.gradle.kts|versionCode = (\d+)||^fdroid-v(.+)$
+CurrentVersion: 2.8.46
+CurrentVersionCode: 132
