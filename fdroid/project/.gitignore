@@ -1,0 +1,6 @@
+# prepare.py stages the Android build here. Only the F-Droid lock is versioned.
+/*
+!/.gitignore
+!/app/
+/app/*
+!/app/gradle.lockfile

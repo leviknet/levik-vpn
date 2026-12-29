@@ -1,0 +1,64 @@
+import java.security.MessageDigest
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+val supportedAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+val helpers = mapOf(
+    "relay" to "relay",
+    "trusttunnel" to "native/trusttunnel",
+    "yandex" to "native/yandex",
+    "tuic" to "native/tuic",
+    "game" to "native/game",
+).mapValues { (_, path) -> rootProject.file("$path/build/android/jniLibs") }
+
+// SHARED_ASSETS
+// SHARED_ANDROID
+        ndk { abiFilters += supportedAbis }
+        buildConfigField("String", "CABINET_BASE_URL", "\"https://api.cloudnote-sync.xyz\"")
+        buildConfigField("String", "LIBXRAY_VERSION", "\"v26.7.28\"")
+        buildConfigField("long", "PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", "0L")
+        testInstrumentationRunner = "com.leviknet.vpn.HotSwitchTestRunner"
+        vectorDrawables.useSupportLibrary = true
+    }
+// SHARED_BUILD_TYPES
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("fdroid") {
+            dimension = "distribution"
+            buildConfigField("boolean", "IS_PLAY_DISTRIBUTION", "false")
+            buildConfigField("boolean", "SELF_UPDATE_ENABLED", "false")
+            buildConfigField("boolean", "EXTERNAL_PURCHASES_ENABLED", "true")
+            buildConfigField("boolean", "PLAY_INTEGRITY_ENABLED", "false")
+            buildConfigField("boolean", "LEVIK_RELAY_ENABLED", "true")
+        }
+    }
+
+    sourceSets.getByName("fdroid").jniLibs.srcDirs(helpers.values)
+    packaging.jniLibs.useLegacyPackaging = true
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+// SHARED_OPTIONS
+// SHARED_KOTLIN
+tasks.named("preBuild") {
+    dependsOn(verifyLteRoutingAssets)
+    doFirst {
+        check(rootProject.file("build/xray/libXray.aar").isFile) { "Run fdroid/native.sh first" }
+        helpers.forEach { (name, dir) ->
+            supportedAbis.forEach { abi ->
+                check(dir.resolve("$abi/liblevik$name.so").isFile) { "Missing $name for $abi" }
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation(files(rootProject.file("build/xray/libXray.aar")))
+// SHARED_DEPENDENCIES

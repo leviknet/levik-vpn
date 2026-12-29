@@ -1,0 +1,12 @@
+Levik VPN connects your phone, tablet or Android TV to the Levik VPN service. Choose a server yourself or let the app select one based on latency. Regular and mobile servers are listed separately.
+
+• Choose which apps use the VPN.
+• Connect automatically on unfamiliar Wi-Fi networks.
+• Pause the connection and let it resume automatically.
+• Check connection speed, traffic and session duration.
+
+A free trial is available for regular servers without registration. The mobile trial requires confirmation through Telegram. Continued VPN access requires a paid Levik subscription. This client depends on the Levik service and cannot be pointed at your own server.
+
+The app uses Android’s VPN permission to route traffic and reads the list of installed apps for split tunneling. Device registration uses device and app details and a key-based identifier. Optional connection diagnostics are off by default. Updates for this build are handled by your F-Droid client.
+
+Privacy policy: https://leviknet.org/legal/privacy
