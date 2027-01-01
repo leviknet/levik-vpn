@@ -43,6 +43,19 @@ func main() {
 }
 
 func run(ctx context.Context) error {
+	data, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return fmt.Errorf("read TrustTunnel configuration: %w", err)
+	}
+	instance, err := startTrustTunnel(ctx, data)
+	if err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return instance.Close()
+}
+
+func startTrustTunnel(ctx context.Context, data []byte) (*box.Box, error) {
 	inputs := inbound.NewRegistry()
 	socks.RegisterInbound(inputs)
 	outputs := outbound.NewRegistry()
@@ -52,13 +65,9 @@ func run(ctx context.Context) error {
 	ctx = box.Context(ctx, inputs, outputs, endpoint.NewRegistry(), dnsTransports,
 		service.NewRegistry(), certificate.NewRegistry())
 
-	data, err := io.ReadAll(os.Stdin)
-	if err != nil {
-		return fmt.Errorf("read TrustTunnel configuration: %w", err)
-	}
 	options, err := json.UnmarshalExtendedContext[option.Options](ctx, data)
 	if err != nil {
-		return errors.New("invalid TrustTunnel configuration")
+		return nil, errors.New("invalid TrustTunnel configuration")
 	}
 	if options.Log == nil {
 		options.Log = &option.LogOptions{}
@@ -66,12 +75,11 @@ func run(ctx context.Context) error {
 	options.Log.DisableColor = true
 	instance, err := box.New(box.Options{Context: ctx, Options: options})
 	if err != nil {
-		return fmt.Errorf("create TrustTunnel service: %w", err)
+		return nil, fmt.Errorf("create TrustTunnel service: %w", err)
 	}
 	if err := instance.Start(); err != nil {
-		return fmt.Errorf("start TrustTunnel service: %w", err)
+		return nil, fmt.Errorf("start TrustTunnel service: %w", err)
 	}
 	debug.FreeOSMemory()
-	<-ctx.Done()
-	return instance.Close()
+	return instance, nil
 }

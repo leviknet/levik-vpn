@@ -221,6 +221,9 @@
     <string name="game_no_apps">Choose the games for Levik Game first: Settings → Levik Game.</string>
     <string name="game_runtime_stopped">Levik Game stopped. Check the network and connect again.</string>
     <string name="game_native_unavailable">The Levik Game component is unavailable in this installation.</string>
+    <string name="tsubasa_credential_expired">Tsubasa access expired or was revoked. Refresh your subscription and reconnect.</string>
+    <string name="tsubasa_core_unavailable">The verified Tsubasa transport module is unavailable on this device.</string>
+    <string name="tsubasa_runtime_stopped">Tsubasa connection stopped safely. Check the network and reconnect.</string>
     <string name="game_title">Levik Game</string>
     <string name="game_no_games">Choose your games</string>
     <string name="game_games_count">Games: %1$d</string>

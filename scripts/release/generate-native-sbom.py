@@ -41,6 +41,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--relay-jni-directory", required=True, type=pathlib.Path)
     parser.add_argument("--yandex-jni-directory", required=True, type=pathlib.Path)
     parser.add_argument("--tuic-jni-directory", required=True, type=pathlib.Path)
+    parser.add_argument("--tsubasa-jni-directory", type=pathlib.Path)
     parser.add_argument("--source-lock", required=True, type=pathlib.Path)
     parser.add_argument("--output-directory", required=True, type=pathlib.Path)
     parser.add_argument("--go", default="go")
@@ -182,6 +183,8 @@ def make_inventory(
     yandex_modules: list[GoModule],
     tuic_artifacts: list[tuple[str, str, str]],
     tuic_modules: list[GoModule],
+    tsubasa_artifacts: list[tuple[str, str, str]] | None = None,
+    tsubasa_modules: list[GoModule] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, list[str]]]:
     native = source_lock["nativeArtifact"]
     if native.get("sha256") != aar_sha256 or not SHA256_PATTERN.fullmatch(aar_sha256):
@@ -403,6 +406,32 @@ def make_inventory(
         component_refs.add(ref)
         dependency_graph[ref] = tuic_dependency_refs
 
+    tsubasa_refs: list[str] = []
+    if tsubasa_artifacts is not None:
+        upstream = "github.com/AFK-in-RL/tsubasa"
+        versions = [v for path, v, checksum, replacement in tsubasa_modules or []
+                    if path == upstream and checksum and not replacement]
+        if len(versions) != 1 or {abi for abi, _, _ in tsubasa_artifacts} != set(RELAY_ABIS):
+            raise SystemExit("Tsubasa inventory requires pinned upstream and complete ABI coverage")
+        dependency_refs = add_go_modules(tsubasa_modules or [])
+        for abi, digest, go_version in tsubasa_artifacts:
+            name = f"liblevik_core_tsubasa.so:{abi}"
+            ref = component_ref("native", name, versions[0])
+            components.append({
+                "type": "library", "bom-ref": ref, "group": "com.leviknet.tsubasa",
+                "name": name, "version": versions[0],
+                "hashes": [{"alg": "SHA-256", "content": digest}],
+                "properties": [
+                    {"name":"levik.native.abi","value":abi},
+                    {"name":"levik.native.archivePath","value":f"lib/{abi}/liblevik_core_tsubasa.so"},
+                    {"name":"levik.native.embeddedGoVersion","value":go_version},
+                    {"name":"levik.native.hostApi","value":"1"},
+                ],
+            })
+            tsubasa_refs.append(ref)
+            component_refs.add(ref)
+            dependency_graph[ref] = dependency_refs
+
     for archive in source_lock["sourceArchives"]:
         required = ("name", "version", "url", "sha256", "license")
         if any(not archive.get(field) for field in required):
@@ -435,7 +464,7 @@ def make_inventory(
         "version": str(native["version"]),
     }
     dependency_graph[metadata_component["bom-ref"]] = [
-        aar_ref, *relay_component_refs, *yandex_component_refs, *tuic_component_refs,
+        aar_ref, *relay_component_refs, *yandex_component_refs, *tuic_component_refs, *tsubasa_refs,
     ]
     return metadata_component, components, dependency_graph
 
@@ -566,6 +595,11 @@ def main() -> None:
     tuic_artifacts, tuic_modules = relay_build_info(
         arguments.tuic_jni_directory, arguments.go, "libleviktuic.so",
     )
+    tsubasa_artifacts, tsubasa_modules = (None, None)
+    if arguments.tsubasa_jni_directory is not None:
+        tsubasa_artifacts, tsubasa_modules = relay_build_info(
+            arguments.tsubasa_jni_directory, arguments.go, "liblevik_core_tsubasa.so",
+        )
     metadata_component, components, dependencies = make_inventory(
         source_lock,
         aar_sha256,
@@ -577,6 +611,8 @@ def main() -> None:
         yandex_modules,
         tuic_artifacts,
         tuic_modules,
+        tsubasa_artifacts,
+        tsubasa_modules,
     )
     arguments.output_directory.mkdir(parents=True, exist_ok=True)
     write_json(
@@ -593,8 +629,8 @@ def main() -> None:
     )
     print(
         "Generated native CycloneDX inventory for "
-        f"{len(modules)} libXray, {len(relay_modules)} relay, {len(yandex_modules)} Yandex "
-        f"and {len(tuic_modules)} TUIC Go modules.",
+        f"{len(modules)} libXray, {len(relay_modules)} relay, {len(yandex_modules)} Yandex, "
+        f"{len(tuic_modules)} TUIC and {len(tsubasa_modules or [])} Tsubasa Go modules.",
     )
 
 

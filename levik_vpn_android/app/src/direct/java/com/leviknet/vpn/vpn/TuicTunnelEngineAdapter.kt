@@ -8,13 +8,14 @@ import kotlinx.serialization.json.putJsonObject
 internal class TuicTunnelEngineAdapter(
     executablePath: String,
     xrayRuntime: XrayRuntime,
+    module: ((Boolean) -> SocksModuleStarter?)? = null,
 ) : TunnelEngineAdapter by LoopbackSocksTunnelEngineAdapter(
     kind = TunnelEngineKind.LEVIK_TUIC,
     protocol = "tuic",
     xrayRuntime = xrayRuntime,
     createSession = { request, environment ->
         require(request is TunnelEngineRequest.Tuic)
-        tuicSession(executablePath, request.config, environment)
+        tuicSession(executablePath, request.config, environment, module?.invoke(false))
     },
     createProbe = { server, environment ->
         // SmartAutoLive carries active user traffic over prepared route-probe TUIC sidecars too,
@@ -28,8 +29,9 @@ private fun tuicSession(
     path: String,
     config: TuicServerConfig,
     environment: TunnelEngineEnvironment,
+    starter: SocksModuleStarter? = null,
 ): NativeSocksSession =
-    AndroidSocksNativeSession(path, "tuic", environment, supportsWakeChannel = true) {
+    AndroidSocksNativeSession(path, "tuic", environment, supportsWakeChannel = true, moduleStarter = starter) {
         configureTuicOutbound(config)
     }
 

@@ -96,8 +96,33 @@ enum class TelemetryProtocol(val wire: String) {
     SHADOWSOCKS("shadowsocks"),
     RELAY("relay"),
     YANDEX("yandex"),
+    TSUBASA("tsubasa"),
     OTHER("other"),
 }
+
+enum class TsubasaTelemetryStage(val wire: String) {
+    DOWNLOADED("downloaded"),
+    PROBED("probed"),
+    STARTED("started"),
+    VERIFIED("verified"),
+    FAILED("failed"),
+    ROLLED_BACK("rolled_back"),
+}
+
+data class TsubasaTelemetry(
+    val moduleVer: String,
+    val abi: String,
+    val hostApi: Int,
+    val generation: String,
+    val presetId: String? = null,
+    val stage: TsubasaTelemetryStage,
+    val stages: Set<TsubasaTelemetryStage> = emptySet(),
+    val fallback: Boolean? = null,
+    val fallbackCode: String? = null,
+    val fecOverheadPct: Int? = null,
+    val lossPct: Int? = null,
+    val rttMs: Int? = null,
+)
 
 data class TelemetryClientInfo(
     val app: String,
@@ -121,6 +146,9 @@ private const val MAX_COUNTER = 1_000
 const val MAX_SESSION_MS = 31L * 24 * 60 * 60 * 1_000
 private val CODE = Regex("^[a-z0-9_.:-]{1,48}$")
 private val NODE_ID = Regex("^n1[0-9a-f]{20}$")
+private val TSUBASA_MODULE_VER = Regex("^[0-9A-Za-z._+-]{1,32}$")
+private val TSUBASA_TOKEN = Regex("^[a-z0-9][a-z0-9._-]{0,31}$")
+private val TSUBASA_ABIS = setOf("arm64-v8a", "armeabi-v7a", "x86_64")
 
 /** The website accepts check times up to a minute. */
 private const val MAX_CHECK_MS = 60_000L
@@ -162,6 +190,7 @@ class SessionRecorder(
     private val lastWhitelistProbes = mutableMapOf<String, String>()
     private var attemptResultRecorded = false
     private var pendingWhitelistDiagnostic: WhitelistDetectionDiagnostic? = null
+    private var tsubasaReport: TsubasaTelemetry? = null
     private var mutations = 0L
 
     @get:Synchronized
@@ -314,6 +343,18 @@ class SessionRecorder(
         put("count", 1)
     }
 
+    @Synchronized
+    fun setTsubasa(report: TsubasaTelemetry) {
+        if (ended != null) return
+        val previous = tsubasaReport?.takeIf {
+            it.moduleVer == report.moduleVer && it.abi == report.abi && it.generation == report.generation
+        }
+        val cumulative = report.copy(stages = previous?.stages.orEmpty() + report.stages + report.stage)
+        if (tsubasaReport == cumulative) return
+        tsubasaReport = cumulative
+        mutations++
+    }
+
     fun pause() = push("pause") {}
 
     fun unpause() = push("unpause") {}
@@ -355,6 +396,9 @@ class SessionRecorder(
         put("timeline", JsonArray(timeline.toList()))
         ended?.let { end ->
             put("end", endObject(end, endedDurationS))
+        }
+        tsubasaReport?.let(::tsubasaTelemetryObject)?.let { tsubasa ->
+            put("tsubasa", tsubasa)
         }
     }
 
@@ -400,4 +444,27 @@ internal fun endObject(end: SessionEnd, durationS: Long): JsonObject = buildJson
     put("by", end.by.wire)
     put("code", end.code?.let(::JsonPrimitive) ?: JsonNull)
     put("durationS", durationS.coerceIn(0, MAX_SESSION_MS / 1_000))
+}
+
+internal fun tsubasaTelemetryObject(report: TsubasaTelemetry): JsonObject? {
+    if (!TSUBASA_MODULE_VER.matches(report.moduleVer)) return null
+    if (report.abi !in TSUBASA_ABIS) return null
+    if (report.hostApi !in 1..16) return null
+    if (!TSUBASA_TOKEN.matches(report.generation)) return null
+    return buildJsonObject {
+        put("moduleVer", report.moduleVer)
+        put("abi", report.abi)
+        put("hostApi", report.hostApi)
+        put("generation", report.generation)
+        report.presetId?.takeIf(TSUBASA_TOKEN::matches)?.let { put("presetId", it) }
+        put("stage", report.stage.wire)
+        if (report.stages.isNotEmpty()) {
+            put("stages", JsonArray(report.stages.map { JsonPrimitive(it.wire) }))
+        }
+        report.fallback?.let { put("fallback", it) }
+        report.fallbackCode?.let(::safeTelemetryCode)?.let { put("fallbackCode", it) }
+        report.fecOverheadPct?.let { put("fecOverheadPct", it.coerceIn(0, 500)) }
+        report.lossPct?.let { put("lossPct", it.coerceIn(0, 100)) }
+        report.rttMs?.let { put("rttMs", it.coerceIn(0, 30_000)) }
+    }
 }

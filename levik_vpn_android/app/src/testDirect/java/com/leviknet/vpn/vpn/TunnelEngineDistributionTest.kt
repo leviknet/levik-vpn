@@ -19,7 +19,7 @@ class TunnelEngineDistributionTest {
         assertEquals(
             setOf(
                 TunnelEngineKind.XRAY, TunnelEngineKind.LEVIK_RELAY, TunnelEngineKind.LEVIK_YANDEX, TunnelEngineKind.LEVIK_TUIC,
-                TunnelEngineKind.LEVIK_GAME, TunnelEngineKind.LEVIK_TRUSTTUNNEL,
+                TunnelEngineKind.LEVIK_GAME, TunnelEngineKind.LEVIK_TRUSTTUNNEL, TunnelEngineKind.LEVIK_TSUBASA,
             ),
             registry.supportedProfileEngines,
         )
@@ -33,6 +33,10 @@ class TunnelEngineDistributionTest {
         assertTrue(
             "Direct must use the native TUIC sidecar adapter",
             registry.require(TunnelEngineKind.LEVIK_TUIC) is TuicTunnelEngineAdapter,
+        )
+        assertTrue(
+            "Direct must use the native Tsubasa CoreHost adapter",
+            registry.require(TunnelEngineKind.LEVIK_TSUBASA) is TsubasaTunnelEngineAdapter,
         )
         assertTrue(
             "Direct must use the native Game sidecar adapter",

@@ -37,6 +37,7 @@ import com.leviknet.vpn.vpn.YandexContract
 import com.leviknet.vpn.vpn.YandexProviderAuth
 import com.leviknet.vpn.vpn.YANDEX_AUTH_REFRESH_LEAD_SECONDS
 import com.leviknet.vpn.vpn.PreparedTunnelProfile
+import com.leviknet.vpn.vpn.TsubasaHostBridge
 import com.leviknet.vpn.vpn.TunnelEngineKind
 import com.leviknet.vpn.vpn.TunnelProfileParser
 import com.leviknet.vpn.vpn.TunnelProfilePreparer
@@ -76,6 +77,7 @@ class AppRepository(
     private val tunnelProfilePreparer: TunnelProfilePreparer,
     private val supportedTunnelEngines: Set<TunnelEngineKind>,
     private val json: Json,
+    private val tsubasaHost: TsubasaHostBridge? = null,
 ) {
     private val profileParser = TunnelProfileParser(
         json = json,
@@ -88,6 +90,7 @@ class AppRepository(
     private val _account = MutableStateFlow<MobileAccountResponse?>(null)
     private val _tunnelProfile = MutableStateFlow<PreparedTunnelProfile?>(null)
     private val _revokedTunnelAccess = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    private val _revokedTsubasaAccess = MutableSharedFlow<String>(extraBufferCapacity = 1)
     private val _serviceRouteState = MutableStateFlow("disabled")
     private val _activeServiceRoutes = MutableStateFlow<ServiceRouteProfile?>(null)
     private val _serviceRouteExclusions = MutableStateFlow(false)
@@ -100,6 +103,7 @@ class AppRepository(
     val account: StateFlow<MobileAccountResponse?> = _account.asStateFlow()
     val tunnelProfile: StateFlow<PreparedTunnelProfile?> = _tunnelProfile.asStateFlow()
     internal val revokedTunnelAccess = _revokedTunnelAccess.asSharedFlow()
+    internal val revokedTsubasaAccess = _revokedTsubasaAccess.asSharedFlow()
     val serviceRouteState: StateFlow<String> = _serviceRouteState.asStateFlow()
     val activeServiceRoutes: StateFlow<ServiceRouteProfile?> = _activeServiceRoutes.asStateFlow()
     val serviceRouteReceipt: StateFlow<ServiceRouteReport?> = lastServiceRouteReport.asStateFlow()
@@ -408,12 +412,11 @@ class AppRepository(
             val expectedDeviceId = withContext(Dispatchers.IO) {
                 deviceIdentity.deviceId()
             }
-            val xrayPrepared = try {
-                fetchPreparedTunnelProfile(
+            val xrayFetch = try {
+                fetchPreparedTunnelProfileWithTsubasa(
                     token = token,
                     subscriptionId = subscriptionId,
                     expectedDeviceId = expectedDeviceId,
-                    engine = null,
                 )
             } catch (error: ApiException) {
                 if (isCachedProfileAccessDenied(error)) {
@@ -421,6 +424,7 @@ class AppRepository(
                 }
                 throw error
             }
+            val xrayPrepared = xrayFetch.prepared
             val relayCapabilityEnabled =
                 TunnelEngineKind.LEVIK_RELAY in supportedTunnelEngines &&
                     _account.value?.subscriptions
@@ -466,6 +470,16 @@ class AppRepository(
                 }?.servers?.filter { it.engine == TunnelEngineKind.LEVIK_YANDEX && it.hasUsableYandexAuth() }
                     .orEmpty()
                 val prepared = base.copy(servers = base.servers + cachedYandex)
+                withContext(Dispatchers.IO) {
+                    when (val action = xrayFetch.tsubasaAction) {
+                        is TsubasaCacheCommitAction.Write -> writeTsubasaAssignmentCacheBlocking(action.cache)
+                        is TsubasaCacheCommitAction.Revoke -> {
+                            writeTsubasaAssignmentCacheBlocking(action.receipt)
+                            _revokedTsubasaAccess.tryEmit(subscriptionId)
+                        }
+                        TsubasaCacheCommitAction.Keep -> Unit
+                    }
+                }
                 persistPreparedTunnel(prepared)
                 val selected = selectedServerId()
                 if (selected == null || prepared.servers.none { it.id == selected }) {
@@ -563,6 +577,202 @@ class AppRepository(
         }
     }
 
+    private sealed interface TsubasaCacheCommitAction {
+        data object Keep : TsubasaCacheCommitAction
+        data class Write(val cache: TsubasaAssignmentCache) : TsubasaCacheCommitAction
+        data class Revoke(val receipt: TsubasaAssignmentCache) : TsubasaCacheCommitAction
+    }
+
+    private data class FetchedTunnelProfile(
+        val prepared: PreparedTunnelProfile,
+        val tsubasaAction: TsubasaCacheCommitAction,
+    )
+
+    private fun tsubasaCompatibility(): TsubasaModuleCompatibility {
+        val host = tsubasaHost
+        if (host == null || !host.isEnabled() || !host.hasRunnableModule()) {
+            return TsubasaModuleCompatibility(
+                workingGenerations = emptySet(),
+                supportsEndpoint = { _, _ -> false },
+            )
+        }
+        return TsubasaModuleCompatibility(
+            workingGenerations = host.workingGenerations(),
+            fallbackGenerations = host.fallbackGenerations(),
+            stagedCandidateGenerations = host.stagedCandidateGenerations(),
+            supportsEndpoint = { gen, caps -> host.supportsEndpoint(gen, caps) },
+            isModuleHashDenied = { sha -> host.isModuleHashDenied(sha) },
+        )
+    }
+
+    private suspend fun fetchPreparedTunnelProfileWithTsubasa(
+        token: String,
+        subscriptionId: String,
+        expectedDeviceId: String,
+    ): FetchedTunnelProfile {
+        val owner = serviceRouteOwner(token)
+        val existingCache = withContext(Dispatchers.IO) {
+            readTsubasaAssignmentCacheBlocking(owner, expectedDeviceId, subscriptionId)
+        }
+        val revisionHint = existingCache?.lastConfirmedRevision?.takeIf { it > 0L }
+        val envelope = apiClient.tunnelProfile(
+            accessToken = token,
+            subscriptionId = subscriptionId,
+            engine = null,
+            tsubasaRevisionHint = revisionHint,
+        )
+        val plaintext = withContext(Dispatchers.IO) {
+            profileDecryptor.decrypt(envelope)
+        }
+        return try {
+            val profile = withContext(Dispatchers.Default) {
+                profileParser.parse(plaintext, subscriptionId, expectedDeviceId)
+            }
+            val now = Instant.now()
+            val subscriptionExpiry = profile.subscriptionExpiresAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
+            val compatibility = tsubasaCompatibility()
+            val outcome = TsubasaAssignmentPolicy.applyProfileUpdate(
+                existing = existingCache,
+                owner = owner,
+                deviceId = expectedDeviceId,
+                subscriptionId = subscriptionId,
+                incoming = profile.tsubasa,
+                malformed = profile.tsubasaMalformed,
+                compatibility = compatibility,
+                now = now,
+                subscriptionExpiresAt = subscriptionExpiry,
+            )
+            val (reconciledProfile, verifiedPairings, action) = when (outcome) {
+                is TsubasaCacheUpdateResult.Revoked -> Triple(
+                    profile.copy(tsubasa = null, tsubasaMalformed = false),
+                    emptyMap<String, String>(),
+                    TsubasaCacheCommitAction.Revoke(outcome.receipt(owner, expectedDeviceId, subscriptionId)),
+                )
+                is TsubasaCacheUpdateResult.Retained -> {
+                    val effective = outcome.effective
+                    val effectiveBlock = effective?.let {
+                        TsubasaAssignmentPolicy.toProfileBlock(it, expectedDeviceId)
+                    }
+                    val commitAction = outcome.cache?.let { TsubasaCacheCommitAction.Write(it) }
+                        ?: TsubasaCacheCommitAction.Keep
+                    Triple(
+                        profile.copy(tsubasa = effectiveBlock, tsubasaMalformed = false),
+                        effective?.verifiedPairings.orEmpty(),
+                        commitAction,
+                    )
+                }
+            }
+            val previous = _tunnelProfile.value ?: cachedTunnel()
+            val prepared = withContext(Dispatchers.Default) {
+                val built = tunnelProfilePreparer.prepare(reconciledProfile, verifiedPairings)
+                com.leviknet.vpn.vpn.retainExternalPool(built, previous)
+            }
+            FetchedTunnelProfile(prepared, action)
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
+    suspend fun cachedTsubasaRevision(subscriptionId: String? = null): Long {
+        val token = readToken() ?: return 0L
+        val owner = serviceRouteOwner(token)
+        val deviceId = withContext(Dispatchers.IO) { runCatching { deviceIdentity.deviceId() }.getOrNull() } ?: return 0L
+        val subId = subscriptionId ?: _tunnelProfile.value?.subscriptionId ?: return 0L
+        return withContext(Dispatchers.IO) {
+            readTsubasaAssignmentCacheBlocking(owner, deviceId, subId)?.lastConfirmedRevision ?: 0L
+        }
+    }
+
+    /**
+     * Atomically commits any staged generation-overlap assignment after the new module connects
+     * cleanly and passes real end-to-end verification, pairing [assignmentId] with [moduleSha256].
+     */
+    suspend fun commitVerifiedTsubasaConnection(assignmentId: String, moduleSha256: String) {
+        val token = readToken() ?: return
+        val owner = serviceRouteOwner(token)
+        val deviceId = withContext(Dispatchers.IO) { runCatching { deviceIdentity.deviceId() }.getOrNull() } ?: return
+        sessionCacheMutex.withLock {
+            if (readToken() != token) return@withLock
+            val currentProfile = _tunnelProfile.value ?: withContext(Dispatchers.IO) { cachedTunnelBlocking() } ?: return@withLock
+            val subId = currentProfile.subscriptionId
+            val existing = withContext(Dispatchers.IO) {
+                readTsubasaAssignmentCacheBlocking(owner, deviceId, subId)
+            } ?: return@withLock
+            val updated = TsubasaAssignmentPolicy.commitVerifiedConnection(
+                cache = existing,
+                assignmentId = assignmentId,
+                moduleSha256 = moduleSha256,
+                isModuleHashDenied = { sha -> tsubasaHost?.isModuleHashDenied(sha) == true },
+            ) ?: return@withLock
+            if (updated != existing) {
+                withContext(Dispatchers.IO) { writeTsubasaAssignmentCacheBlocking(updated) }
+                val active = updated.active
+                if (active != null) {
+                    val refreshedServers = currentProfile.servers.map { server ->
+                        val cfg = server.tsubasaConfig ?: return@map server
+                        val updatedLoc = active.locations.firstOrNull { it.locationId == cfg.locationId } ?: return@map server
+                        server.copy(
+                            tsubasaConfig = cfg.copy(
+                                revision = active.revision,
+                                validUntil = active.validUntil,
+                                endpoints = updatedLoc.endpoints,
+                                verifiedPairings = active.verifiedPairings.filterKeys { id ->
+                                    updatedLoc.endpoints.any { it.assignmentId == id }
+                                },
+                            ),
+                        )
+                    }
+                    val updatedProfile = currentProfile.copy(
+                        servers = refreshedServers,
+                        tsubasaRevision = active.revision,
+                        tsubasaValidUntil = active.validUntil,
+                    )
+                    persistPreparedTunnel(updatedProfile)
+                    _tunnelProfile.value = updatedProfile
+                }
+            }
+        }
+    }
+
+    private fun readTsubasaAssignmentCacheBlocking(
+        owner: String,
+        deviceId: String,
+        subscriptionId: String,
+    ): TsubasaAssignmentCache? {
+        val bytes = try {
+            secureStore.get(SecureFileStore.TSUBASA_ASSIGNMENTS)
+        } catch (_: Exception) {
+            secureStore.remove(SecureFileStore.TSUBASA_ASSIGNMENTS)
+            return null
+        } ?: return null
+        return try {
+            val decoded = json.decodeFromString(TsubasaAssignmentCache.serializer(), bytes.decodeToString())
+            val bound = TsubasaAssignmentPolicy.bindOrWipe(decoded, owner, deviceId, subscriptionId)
+            if (bound == null && decoded.owner != owner) {
+                secureStore.remove(SecureFileStore.TSUBASA_ASSIGNMENTS)
+            }
+            bound
+        } catch (_: Exception) {
+            secureStore.remove(SecureFileStore.TSUBASA_ASSIGNMENTS)
+            null
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    private fun writeTsubasaAssignmentCacheBlocking(cache: TsubasaAssignmentCache) {
+        val encoded = json.encodeToString(TsubasaAssignmentCache.serializer(), cache).encodeToByteArray()
+        try {
+            secureStore.put(SecureFileStore.TSUBASA_ASSIGNMENTS, encoded)
+        } finally {
+            encoded.fill(0)
+        }
+    }
+
+    private fun clearTsubasaAssignmentsBlocking() {
+        secureStore.remove(SecureFileStore.TSUBASA_ASSIGNMENTS)
+    }
+
     private suspend fun fetchPreparedTunnelProfile(
         token: String,
         subscriptionId: String,
@@ -617,9 +827,12 @@ class AppRepository(
 
         return try {
             val decoded = json.decodeFromString<PreparedTunnelProfile>(bytes.decodeToString())
+            val tsubasaAllowed = tsubasaHost?.let { it.isEnabled() && it.hasRunnableModule() } ?: true
+            val now = Instant.now()
             val sanitized = com.leviknet.vpn.vpn.enforceExternalPoolAccess(decoded.copy(servers = decoded.servers.filter {
                 it.engine in supportedTunnelEngines &&
                     (it.engine != TunnelEngineKind.LEVIK_YANDEX || supportsYandex()) &&
+                    (it.engine != TunnelEngineKind.LEVIK_TSUBASA || (tsubasaAllowed && it.hasUsableTsubasaConfig(tsubasaHost, now))) &&
                     // Caches from before 2.8.3 may hold Remnawave's stub link as a server.
                     !it.isSubscriptionPlaceholder()
             }))
@@ -830,6 +1043,20 @@ class AppRepository(
                 _activeServiceRoutes.value = null
                 _serviceRouteExclusions.value = false
             }
+            if (selected.engine == TunnelEngineKind.LEVIK_TSUBASA) {
+                val (state, detail) = evaluateTsubasaServiceRouteState(
+                    subscriptionId = profile.subscriptionId,
+                    owner = owner,
+                    pending = pendingServiceRoutes,
+                    stored = stored,
+                    enabled = enabled,
+                )
+                _activeServiceRoutes.value = null
+                _serviceRouteExclusions.value = false
+                _serviceRouteState.value = state
+                _serviceRouteDetail.value = detail
+                return@withLock base
+            }
             if (serviceRouteEndpoint(profile, selected) == null) {
                 if (selected.isStandardMobileServer() && profile.ltePersonal?.entry == selected.syncHost() && selected.syncPort() == 443) {
                     _serviceRouteDetail.value = "lte_personal"
@@ -866,7 +1093,9 @@ class AppRepository(
         enabled: Boolean,
         isCurrent: () -> Boolean,
     ): ServiceRouteProfile? {
-        val endpoint = serviceRouteEndpoint(profile, selected) ?: return null
+        val endpoint = serviceRouteEndpoint(profile, selected)
+            ?: serviceRouteAnchorEndpointForTsubasa(profile, selected)
+            ?: return null
         val token = readToken() ?: return null
         val owner = serviceRouteOwner(token)
         if (!enabled && !sessionCacheMutex.withLock {
@@ -877,6 +1106,42 @@ class AppRepository(
             profile.subscriptionId, endpoint,
         ))
         val policy = response.profile ?: return null
+        if (selected.engine == TunnelEngineKind.LEVIK_TSUBASA) {
+            if (policy.rules.isNotEmpty()) {
+                val accepted = sessionCacheMutex.withLock {
+                    requireCurrentServiceRouteScope(token, profile.subscriptionId)
+                    if (!isCurrent()) return@withLock false
+                    val currentDisk = runCatching { withContext(Dispatchers.IO) { readServiceRouteSet() } }
+                        .getOrElse { CachedServiceRouteSet() }
+                    val (nextPending, nextDisk) = recordMandatoryTsubasaServiceRoutePolicy(
+                        subscriptionId = profile.subscriptionId,
+                        owner = owner,
+                        policy = policy,
+                        currentPending = pendingServiceRoutes,
+                        currentDiskSet = currentDisk,
+                    )
+                    pendingServiceRoutes = nextPending
+                    if (nextDisk != currentDisk) {
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                val bytes = json.encodeToString(CachedServiceRouteSet.serializer(), nextDisk)
+                                    .encodeToByteArray()
+                                try { secureStore.put(SecureFileStore.SERVICE_ROUTES, bytes) } finally { bytes.fill(0) }
+                            }
+                        }
+                    }
+                    _serviceRouteState.value = "unsupported"
+                    _serviceRouteDetail.value = "tsubasa_not_supported"
+                    true
+                }
+                if (!accepted) return null
+                apiClient.reportServiceRoutes(
+                    token,
+                    ServiceRouteReport(policy.revision, policy.fingerprint, "unsupported", emptyList(), "tsubasa_not_supported"),
+                )
+            }
+            return null
+        }
         require(policy.exitFor(selected) != null) { "Service route registry does not include the selected endpoint" }
         if (selected.engine == TunnelEngineKind.LEVIK_TUIC && policy.rules.isNotEmpty()) {
             sessionCacheMutex.withLock {
@@ -897,6 +1162,15 @@ class AppRepository(
         }
     }
 
+    private fun serviceRouteAnchorEndpointForTsubasa(
+        profile: PreparedTunnelProfile,
+        selected: TunnelServer,
+    ): ServiceRouteEndpoint? {
+        if (profile.gameOnly || selected.engine != TunnelEngineKind.LEVIK_TSUBASA) return null
+        val config = selected.tsubasaConfig ?: return null
+        return ServiceRouteEndpoint(config.sourceHost, config.sourcePort, "vless")
+    }
+
     private fun serviceRouteEndpoint(profile: PreparedTunnelProfile, selected: TunnelServer): ServiceRouteEndpoint? {
         if (profile.gameOnly || selected.engine !in setOf(TunnelEngineKind.XRAY, TunnelEngineKind.LEVIK_TUIC) ||
             selected.isMobileServer() || selected.isHomeRoadServer() || selected.id.startsWith("external:")
@@ -906,6 +1180,25 @@ class AppRepository(
         val protocol = if (selected.engine == TunnelEngineKind.LEVIK_TUIC) "tuic" else
             (selected.outbound["protocol"] as? JsonPrimitive)?.content ?: return null
         return ServiceRouteEndpoint(host, port, protocol)
+    }
+
+    /** True when the current session/subscription has mandatory service routes that Tsubasa must not bypass. */
+    suspend fun hasMandatoryServiceRoutes(subscriptionId: String): Boolean {
+        if (requiresLocalServiceRoutes()) return true
+        val token = readToken() ?: return false
+        val owner = serviceRouteOwner(token)
+        val hasPending = sessionCacheMutex.withLock {
+            pendingServiceRoutes?.takeIf { it.belongsTo(subscriptionId, owner) }?.policy?.rules?.isNotEmpty() == true
+        }
+        if (hasPending) return true
+        val stored = try {
+            withContext(Dispatchers.IO) { readServiceRoutes(subscriptionId, owner) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        return stored?.rules?.isNotEmpty() == true
     }
 
     /** Launched after connection; this optional receipt must never delay a protected transport. */
@@ -1131,7 +1424,10 @@ class AppRepository(
 
     private suspend fun writeSessionToken(token: String) = sessionCacheMutex.withLock {
         withContext(Dispatchers.IO) {
-            if (readTokenBlocking() != token) clearServiceRoutesBlocking()
+            if (readTokenBlocking() != token) {
+                clearServiceRoutesBlocking()
+                clearTsubasaAssignmentsBlocking()
+            }
             val encoded = token.encodeToByteArray()
             try { secureStore.put(SecureFileStore.SESSION_TOKEN, encoded) } finally { encoded.fill(0) }
         }
@@ -1195,6 +1491,7 @@ class AppRepository(
     private fun clearAuthenticationBlocking(keepPendingRevocation: Boolean) {
         secureStore.remove(SecureFileStore.SESSION_TOKEN)
         clearServiceRoutesBlocking()
+        clearTsubasaAssignmentsBlocking()
         secureStore.remove(SecureFileStore.YANDEX_DOCUMENT)
         secureStore.remove(SecureFileStore.SITE_REPAIR)
         if (!keepPendingRevocation) {
@@ -1217,6 +1514,10 @@ class AppRepository(
 
     private suspend fun reconcileCachedProfile(account: MobileAccountResponse) {
         // Caller holds profileMutex then sessionCacheMutex; do not re-enter cachedTunnel().
+        val previousUserKey = _account.value?.user?.userKey
+        if (previousUserKey != null && previousUserKey != account.user.userKey) {
+            withContext(Dispatchers.IO) { clearTsubasaAssignmentsBlocking() }
+        }
         val cached = withContext(Dispatchers.IO) { cachedTunnelBlocking() } ?: return
         _tunnelProfile.value = cached
         val subscription = account.subscriptions.firstOrNull { it.uuid == cached.subscriptionId }
@@ -1230,9 +1531,11 @@ class AppRepository(
         val relayUnavailable = !subscription.capabilities.whitelistRelay ||
             TunnelEngineKind.LEVIK_RELAY !in supportedTunnelEngines
         val yandexUnavailable = !subscription.capabilities.yandexRelay || !supportsYandex()
+        val ownerSwitched = previousUserKey != null && previousUserKey != account.user.userKey
         val filtered = cached.copy(servers = cached.servers.filter {
             (it.engine != TunnelEngineKind.LEVIK_RELAY || !relayUnavailable) &&
-                (it.engine != TunnelEngineKind.LEVIK_YANDEX || !yandexUnavailable)
+                (it.engine != TunnelEngineKind.LEVIK_YANDEX || !yandexUnavailable) &&
+                (it.engine != TunnelEngineKind.LEVIK_TSUBASA || !ownerSwitched)
         }, relayCredentialExpiresAt = if (relayUnavailable) null else cached.relayCredentialExpiresAt)
         val sanitized = if (relayUnavailable) com.leviknet.vpn.vpn.withoutExternalPool(filtered) else filtered
         if (sanitized != cached) {
@@ -1249,6 +1552,7 @@ class AppRepository(
     private fun clearTunnelProfile() {
         secureStore.remove(SecureFileStore.TUNNEL_PROFILE)
         secureStore.remove(SecureFileStore.SELECTED_SERVER)
+        clearTsubasaAssignmentsBlocking()
         _tunnelProfile.value = null
     }
 
@@ -1315,7 +1619,25 @@ private val REGULAR_PROFILE_ENGINES = setOf(
     TunnelEngineKind.LEVIK_TUIC,
     TunnelEngineKind.LEVIK_TRUSTTUNNEL,
     TunnelEngineKind.LEVIK_GAME,
+    TunnelEngineKind.LEVIK_TSUBASA,
 )
+
+internal fun TunnelServer.hasUsableTsubasaConfig(
+    host: TsubasaHostBridge?,
+    now: Instant = Instant.now(),
+): Boolean {
+    val config = tsubasaConfig ?: return false
+    val validUntil = runCatching { Instant.parse(config.validUntil) }.getOrNull() ?: return false
+    if (!validUntil.isAfter(now)) return false
+    return config.endpoints.any { endpoint ->
+        if (endpoint.presetId !in com.leviknet.vpn.vpn.TSUBASA_SUPPORTED_PRESETS) return@any false
+        val expiry = runCatching { Instant.parse(endpoint.expiresAt) }.getOrNull() ?: return@any false
+        if (!expiry.isAfter(now)) return@any false
+        val pairedHash = config.verifiedPairings[endpoint.assignmentId]
+        if (pairedHash != null && host?.isModuleHashDenied(pairedHash) == true) return@any false
+        host == null || host.supportsEndpoint(endpoint.generation, endpoint.requiredCapabilities.toSet())
+    }
+}
 
 internal fun mergePreparedProfiles(
     xray: PreparedTunnelProfile,
@@ -1481,4 +1803,46 @@ sealed interface LoginPollResult {
     data object Denied : LoginPollResult
     /** A wrong number or "this is not me" on the user's other device. */
     data object Declined : LoginPollResult
+}
+
+internal fun evaluateTsubasaServiceRouteState(
+    subscriptionId: String,
+    owner: String,
+    pending: AppRepository.CachedServiceRoutes?,
+    stored: ServiceRouteProfile?,
+    enabled: Boolean,
+): Pair<String, String?> {
+    val existing = pending?.takeIf { it.belongsTo(subscriptionId, owner) }?.policy
+    val cached = existing?.takeIf { stored == null || it.revision >= stored.revision } ?: stored
+    return if (cached != null && cached.rules.isNotEmpty()) {
+        "unsupported" to "tsubasa_not_supported"
+    } else {
+        (if (enabled) "pending" else "disabled") to null
+    }
+}
+
+internal fun recordMandatoryTsubasaServiceRoutePolicy(
+    subscriptionId: String,
+    owner: String,
+    policy: ServiceRouteProfile,
+    currentPending: AppRepository.CachedServiceRoutes?,
+    currentDiskSet: AppRepository.CachedServiceRouteSet,
+): Pair<AppRepository.CachedServiceRoutes, AppRepository.CachedServiceRouteSet> {
+    val candidate = AppRepository.CachedServiceRoutes(subscriptionId, owner, policy)
+    val previousPending = currentPending?.takeIf { it.belongsTo(subscriptionId, owner) }
+    val nextPending = if (previousPending != null && policy.revision < previousPending.policy.revision) {
+        previousPending
+    } else {
+        candidate
+    }
+    val validForDisk = runCatching { policy.validate() }.isSuccess
+    val existingDisk = currentDiskSet.records
+        .singleOrNull { it.belongsTo(subscriptionId, owner) }
+        ?.policy
+    val nextDisk = if (validForDisk && (existingDisk == null || policy.revision >= existingDisk.revision)) {
+        runCatching { currentDiskSet.updated(candidate) }.getOrDefault(currentDiskSet)
+    } else {
+        currentDiskSet
+    }
+    return nextPending to nextDisk
 }

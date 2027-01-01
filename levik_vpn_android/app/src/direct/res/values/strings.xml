@@ -27,4 +27,18 @@
     <string name="notification_channel_updates">App updates</string>
     <string name="notification_channel_updates_desc">Notifications about new versions of Levik VPN</string>
     <string name="notification_update_available">Levik VPN %1$s is available. Tap to update.</string>
+    <string name="core_module_section_title">Tsubasa Transport Module</string>
+    <string name="core_module_active_version">Active version: %1$s</string>
+    <string name="core_module_active_builtin">Active version: %1$s (built-in)</string>
+    <string name="core_module_unavailable">Unavailable on this device</string>
+    <string name="core_module_disabled">Disabled</string>
+    <string name="core_module_ready_next_connect">Ready for next connection (%1$s)</string>
+    <string name="core_module_fallback_load">Switched back to the previous verified version because the update failed to load.</string>
+    <string name="core_module_fallback_self_test">Switched back to the previous verified version after a compatibility check failed.</string>
+    <string name="core_module_fallback_crashed">Switched back to the previous verified version after an unexpected stop.</string>
+    <string name="core_module_fallback_denied">Switched back because the previous module version was revoked by security policy.</string>
+    <string name="core_module_fallback_incompatible">Switched back because the module version is incompatible with this app version.</string>
+    <string name="core_module_fallback_abi">This device architecture is not supported by the downloaded module.</string>
+    <string name="core_module_bg_download_title">Background transport updates</string>
+    <string name="core_module_bg_download_desc">Download verified transport updates silently over unmetered networks and apply on the next connection.</string>
 </resources>

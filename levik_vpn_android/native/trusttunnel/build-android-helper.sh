@@ -53,6 +53,10 @@ helper_dir="${source_dir}/cmd/levik-trusttunnel"
 mkdir -p "${helper_dir}"
 cp "${project_dir}/source/levik-trusttunnel/main.go" "${helper_dir}/main.go"
 
+if [[ "${1:-}" == "--module" ]]; then
+    exec bash "$project_dir/../socks-core/build.sh" trusttunnel "$source_dir" "$go_bin" "$toolchain" "$version"
+fi
+
 build_abi() {
     local abi="$1" goarch="$2" compiler="$3" goarm="${4:-}"
     local output="${output_dir}/${abi}/libleviktrusttunnel.so"

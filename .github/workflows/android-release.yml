@@ -230,6 +230,18 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Set up Tsubasa Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Prepare and verify pinned Tsubasa source
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TSUBASA_GO_BIN=%s/bin/go\n' "$(go env GOROOT)" >>"${GITHUB_ENV}"
+          bash levik_vpn_android/native/tsubasa/scripts/prepare-upstream.sh
+
       - name: Set up Yandex Go 1.26.8
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -291,6 +303,8 @@ jobs:
       - name: Build independently signed release artifacts
         working-directory: levik_vpn_android
         env:
+          LEVIK_CORE_MODULE_ROOT_PUBLIC_KEY: ${{ vars.LEVIK_CORE_MODULE_ROOT_PUBLIC_KEY }}
+          LEVIK_CORE_MODULE_BACKUP_ROOT_PUBLIC_KEY: ${{ vars.LEVIK_CORE_MODULE_BACKUP_ROOT_PUBLIC_KEY }}
           LEVIK_DIRECT_SIGNING_STORE_FILE: ${{ runner.temp }}/levik-release-secrets/direct-release.keystore
           LEVIK_DIRECT_SIGNING_STORE_PASSWORD: ${{ secrets.DIRECT_SIGNING_STORE_PASSWORD }}
           LEVIK_DIRECT_SIGNING_KEY_ALIAS: ${{ secrets.DIRECT_SIGNING_KEY_ALIAS }}
@@ -338,6 +352,7 @@ jobs:
             --relay-jni-directory levik_whitelist_relay/build/android/jniLibs \
             --yandex-jni-directory levik_vpn_android/native/yandex/build/android/jniLibs \
             --tuic-jni-directory levik_vpn_android/native/tuic/build/android/jniLibs \
+            --tsubasa-jni-directory levik_vpn_android/native/tsubasa/build/android/jniLibs \
             --source-lock release/native-sources.lock.json \
             --output-directory "${RUNNER_TEMP}/levik-native-sbom"
 

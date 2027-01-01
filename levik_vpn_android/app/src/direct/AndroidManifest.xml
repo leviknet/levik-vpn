@@ -1,11 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- LevikDrop: a transfer the user started or accepted goes on in the background, docs/levik-drop.md. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <application>
+        <!-- Disable WorkManager auto-init so isolated :core_* processes never bootstrap WorkManager;
+             LevikVpnApplication provides on-demand Configuration only in the main process. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
+
         <!-- Lint inspects this flavor manifest before merging the main VPN declaration. -->
         <service
             android:name=".vpn.LevikVpnService"
@@ -14,6 +28,33 @@
             android:name=".vpn.YandexGuestRefreshService"
             android:process=":yandex_guest"
             android:exported="false" />
+
+        <!-- Isolated, non-exported CoreHostService slots for verified native transport modules. -->
+        <service
+            android:name=".corehost.TsubasaCoreHostService"
+            android:process=":core_tsubasa"
+            android:exported="false"
+            android:stopWithTask="false" />
+        <service
+            android:name=".corehost.TsubasaStandbyCoreHostService"
+            android:process=":core_tsubasa_standby"
+            android:exported="false"
+            android:stopWithTask="false" />
+        <service
+            android:name=".corehost.CoreProbeHostService"
+            android:process=":core_probe"
+            android:exported="false"
+            android:stopWithTask="true" />
+        <service
+            android:name=".corehost.TuicCoreHostService"
+            android:process=":core_tuic"
+            android:exported="false"
+            android:stopWithTask="false" />
+        <service
+            android:name=".corehost.TrustTunnelCoreHostService"
+            android:process=":core_trusttunnel"
+            android:exported="false"
+            android:stopWithTask="false" />
         <activity
             android:name=".vpn.YandexGuestActivity"
             android:process=":yandex_guest"

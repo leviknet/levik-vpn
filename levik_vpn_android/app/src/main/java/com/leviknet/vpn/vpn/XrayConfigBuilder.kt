@@ -86,6 +86,12 @@ internal class XrayConfigBuilder(
         proxy: LocalProxyEndpoint,
     ): PreparedTunnelProfile = withSocksProxy(profile, tuicServerId, TunnelEngineKind.LEVIK_TUIC, proxy)
 
+    fun withTsubasaProxy(
+        profile: PreparedTunnelProfile,
+        tsubasaServerId: String,
+        proxy: LocalProxyEndpoint,
+    ): PreparedTunnelProfile = withSocksProxy(profile, tsubasaServerId, TunnelEngineKind.LEVIK_TSUBASA, proxy)
+
     fun withSocksProxy(
         profile: PreparedTunnelProfile,
         serverId: String,
@@ -104,7 +110,16 @@ internal class XrayConfigBuilder(
                 put("pass", proxy.password)
             })
         }
-        val proxied = server.copy(engine = TunnelEngineKind.XRAY, outbound = proxyOutbound, tuicConfig = null, trustTunnelConfig = null)
+        val proxied = server.copy(
+            engine = TunnelEngineKind.XRAY,
+            outbound = proxyOutbound,
+            relayConfig = null,
+            yandexConfig = null,
+            tuicConfig = null,
+            gameConfig = null,
+            trustTunnelConfig = null,
+            tsubasaConfig = null,
+        )
         return profile.copy(servers = listOf(proxied) + profile.servers.filter { it.engine == TunnelEngineKind.XRAY })
     }
 
@@ -709,8 +724,8 @@ internal class XrayConfigBuilder(
         val stream = (outbound["streamSettings"] as? JsonObject) ?: buildJsonObject {}
         val protocol = (outbound["protocol"] as? JsonPrimitive)?.contentOrNull?.lowercase()
         val transport = (stream["network"] as? JsonPrimitive)?.contentOrNull?.lowercase()
-        // TCP TLS fragmentation must not replace Hysteria's UDP packet socket.
-        if (protocol in setOf("hysteria", "hysteria2", "tuic", "wireguard") ||
+        // TCP TLS fragmentation must not replace Hysteria's UDP packet socket or loopback SOCKS5.
+        if (protocol in setOf("hysteria", "hysteria2", "tuic", "wireguard", "socks") ||
             transport in setOf("hysteria", "hysteria2", "quic", "kcp", "mkcp")
         ) return outbound
         // A server-chosen Finalmask already shapes the traffic; a second fragmenter would fight it.

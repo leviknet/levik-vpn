@@ -10,6 +10,7 @@ enum class ServerProtocol(val label: String) {
     TUIC("TUIC"),
     TRUSTTUNNEL_H2("TrustTunnel H2"),
     TRUSTTUNNEL_H3("TrustTunnel H3"),
+    TSUBASA("Tsubasa"),
     OTHER(""),
 }
 
@@ -27,6 +28,7 @@ data class ServerProtocolGroup(
 
 fun TunnelServer.protocol(): ServerProtocol {
     if (engine == TunnelEngineKind.LEVIK_TUIC) return ServerProtocol.TUIC
+    if (engine == TunnelEngineKind.LEVIK_TSUBASA) return ServerProtocol.TSUBASA
     trustTunnelConfig?.let { return if (it.quic) ServerProtocol.TRUSTTUNNEL_H3 else ServerProtocol.TRUSTTUNNEL_H2 }
     if (engine != TunnelEngineKind.XRAY) return ServerProtocol.OTHER
     return when ((outbound["protocol"] as? JsonPrimitive)?.content?.lowercase()) {
@@ -44,16 +46,18 @@ fun TunnelServer.protocol(): ServerProtocol {
 fun groupProtocolVariants(servers: List<TunnelServer>): List<ServerProtocolGroup> {
     val groups = mutableListOf<MutableList<TunnelServer>>()
     val hosts = mutableListOf<String?>()
-    val (anchored, ordinary) = servers.partition { it.trustTunnelConfig?.groupWithVless != null }
+    val (anchored, ordinary) = servers.partition {
+        it.trustTunnelConfig?.groupWithVless != null || it.tsubasaConfig != null
+    }
     (ordinary + anchored).forEach { server ->
         val protocol = server.protocol()
-        val anchor = server.trustTunnelConfig?.groupWithVless
+        val anchor = server.sourceAnchor()
         val host = server.endpointHost()?.takeIf {
             protocol != ServerProtocol.OTHER && server.effectiveCategory() == TunnelServerCategory.REGULAR
         }
         val index = if (host == null) -1 else groups.indices.firstOrNull { index ->
             groups[index].first().countryCode.equals(server.countryCode, ignoreCase = true) &&
-                (if (anchor == null) hosts[index] == host else groups[index].any { it.matchesVlessAnchor(anchor) }) &&
+                (if (anchor == null) hosts[index] == host else groups[index].any { it.matchesSourceAnchor(anchor) }) &&
                 groups[index].none { it.protocol() == protocol }
         } ?: -1
         if (index >= 0) {
@@ -66,14 +70,22 @@ fun groupProtocolVariants(servers: List<TunnelServer>): List<ServerProtocolGroup
     return groups.map { variants -> ServerProtocolGroup(variants.sortedBy { it.protocol().ordinal }) }
 }
 
-private fun TunnelServer.matchesVlessAnchor(anchor: TrustTunnelVlessEndpoint): Boolean {
-    trustTunnelConfig?.groupWithVless?.let { return it == anchor }
-    return protocol() == ServerProtocol.VLESS && syncHost() == anchor.host && syncPort() == anchor.port
+private fun TunnelServer.sourceAnchor(): TrustTunnelVlessEndpoint? =
+    trustTunnelConfig?.groupWithVless ?: tsubasaConfig?.let {
+        TrustTunnelVlessEndpoint(it.sourceHost.lowercase(), it.sourcePort)
+    }
+
+private fun TunnelServer.matchesSourceAnchor(anchor: TrustTunnelVlessEndpoint): Boolean {
+    sourceAnchor()?.let { return it.host.equals(anchor.host, ignoreCase = true) && it.port == anchor.port }
+    return protocol() == ServerProtocol.VLESS &&
+        syncHost()?.equals(anchor.host, ignoreCase = true) == true &&
+        syncPort() == anchor.port
 }
 
 /** The host that names this server across the user's apps (FavoriteNodes); null for Yandex. */
 fun TunnelServer.syncHost(): String? {
     relayConfig?.let { return it.node.host }
+    tsubasaConfig?.let { return it.sourceHost.lowercase() }
     if (yandexConfig != null) return null
     // Local engines (relay, Yandex) point the outbound at loopback: not a server identity.
     return endpointHost()?.takeUnless { it == "localhost" || it == "::1" || it.startsWith("127.") }
@@ -83,6 +95,7 @@ fun TunnelServer.syncHost(): String? {
 fun TunnelServer.syncPort(): Int? {
     if (relayConfig != null || syncHost() == null) return null
     tuicConfig?.let { return it.port.takeIf(::isPort) }
+    tsubasaConfig?.let { return it.sourcePort.takeIf(::isPort) }
     val settings = outbound["settings"] as? JsonObject ?: return null
     if ((settings["address"] as? JsonPrimitive)?.content?.isNotBlank() == true) return portOf(settings["port"])
     for (key in listOf("vnext", "servers")) {
@@ -98,6 +111,7 @@ private fun isPort(value: Int): Boolean = value in 1..65_535
 
 private fun TunnelServer.endpointHost(): String? {
     tuicConfig?.let { return it.address }
+    tsubasaConfig?.let { return it.sourceHost.lowercase() }
     val settings = outbound["settings"] as? JsonObject ?: return null
     (settings["address"] as? JsonPrimitive)?.content?.takeIf(String::isNotBlank)?.let { return it.lowercase() }
     for (key in listOf("vnext", "servers")) {

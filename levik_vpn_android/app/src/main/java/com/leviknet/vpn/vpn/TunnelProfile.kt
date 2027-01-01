@@ -4,6 +4,7 @@ import com.leviknet.vpn.data.RoutingPreset
 import java.util.Locale
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonObject
 
 @Serializable
@@ -23,6 +24,9 @@ data class TunnelProfile(
     val game: TunnelGameAccess? = null,
     val externalPool: ExternalServerPool? = null,
     val externalPoolAllowed: Boolean = false,
+    /** Optional Tsubasa overlay parsed in isolation by [TunnelProfileParser]. */
+    @Transient val tsubasa: TsubasaProfileBlock? = null,
+    @Transient val tsubasaMalformed: Boolean = false,
 )
 
 @Serializable
@@ -52,6 +56,10 @@ enum class TunnelEngineKind {
     /** Levik Game: only the selected games, their UDP through the Direct-only Game sidecar. */
     @SerialName("levik-game")
     LEVIK_GAME,
+
+    /** Tsubasa UDP transport through the Direct-only isolated CoreHostService; Xray keeps TUN and routing. */
+    @SerialName("levik-tsubasa")
+    LEVIK_TSUBASA,
 }
 
 @Serializable
@@ -240,6 +248,8 @@ data class PreparedTunnelProfile(
     val externalPool: ExternalServerPool? = null,
     val externalPoolAllowed: Boolean = false,
     val ltePersonal: LtePersonal? = null,
+    val tsubasaRevision: Long? = null,
+    val tsubasaValidUntil: String? = null,
 )
 
 @Serializable
@@ -258,6 +268,7 @@ data class TunnelServer(
     val tuicConfig: TuicServerConfig? = null,
     val gameConfig: GameServerConfig? = null,
     val trustTunnelConfig: TrustTunnelServerConfig? = null,
+    val tsubasaConfig: TsubasaServerConfig? = null,
 )
 
 fun TunnelServer.effectiveCategory(): TunnelServerCategory =
@@ -313,8 +324,10 @@ fun TunnelServer.isRussianServer(): Boolean =
 fun TunnelServer.isHomeRoadServer(): Boolean = name.trimStart().startsWith("\uD83C\uDFE0")
 
 // A home exit is only ever the user's own choice. TUIC is a rung of Smart Auto's protocol ladder.
-fun TunnelServer.isEligibleForAutomaticSelection(): Boolean =
+// Tsubasa stays manual-only unless the dedicated `tsubasa_smart_auto` rollout flag is enabled.
+fun TunnelServer.isEligibleForAutomaticSelection(tsubasaAutoEnabled: Boolean = false): Boolean =
     id != EXTERNAL_AUTO_ID && !id.startsWith("external:") &&
-        engine in AUTOMATIC_ENGINES && !isHomeRoadServer() && (!isRussianServer() || isStandardMobileServer())
+        (engine in AUTOMATIC_ENGINES || (tsubasaAutoEnabled && engine == TunnelEngineKind.LEVIK_TSUBASA)) &&
+        !isHomeRoadServer() && (!isRussianServer() || isStandardMobileServer())
 
 private val AUTOMATIC_ENGINES = setOf(TunnelEngineKind.XRAY, TunnelEngineKind.LEVIK_TUIC)

@@ -28,6 +28,7 @@ class MobileApiClient(
     private val requireAttestation: Boolean,
     private val json: Json,
     refreshEndpoints: () -> Boolean = { false },
+    private val tsubasaProfileHeadersProvider: () -> Map<String, String> = { emptyMap() },
 ) {
     private val endpoints = ApiEndpoints(baseUrl, refreshEndpoints)
 
@@ -102,10 +103,17 @@ class MobileApiClient(
     }
 
     suspend fun account(accessToken: String): MobileAccountResponse {
+        val accountHeaders = buildMap {
+            put("X-Levik-Access-Details", "1")
+            put("X-Levik-Personal-IP", "1")
+            if (!BuildConfig.IS_PLAY_DISTRIBUTION) {
+                tsubasaProfileHeadersProvider()["X-Levik-Tsubasa"]?.let { put("X-Levik-Tsubasa", it) }
+            }
+        }
         val response = request<MobileAccountResponse>(
             method = METHOD_GET,
             path = ACCOUNT_PATH,
-            extraHeaders = mapOf("X-Levik-Access-Details" to "1", "X-Levik-Personal-IP" to "1"),
+            extraHeaders = accountHeaders,
             body = EMPTY_BODY,
             accessToken = accessToken,
             requiresIntegrity = false,
@@ -159,6 +167,7 @@ class MobileApiClient(
         accessToken: String,
         subscriptionId: String,
         engine: String? = null,
+        tsubasaRevisionHint: Long? = null,
     ): TunnelProfileEnvelope {
         require(engine == null || engine in SUPPORTED_TUNNEL_ENGINES) {
             "Invalid tunnel engine request"
@@ -172,7 +181,10 @@ class MobileApiClient(
             // (its node links and relay token): Direct build only, Play has no Game sidecar.
             extraHeaders = when {
                 engine != null -> emptyMap()
-                !BuildConfig.IS_PLAY_DISTRIBUTION -> DIRECT_PROFILE_HEADERS
+                !BuildConfig.IS_PLAY_DISTRIBUTION -> buildDirectProfileHeaders(
+                    tsubasaHeaders = tsubasaProfileHeadersProvider(),
+                    tsubasaRevisionHint = tsubasaRevisionHint,
+                )
                 else -> TRUSTTUNNEL_PROFILE_HEADERS
             },
         )
@@ -878,6 +890,25 @@ class MobileApiClient(
         internal val CLIENT_HEADER = "android/${BuildConfig.VERSION_NAME}"
         private val USER_AGENT =
             "LevikVPN-Android/${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})"
+    }
+}
+
+internal fun buildDirectProfileHeaders(
+    tsubasaHeaders: Map<String, String>,
+    tsubasaRevisionHint: Long? = null,
+): Map<String, String> = buildMap {
+    put("X-Levik-TrustTunnel", "2")
+    put("X-Levik-Road", "1")
+    put("X-Levik-Game", "android-1")
+    put("X-Levik-External-Pool", "1")
+    if (tsubasaHeaders["X-Levik-Tsubasa"] == "1") {
+        put("X-Levik-Tsubasa", "1")
+        tsubasaHeaders["X-Levik-Tsubasa-Generations"]
+            ?.takeIf { it.isNotBlank() && it.length <= 256 }
+            ?.let { put("X-Levik-Tsubasa-Generations", it) }
+        tsubasaRevisionHint?.takeIf { it > 0L }?.let {
+            put("X-Levik-Tsubasa-Revision", it.toString())
+        }
     }
 }
 

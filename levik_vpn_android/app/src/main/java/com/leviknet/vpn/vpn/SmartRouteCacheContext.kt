@@ -12,9 +12,12 @@ internal object SmartRouteCacheContext {
         fragmentSniHosts: Set<String> = emptySet(),
         manualFragmentation: Boolean = false,
     ): String {
-        val parts = listOf(server.engine.name, server.outbound.toString(), server.tuicConfig?.let {
-            Json.encodeToString(TuicServerConfig.serializer(), it)
-        }.orEmpty()) + settings
+        val parts = listOf(
+            server.engine.name,
+            server.outbound.toString(),
+            server.tuicConfig?.let { Json.encodeToString(TuicServerConfig.serializer(), it) }.orEmpty(),
+            server.tsubasaConfig?.let { Json.encodeToString(TsubasaServerConfig.serializer(), it) }.orEmpty(),
+        ) + settings
         val managed = !manualFragmentation && fragmentSniHosts.isNotEmpty() && server.engine == TunnelEngineKind.XRAY &&
             XrayTransportSni.shouldFragment(RealityRepair.repair(server.outbound), fragmentSniHosts)
         val digest = MessageDigest.getInstance("SHA-256")

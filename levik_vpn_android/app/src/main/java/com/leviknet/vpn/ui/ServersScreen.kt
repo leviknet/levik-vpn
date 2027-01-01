@@ -796,7 +796,7 @@ private fun ServerChoice(
             } else Spacer(Modifier.width(12.dp))
             ChoiceMark(selected)
         }
-        if (selection.advanced && group.variants.size > 1) {
+        if ((selection.advanced || group.variants.any { it.engine == TunnelEngineKind.LEVIK_TSUBASA }) && group.variants.size > 1) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

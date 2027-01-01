@@ -105,8 +105,18 @@ class SubscriptionSyncWorker(
 
             if (selected != null) {
                 container.settings.setSelectedSubscriptionId(selected.uuid)
-                // Refresh decrypted profile and cache on disk
-                runCatching { container.repository.prepareTunnel(selected.uuid) }
+                // Refresh decrypted profile and cache on disk (carries Tsubasa assignment revisions too).
+                val refreshed = runCatching { container.repository.prepareTunnel(selected.uuid) }.getOrNull()
+                if (tsubasaRevocationRequiresDisconnect(
+                        currentEngine = vpnBeforeRefresh.engine,
+                        currentServerId = vpnBeforeRefresh.serverId,
+                        refreshedProfile = refreshed,
+                        connectionState = vpnBeforeRefresh.state,
+                    )
+                ) {
+                    AppLogger.w(TAG, "Tsubasa assignment is no longer active; disconnecting fail-closed")
+                    container.vpnController.disconnect(SessionEnd(EndBy.SYSTEM, "tsubasa_revoked"))
+                }
                 if (cachedBeforeRefresh != null &&
                     cachedBeforeRefresh.subscriptionId != selected.uuid &&
                     container.vpnController.state.value.state !in setOf(
@@ -229,3 +239,18 @@ internal fun relayCapabilityRevocationRequiresDisconnect(
         VpnConnectionState.DISCONNECTED,
         VpnConnectionState.ERROR,
     )
+
+internal fun tsubasaRevocationRequiresDisconnect(
+    currentEngine: TunnelEngineKind?,
+    currentServerId: String?,
+    refreshedProfile: PreparedTunnelProfile?,
+    connectionState: VpnConnectionState,
+): Boolean = currentEngine == TunnelEngineKind.LEVIK_TSUBASA &&
+    connectionState !in setOf(
+        VpnConnectionState.DISCONNECTED,
+        VpnConnectionState.ERROR,
+    ) &&
+    refreshedProfile != null &&
+    refreshedProfile.servers.none {
+        it.id == currentServerId && it.engine == TunnelEngineKind.LEVIK_TSUBASA
+    }

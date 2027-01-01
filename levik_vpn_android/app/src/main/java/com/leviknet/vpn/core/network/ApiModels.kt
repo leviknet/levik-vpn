@@ -119,6 +119,7 @@ data class MobileAccountResponse(
     val orders: List<OrderSummary>,
     val freeProxy: FreeProxySummary,
     val support: MobileSupportSummary? = null,
+    val tsubasaRevision: Long? = null,
 )
 
 @Serializable

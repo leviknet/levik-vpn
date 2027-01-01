@@ -1,0 +1,46 @@
+{
+  "moduleId": "tsubasa",
+  "hostApi": 1,
+  "upstreamRepository": "github.com/AFK-in-RL/tsubasa",
+  "upstreamVersion": "314.72",
+  "upstreamWireProtocol": 2,
+  "generation": "gen2",
+  "requiredCapabilities": [
+    "streams",
+    "datagrams"
+  ],
+  "supportedPresets": [
+    "balanced-v1",
+    "lossy-v1",
+    "low-overhead-v1",
+    "quic-look-v1"
+  ],
+  "toolchain": {
+    "goVersion": "1.27.5",
+    "androidNdkRevision": "29.0.14206865",
+    "androidMinApi": 26,
+    "abis": [
+      "arm64-v8a",
+      "armeabi-v7a",
+      "x86_64"
+    ],
+    "elfPageSizeBytes": 16384
+  },
+  "sourceTree": {
+    "relativePath": "tsubasa-main",
+    "fileCount": 420,
+    "treeSha256": "d214d05566a18d11d5bb30f44ea2b0324d7e76e330ac2990d22d3905702d7273",
+    "keyFileSha256": {
+      "crypto/crypto.go": "bf3866b530818317997bb8040f241f70d82d756ebe11eaf3c58fe0624f9d9353",
+      "go.mod": "6c5330ca908440797cfc4e5db6102b072bac9c1cb5843bb380b364f418e77aab",
+      "go.sum": "cd95707ba3570719c6750217d94797cab85ca5dc9d4487066f536f639c6f92da",
+      "relay/packetio.go": "5dae896428fa3abc6a7a8bae581d6f2343ae4361c746193b31de0389b516e427",
+      "relay/peers.go": "11126452df1a37e3a7e29452506bfdb1618aeb63816b465e5406919de985c3c7",
+      "relay/relay.go": "2375dea99870e0f57448fee0337c5c0e15b42a3bd07bb7ca9f89185b7b5dfe05",
+      "relay/streams.go": "22c4b9ed3e93d01cf4578f0b52ad022654b471eadf2dd29f3eb41d3ab5d3ac0c",
+      "relay/users.go": "cce16701b9cba711820af4f10f1db962f7db279b1f0b2ffa9b005a594b5202e3",
+      "version/version.go": "caac6d0b3b756b1b9b104e6ddfd1d70a9587fc4cd556caf4dd379afb4ab403d9"
+    }
+  },
+  "licenseNote": "Upstream PolyForm-Noncommercial-1.0.0; commercial license for 10,000 users confirmed by owner (contract/keys excluded from git)."
+}

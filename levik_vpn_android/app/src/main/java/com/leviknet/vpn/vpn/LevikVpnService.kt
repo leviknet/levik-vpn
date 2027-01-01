@@ -54,6 +54,7 @@ import com.leviknet.vpn.core.telemetry.PowerState
 import com.leviknet.vpn.core.telemetry.RecoveryAction
 import com.leviknet.vpn.core.telemetry.SessionTrigger
 import com.leviknet.vpn.core.telemetry.TelemetrySessionSettings
+import com.leviknet.vpn.core.telemetry.TsubasaTelemetryStage
 import com.leviknet.vpn.core.telemetry.safeTelemetryCode
 import com.leviknet.vpn.core.telemetry.isBatteryUnrestricted
 import com.leviknet.vpn.core.telemetry.telemetryNetworkType
@@ -1232,14 +1233,26 @@ class LevikVpnService : VpnService() {
             val yandexExpiry = selected.yandexConfig?.let {
                 Instant.ofEpochSecond(it.expiresAt).toString()
             }
-            val connectionExpiresAt = (yandexExpiry ?: selected.relayConfig?.bootstrap?.expiresAt)
+            val tsubasaExpiry = selected.tsubasaConfig?.let { cfg ->
+                val validUntil = runCatching { Instant.parse(cfg.validUntil) }.getOrNull()
+                    ?: throw TunnelEngineFailureException("tsubasa_credential_expired")
+                val latestEndpoint = cfg.endpoints
+                    .mapNotNull { runCatching { Instant.parse(it.expiresAt) }.getOrNull() }
+                    .maxOrNull()
+                    ?: throw TunnelEngineFailureException("tsubasa_credential_expired")
+                minOf(validUntil, latestEndpoint).toString()
+            }
+            val connectionExpiresAt = (yandexExpiry ?: selected.relayConfig?.bootstrap?.expiresAt ?: tsubasaExpiry)
                 ?.also { value ->
-                    require(Instant.parse(value).isAfter(Instant.now())) {
-                        "Relay credential has expired"
+                    if (!Instant.parse(value).isAfter(Instant.now())) {
+                        if (selected.engine == TunnelEngineKind.LEVIK_TSUBASA) {
+                            throw TunnelEngineFailureException("tsubasa_credential_expired")
+                        }
+                        throw IllegalArgumentException("Relay credential has expired")
                     }
                 }
-                ?.let { relayExpiry ->
-                    listOfNotNull(profile.subscriptionExpiresAt, relayExpiry)
+                ?.let { credentialExpiry ->
+                    listOfNotNull(profile.subscriptionExpiresAt, credentialExpiry)
                         .minBy { Instant.parse(it) }
                 }
                 ?: profile.subscriptionExpiresAt
@@ -1322,14 +1335,23 @@ class LevikVpnService : VpnService() {
             if (!selected.id.startsWith("external:")) {
                 profile = container.repository.prepareCachedServiceRoutes(profile, selected, container.appPlatform.flagEnabled("service_routes"))
             }
+            if (selected.engine == TunnelEngineKind.LEVIK_TSUBASA &&
+                container.repository.serviceRouteState.value == "unsupported" &&
+                container.repository.serviceRouteDetail.value == "tsubasa_not_supported"
+            ) {
+                throw TunnelEngineFailureException("tsubasa_service_routes_unsupported")
+            }
             val routes = ServiceRouteConfig.prepare(profile, selected, filesDir, container.settings.autoFallbackServer.value)
             serviceRouteConfig = routes
             telemetry.record { it.attempt(selected.name, selected.telemetryProtocol(), attemptCause) }
 
             var liveProfile = profile
-            val liveOriginals = if (sharingHost == null && selected.isSmartAutoCandidate() &&
+            // Keep Tsubasa in its own isolated CoreHostService process instead of spawning parallel Go probe instances.
+            val liveOriginals = if (sharingHost == null && selected.engine != TunnelEngineKind.LEVIK_TSUBASA &&
+                selected.isSmartAutoCandidate() &&
                 (selected.engine == TunnelEngineKind.XRAY || container.settings.automaticServer.value))
-                SmartRouteSelection.candidates(listOf(selected) + profile.servers.filter { it.id != selected.id && it.isSmartAutoCandidate() &&
+                SmartRouteSelection.candidates(listOf(selected) + profile.servers.filter { it.id != selected.id &&
+                    it.engine != TunnelEngineKind.LEVIK_TSUBASA && it.isSmartAutoCandidate() &&
                     (it.engine == TunnelEngineKind.XRAY || container.settings.automaticServer.value) && !container.appPlatform.underMaintenance(it) })
             else emptyList()
             if (liveOriginals.isNotEmpty()) {
@@ -1470,6 +1492,18 @@ class LevikVpnService : VpnService() {
                     configFactory = RelayXrayConfigFactory { fd, proxy ->
                         regularXrayConfig(
                             configBuilder.withSocksProxy(profile, selected.id, selected.engine, proxy),
+                            fd,
+                            antiDpiEnabled = false,
+                        )
+                    },
+                    tunPlan = xrayTunPlan(primaryDns = primaryDns, secondaryDns = secondaryDns),
+                )
+                TunnelEngineKind.LEVIK_TSUBASA -> TunnelEngineRequest.Tsubasa(
+                    config = requireNotNull(selected.tsubasaConfig) { "Tsubasa server has no configuration" },
+                    configFactory = RelayXrayConfigFactory { fd, proxy ->
+                        // TCP TLS fragmentation does not apply to Tsubasa's UDP transport or loopback SOCKS5 hop.
+                        regularXrayConfig(
+                            configBuilder.withTsubasaProxy(profile, selected.id, proxy),
                             fd,
                             antiDpiEnabled = false,
                         )
@@ -1724,6 +1758,10 @@ class LevikVpnService : VpnService() {
                 startHostSharingMonitor(host)
             }
             // Android has no end-to-end check at startup: "connected" means the core started.
+            // Never treat local loopback port open as VPN liveness; Tsubasa path verification runs separately.
+            if (selected.engine == TunnelEngineKind.LEVIK_TSUBASA) {
+                recordTsubasaTelemetry(engine, prepared, started = true)
+            }
             telemetry.record { it.connected() }
             telemetry.flushSoon()
             AppLogger.i(LOG_TAG, "VPN interface and core started; end-to-end connectivity is monitored separately")
@@ -1732,10 +1770,14 @@ class LevikVpnService : VpnService() {
             stopCoreAndTun()
             throw error
         } catch (error: Throwable) {
+            val failedServerBeforeStop = connectingServer
             val failedNetwork = currentNetwork ?: networkMonitor.activeNetwork()
             val lostDuringHandover = handoverTun.get() != null && connectingServer != null &&
                 (error is NetworkSetupException || error is java.io.IOException) &&
                 !networkMonitor.isUsable(currentNetwork)
+            if (failedServerBeforeStop?.engine == TunnelEngineKind.LEVIK_TSUBASA) {
+                recordTsubasaTelemetry(currentEngine, currentPreparedSession, started = false, failed = true)
+            }
             preserveHandoverBarrier()
             stopCoreAndTun()
             coroutineContext.ensureActive()
@@ -1747,6 +1789,38 @@ class LevikVpnService : VpnService() {
             AppLogger.e(LOG_TAG, "VPN startup failed", error)
             val (failedStage, failedCode) = progress.failure(error)
             telemetry.record { it.attemptFailed(failedStage, failedCode) }
+            // In automatic mode, a failed Tsubasa connect falls back cleanly to an allowed non-Tsubasa transport
+            // of the same subscription (NEVER direct egress). Manual mode stays on the user's choice / kill-switch.
+            if (failedServerBeforeStop?.engine == TunnelEngineKind.LEVIK_TSUBASA &&
+                !manualConnection &&
+                container.settings.automaticServer.value &&
+                fallbackAttempt == null
+            ) {
+                val fallbackProfile = runCatching { readPreparedProfile() }.getOrNull()
+                val alternative = fallbackProfile?.servers?.firstOrNull { candidate ->
+                    candidate.id != failedServerBeforeStop.id &&
+                        candidate.engine != TunnelEngineKind.LEVIK_TSUBASA &&
+                        candidate.isSmartAutoCandidate(tsubasaAutoEnabled = false) &&
+                        !protocolDisabled(candidate) &&
+                        !container.appPlatform.underMaintenance(candidate)
+                }
+                if (alternative != null) {
+                    tunnelHealthPolicy.markCandidateFailed(failedServerBeforeStop.id, SystemClock.elapsedRealtime())
+                    pendingAutoFallback = PendingAutoFallback(failedServerBeforeStop.id, alternative.id)
+                    container.secureStore.put(SecureFileStore.SELECTED_SERVER, alternative.id.encodeToByteArray())
+                    VpnStateStore.update(coreOwner) {
+                        it.copy(state = VpnConnectionState.RECONNECTING, failure = null)
+                    }
+                    showForeground(VpnConnectionState.RECONNECTING, null)
+                    telemetry.record { it.recovery(RecoveryAction.FAILOVER) }
+                    nextAttemptCause = AttemptCause.FAILOVER
+                    connectionJob = serviceScope.launch {
+                        delay(AUTOMATIC_SWITCH_ROLLBACK_DELAY_MS)
+                        connect()
+                    }
+                    return@connection
+                }
+            }
             val failedFallback = fallbackAttempt?.takeIf { attempt ->
                 attempt.targetServerId == attemptedServerId &&
                     pendingAutoFallback?.targetServerId == attempt.targetServerId
@@ -1828,12 +1902,7 @@ class LevikVpnService : VpnService() {
             val failure = when (error) {
                 is UnsatisfiedLinkError -> VpnFailure.CORE_UNAVAILABLE
                 is TunnelEngineUnavailableException -> VpnFailure.CORE_UNAVAILABLE
-                is TunnelEngineFailureException -> when (error.code) {
-                    "relay_native_missing", "relay_process_start_failed", "game_native_missing" ->
-                        VpnFailure.CORE_UNAVAILABLE
-                    "relay_credential_expired" -> VpnFailure.INVALID_PROFILE
-                    else -> VpnFailure.NETWORK
-                }
+                is TunnelEngineFailureException -> classifyTunnelEngineFailure(error.code)
                 is TunnelNetworkRequirementException -> VpnFailure.NETWORK_REQUIREMENT
                 is NetworkSetupException -> VpnFailure.NETWORK
                 is ApiException.Network -> VpnFailure.NETWORK
@@ -2803,7 +2872,9 @@ class LevikVpnService : VpnService() {
             ?.let { id -> profile.servers.firstOrNull { it.id == id } }
             ?.takeIf { !it.isMobileServer() && !protocolDisabled(it) && !container.appPlatform.underMaintenance(it) }
         if (saved != null) return saved
-        val pool = profile.servers.filter { it.isSmartAutoCandidate() && !protocolDisabled(it) && !container.appPlatform.underMaintenance(it) }
+        val pool = profile.servers.filter {
+            it.isSmartAutoCandidate(tsubasaAutoAllowed()) && !protocolDisabled(it) && !container.appPlatform.underMaintenance(it)
+        }
         if (pool.isEmpty()) return null
         val measured = measureLatencies(pool)
         return container.appPlatform.smartAuto.rank(pool, measured, network).firstNotNullOfOrNull { item ->
@@ -3078,6 +3149,16 @@ class LevikVpnService : VpnService() {
                 val samePhysicalNetwork = replacement != null && replacement == lockedCurrent && replacement == coreBoundNetwork
                 val dnsChanged = replacementDns != currentBootstrapDnsServer
                 if (samePhysicalNetwork && coreRunning && currentEngineRequest != null) {
+                    if (currentEngine?.kind == TunnelEngineKind.LEVIK_TSUBASA && !dnsChanged) {
+                        val notified = runCatching {
+                            currentEngine?.onNetworkChanged(coreOwner, currentPreparedSession) == true
+                        }.getOrDefault(false)
+                        if (notified) {
+                            tunnelHealthPolicy.onUnderlyingNetworkChanged(SystemClock.elapsedRealtime())
+                            telemetry.record { it.network(networkType(replacement), NetworkState.CHANGED) }
+                            return@withLock
+                        }
+                    }
                     AppLogger.i(
                         LOG_TAG,
                         "Underlying network changed, triggering reconnect " +
@@ -3133,7 +3214,7 @@ class LevikVpnService : VpnService() {
                     // A live pool can contain native sidecars whose sockets belong to the
                     // old network even after a manual selection. Rebuild them with the core.
                     if (!coreRunning || currentEngineRequest == null || smartAutoNativeProbes.isNotEmpty() ||
-                        container.settings.automaticServer.value && server.isSmartAutoCandidate()) {
+                        container.settings.automaticServer.value && server.isSmartAutoCandidate(tsubasaAutoAllowed())) {
                         reconnectMeasuredNetwork(generation, revision)
                         return@withLock
                     }
@@ -3187,11 +3268,11 @@ class LevikVpnService : VpnService() {
                 if (!networkChanges.current(revision) || !serviceCommands.permitsAutomaticConnection(generation)) return@launch
                 val physical = currentNetwork
                 val source = currentServer ?: connectingServer ?: handoverServer
-                if (physical != null && source?.isSmartAutoCandidate() == true && container.settings.automaticServer.value) {
+                if (physical != null && source?.isSmartAutoCandidate(tsubasaAutoAllowed()) == true && container.settings.automaticServer.value) {
                     val profile = readPreparedProfile()
                     if (currentSubscriptionId == null || currentSubscriptionId == profile.subscriptionId) {
                         val policy = serviceRouteConfig?.policy ?: container.repository.activeServiceRoutes.value ?: profile.serviceRoutes
-                        val pool = networkHandoverCandidates(profile.servers, policy)
+                        val pool = networkHandoverCandidates(profile.servers, policy, tsubasaAutoAllowed())
                             .filterNot { container.appPlatform.isProtocolDisabled(it, physical) || container.appPlatform.underMaintenance(it) }
                         container.appPlatform.smartAuto.handoverWinner(pool, physical)?.let { id ->
                             target = RequiredConnectionTarget(profile.subscriptionId, id)
@@ -3311,12 +3392,13 @@ class LevikVpnService : VpnService() {
      * reconnects straight to it, without measuring every server first.
      */
     private fun moveToNetworkWinner(current: TunnelServer, network: Network): Boolean {
-        if (!container.settings.automaticServer.value || !current.isSmartAutoCandidate()) return false
+        val tsubasaAuto = tsubasaAutoAllowed()
+        if (!container.settings.automaticServer.value || !current.isSmartAutoCandidate(tsubasaAuto)) return false
         val smartAuto = container.appPlatform.smartAuto
         val winnerId = smartAuto.lastWinner(network)?.takeIf { it != current.id } ?: return false
         val profile = runCatching { readPreparedProfile() }.getOrNull() ?: return false
         val winner = profile.servers.firstOrNull { it.id == winnerId }
-            ?.takeIf { it.isSmartAutoCandidate() && !container.appPlatform.isProtocolDisabled(it, network) && !container.appPlatform.underMaintenance(it) }
+            ?.takeIf { it.isSmartAutoCandidate(tsubasaAuto) && !container.appPlatform.isProtocolDisabled(it, network) && !container.appPlatform.underMaintenance(it) }
             ?: return false
         pendingAutoFallback = null
         container.secureStore.put(SecureFileStore.SELECTED_SERVER, winner.id.encodeToByteArray())
@@ -3381,16 +3463,35 @@ class LevikVpnService : VpnService() {
                         progress.reach(AttemptStage.PROFILE, "relay_access_refresh")
                         container.repository.prepareRelayConnection(requireNotNull(currentSubscriptionId))
                     } else null
-                    val server = refreshedProfile?.servers?.firstOrNull {
-                        it.id == originalServer.id && it.engine == TunnelEngineKind.LEVIK_RELAY
-                    } ?: if (refreshedProfile == null) originalServer else error("Selected relay server is unavailable")
-                    val request = if (originalRequest is TunnelEngineRequest.Relay) {
-                        val replacement = requireNotNull(server.relayConfig)
-                        require(relayCredentialHasSameBinding(originalRequest.config, replacement)) {
-                            "Relay credential binding changed"
+                    val latestTsubasaServer = if (originalServer.engine == TunnelEngineKind.LEVIK_TSUBASA) {
+                        resolveActiveTsubasaServerForReconnect(
+                            inMemoryProfile = container.repository.tunnelProfile.value,
+                            readPersistedProfile = { runCatching { readPreparedProfile() }.getOrNull() },
+                            subscriptionId = currentSubscriptionId,
+                            serverId = originalServer.id,
+                        ) ?: throw TunnelEngineFailureException("tsubasa_revoked")
+                    } else null
+                    val server = latestTsubasaServer
+                        ?: refreshedProfile?.servers?.firstOrNull {
+                            it.id == originalServer.id && it.engine == TunnelEngineKind.LEVIK_RELAY
                         }
-                        originalRequest.copy(config = replacement, allowInteractiveVkAuth = false)
-                    } else originalRequest
+                        ?: if (refreshedProfile == null) originalServer else error("Selected relay server is unavailable")
+                    val request = when (originalRequest) {
+                        is TunnelEngineRequest.Relay -> {
+                            val replacement = requireNotNull(server.relayConfig)
+                            require(relayCredentialHasSameBinding(originalRequest.config, replacement)) {
+                                "Relay credential binding changed"
+                            }
+                            originalRequest.copy(config = replacement, allowInteractiveVkAuth = false)
+                        }
+                        is TunnelEngineRequest.Tsubasa -> {
+                            val replacement = requireNotNull(server.tsubasaConfig) {
+                                "Tsubasa server configuration is unavailable"
+                            }
+                            originalRequest.copy(config = replacement)
+                        }
+                        else -> originalRequest
+                    }
                     val relayCredentialRenewed = originalRequest is TunnelEngineRequest.Relay &&
                         request is TunnelEngineRequest.Relay &&
                         relayCredentialExtendsAccess(originalRequest.config, request.config)
@@ -3549,6 +3650,9 @@ class LevikVpnService : VpnService() {
                         stopCoreAndTun()
                         return@withLock
                     }
+                    if (server.engine == TunnelEngineKind.LEVIK_TSUBASA) {
+                        recordTsubasaTelemetry(engine, prepared, started = true)
+                    }
                     telemetry.record { it.connected() }
                     telemetry.flushSoon()
                     AppLogger.i(LOG_TAG, "VPN successfully reconnected")
@@ -3607,12 +3711,7 @@ class LevikVpnService : VpnService() {
                                 is TunnelNetworkRequirementException ->
                                     VpnFailure.NETWORK_REQUIREMENT
                                 is TunnelEngineUnavailableException -> VpnFailure.CORE_UNAVAILABLE
-                                is TunnelEngineFailureException -> when (error.code) {
-                                    "relay_native_missing", "relay_process_start_failed", "game_native_missing" ->
-                                        VpnFailure.CORE_UNAVAILABLE
-                                    "relay_credential_expired" -> VpnFailure.INVALID_PROFILE
-                                    else -> VpnFailure.NETWORK
-                                }
+                                is TunnelEngineFailureException -> classifyTunnelEngineFailure(error.code)
                                 else -> VpnFailure.NETWORK
                             },
                             failureDetail = detail,
@@ -3901,6 +4000,11 @@ class LevikVpnService : VpnService() {
 
     private fun onTunnelEngineTerminalFailure(code: String, engineAttempt: Any) {
         if (!code.matches(Regex("^[a-z0-9_]{1,96}$"))) return
+        if (code.startsWith("tsubasa_")) {
+            AppLogger.w(LOG_TAG, "Tsubasa core host terminated with stable code: $code")
+            handleTsubasaTerminalFailure(code, engineAttempt)
+            return
+        }
         AppLogger.w(LOG_TAG, "Relay engine terminated with stable code: $code")
         val failure = if (code == "relay_credential_expired") {
             VpnFailure.INVALID_PROFILE
@@ -3908,6 +4012,72 @@ class LevikVpnService : VpnService() {
             VpnFailure.NETWORK
         }
         requestRelayFailClosed(failure, relayFailureDetail(code), engineAttempt)
+    }
+
+    private fun handleTsubasaTerminalFailure(code: String, engineAttempt: Any) {
+        val generation = serviceCommands.connectionGeneration ?: return
+        serviceScope.launch {
+            connectionMutex.withLock {
+                if (!serviceCommands.permitsAutomaticConnection(generation) ||
+                    currentEngineAttempt !== engineAttempt ||
+                    !coreRunning || currentEngine?.kind != TunnelEngineKind.LEVIK_TSUBASA
+                ) {
+                    return@withLock
+                }
+                recordTsubasaTelemetry(currentEngine, currentPreparedSession, failed = true)
+                telemetry.record { it.attemptFailed(AttemptStage.CORE, code) }
+                val terminalPolicyOrAuth = code in setOf(
+                    "tsubasa_revoked",
+                    "tsubasa_credential_expired",
+                    "tsubasa_module_denied",
+                    "tsubasa_denied_by_policy",
+                    "tsubasa_module_unavailable",
+                    "tsubasa_module_disabled",
+                    "tsubasa_incompatible_with_apk",
+                    "tsubasa_unsupported_abi",
+                    "tsubasa_service_routes_unsupported",
+                )
+                if (!terminalPolicyOrAuth && container.settings.autoHealingEnabled.value) {
+                    // Single controlled reconnect lets CoreHostClient quarantine a crashed candidate
+                    // and fall back to the previous verified / built-in module without leaking traffic.
+                    scheduleReconnectLocked(AttemptCause.RECONNECT, debounceMs = RECONNECT_DEBOUNCE_MS)
+                    return@withLock
+                }
+                val failure = classifyTunnelEngineFailure(code)
+                val detail = relayFailureDetail(code)
+                reconnectJob?.cancel()
+                reconnectJob = null
+                statsJob?.cancel()
+                statsJob = null
+                profileExpiryJob?.cancel()
+                profileExpiryJob = null
+                activeProfileDeadline = null
+                autoHealingJob?.cancel()
+                autoHealingJob = null
+                networkMonitor.stop(releaseCellular = false)
+                VpnStateStore.set(
+                    coreOwner,
+                    VpnSnapshot(
+                        state = VpnConnectionState.ERROR,
+                        engine = currentServer?.engine,
+                        serverId = currentServer?.id,
+                        serverName = currentServerName,
+                        serverCountryCode = currentServer?.countryCode,
+                        effectiveRoutingProfile = currentServer?.effectiveRoutingProfile(container.settings.routingPreset.value)
+                            ?: EffectiveRoutingProfile.USER_SELECTED,
+                        failure = failure,
+                        failureDetail = detail.take(MAX_FAILURE_DETAIL_LENGTH),
+                    ),
+                )
+                stopCoreAndTun()
+                val enteredLockdown = enterKillSwitchLockdownLocked(detail)
+                endTelemetryAfterFailure(enteredLockdown, code)
+                if (!enteredLockdown) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+        }
     }
 
     private fun requestRelayFailClosed(
@@ -3974,7 +4144,48 @@ class LevikVpnService : VpnService() {
             getString(R.string.relay_native_unavailable)
         "game_no_apps" -> getString(R.string.game_no_apps)
         "game_native_missing" -> getString(R.string.game_native_unavailable)
-        else -> if (code.startsWith("game_")) getString(R.string.game_runtime_stopped) else getString(R.string.relay_runtime_stopped)
+        "tsubasa_service_routes_unsupported" -> getString(R.string.rules_routes_unsupported)
+        "tsubasa_credential_expired", "tsubasa_revoked" -> getString(R.string.tsubasa_credential_expired)
+        "tsubasa_native_missing", "tsubasa_load_failed", "tsubasa_self_test_failed",
+        "tsubasa_module_denied", "tsubasa_denied_by_policy", "tsubasa_module_unavailable",
+        "tsubasa_module_disabled", "tsubasa_incompatible_with_apk",
+        "tsubasa_unsupported_abi", "tsubasa_core_unavailable",
+        -> getString(R.string.tsubasa_core_unavailable)
+        else -> when {
+            code.startsWith("game_") -> getString(R.string.game_runtime_stopped)
+            code.startsWith("tsubasa_") -> getString(R.string.tsubasa_runtime_stopped)
+            else -> getString(R.string.relay_runtime_stopped)
+        }
+    }
+
+    private fun tsubasaAutoAllowed(): Boolean =
+        container.appPlatform.tsubasaSmartAutoEnabled() && serviceRouteConfig == null
+
+    private suspend fun recordTsubasaTelemetry(
+        engine: TunnelEngineAdapter?,
+        prepared: PreparedTunnelEngineSession?,
+        started: Boolean = false,
+        verified: Boolean = false,
+        failed: Boolean = false,
+    ) {
+        val snapshot = runCatching { engine?.tsubasaTelemetry(coreOwner, prepared) }.getOrNull() ?: return
+        val stage = when {
+            verified -> TsubasaTelemetryStage.VERIFIED
+            failed -> TsubasaTelemetryStage.FAILED
+            started && snapshot.usedFallback -> TsubasaTelemetryStage.ROLLED_BACK
+            started -> TsubasaTelemetryStage.STARTED
+            else -> return
+        }
+        telemetry.record { it.setTsubasa(snapshot.toTelemetry(stage)) }
+    }
+
+    private suspend fun notifyCorePathVerified(server: TunnelServer) {
+        val engine = currentEngine ?: return
+        val prepared = currentPreparedSession ?: return
+        runCatching { engine.onPathVerified(coreOwner, prepared) }
+        if (server.engine == TunnelEngineKind.LEVIK_TSUBASA) {
+            recordTsubasaTelemetry(engine, prepared, verified = true)
+        }
     }
 
     private fun relayAccessFailureDetail(error: ApiException): String = getString(when (error) {
@@ -4290,7 +4501,7 @@ class LevikVpnService : VpnService() {
             }
             coroutineContext.ensureActive()
             if (!pending()) return@launch
-            if (blockedOnly || observeOnly || !allowlist && !server.isSmartAutoCandidate()) {
+            if (blockedOnly || observeOnly || !allowlist && !server.isSmartAutoCandidate(tsubasaAutoAllowed())) {
                 val result = when {
                     elapsedMs != null -> InternetCheck.VERIFIED
                     if (allowlist) smartAuto.mobilePhysicalWorks(network) else smartAuto.physicalWorks(network) -> InternetCheck.BLOCKED
@@ -4298,7 +4509,10 @@ class LevikVpnService : VpnService() {
                     else -> InternetCheck.UNKNOWN
                 }
                 coroutineContext.ensureActive()
-                if (pending()) recordInternet(server, network, result)
+                if (pending()) {
+                    recordInternet(server, network, result)
+                    if (result == InternetCheck.VERIFIED) notifyCorePathVerified(server)
+                }
                 return@launch
             }
             val passed = elapsedMs != null
@@ -4317,6 +4531,7 @@ class LevikVpnService : VpnService() {
                 allowlistOffSource = null
                 freezeDetector.checkPassed()
                 recordInternet(server, network, InternetCheck.VERIFIED)
+                notifyCorePathVerified(server)
                 smartAuto.recordSuccess(server, network, hotSwitchContexts[server.id])
                 smartLadder.reset()
                 tunnelHealthPolicy.markCandidateHealthy(server.id)
@@ -4418,7 +4633,7 @@ class LevikVpnService : VpnService() {
         val nowMs = SystemClock.elapsedRealtime()
         val pool = profile.servers.filter { server ->
             server.id != failed.id &&
-                server.isSmartAutoCandidate() &&
+                server.isSmartAutoCandidate(tsubasaAutoAllowed()) &&
                 !container.appPlatform.isProtocolDisabled(server, network) &&
                 !container.appPlatform.underMaintenance(server) &&
                 tunnelHealthPolicy.isCandidateEligible(server.id, nowMs)
@@ -5217,4 +5432,31 @@ internal fun statsSampleIntervalMs(foreground: Boolean, interactive: Boolean): L
     !interactive -> 30_000L
     foreground -> 1_000L
     else -> 5_000L
+}
+
+internal fun resolveActiveTsubasaServerForReconnect(
+    inMemoryProfile: PreparedTunnelProfile?,
+    readPersistedProfile: () -> PreparedTunnelProfile?,
+    subscriptionId: String?,
+    serverId: String,
+): TunnelServer? {
+    val activeProfile = (inMemoryProfile ?: readPersistedProfile())
+        ?.takeIf { it.subscriptionId == subscriptionId }
+        ?: return null
+    return activeProfile.servers.firstOrNull {
+        it.id == serverId && it.engine == TunnelEngineKind.LEVIK_TSUBASA
+    }
+}
+
+internal fun classifyTunnelEngineFailure(code: String): VpnFailure = when (code) {
+    "relay_native_missing", "relay_process_start_failed", "game_native_missing",
+    "tsubasa_native_missing", "tsubasa_load_failed", "tsubasa_self_test_failed",
+    "tsubasa_module_denied", "tsubasa_denied_by_policy", "tsubasa_module_unavailable",
+    "tsubasa_module_disabled", "tsubasa_incompatible_with_apk",
+    "tsubasa_unsupported_abi", "tsubasa_core_unavailable",
+    -> VpnFailure.CORE_UNAVAILABLE
+    "relay_credential_expired", "tsubasa_credential_expired", "tsubasa_revoked",
+    "tsubasa_service_routes_unsupported",
+    -> VpnFailure.INVALID_PROFILE
+    else -> VpnFailure.NETWORK
 }

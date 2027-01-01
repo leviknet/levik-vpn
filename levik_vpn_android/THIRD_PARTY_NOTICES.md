@@ -106,3 +106,10 @@ Android 11+ перечисление интерфейсов. Исходный к
 - [flag-icons](https://github.com/lipis/flag-icons), MIT — флаги стран.
 
 Тексты лицензий поставляются в APK в разделе `assets/licenses/`.
+
+## Tsubasa (Direct)
+
+Модуль `liblevik_core_tsubasa.so` использует [Tsubasa v1.314.72](https://github.com/AFK-in-RL/tsubasa/tree/v1.314.72).
+Версия и контрольная сумма исходного дерева закреплены в `native/tsubasa/UPSTREAM_PIN.json`.
+
+Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)

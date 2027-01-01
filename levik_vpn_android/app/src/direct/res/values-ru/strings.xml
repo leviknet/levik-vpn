@@ -27,4 +27,18 @@
     <string name="notification_channel_updates">Обновления приложения</string>
     <string name="notification_channel_updates_desc">Уведомления о новых версиях Levik VPN</string>
     <string name="notification_update_available">Вышла новая версия Levik VPN %1$s. Нажмите, чтобы обновиться.</string>
+    <string name="core_module_section_title">Модуль транспорта Tsubasa</string>
+    <string name="core_module_active_version">Активная версия: %1$s</string>
+    <string name="core_module_active_builtin">Активная версия: %1$s (встроенная)</string>
+    <string name="core_module_unavailable">Недоступен на этом устройстве</string>
+    <string name="core_module_disabled">Отключён</string>
+    <string name="core_module_ready_next_connect">Готово к следующему подключению (%1$s)</string>
+    <string name="core_module_fallback_load">Выполнен возврат к предыдущей проверенной версии: не удалось загрузить обновление.</string>
+    <string name="core_module_fallback_self_test">Выполнен возврат к предыдущей проверенной версии: проверка совместимости не пройдена.</string>
+    <string name="core_module_fallback_crashed">Выполнен возврат к предыдущей проверенной версии после неожиданного завершения работы.</string>
+    <string name="core_module_fallback_denied">Выполнен возврат: предыдущая версия модуля отозвана политикой безопасности.</string>
+    <string name="core_module_fallback_incompatible">Выполнен возврат: версия модуля несовместима с текущей версией приложения.</string>
+    <string name="core_module_fallback_abi">Архитектура этого устройства не поддерживается загруженным модулем.</string>
+    <string name="core_module_bg_download_title">Фоновая загрузка обновлений транспорта</string>
+    <string name="core_module_bg_download_desc">Скачивать проверенные обновления транспорта без уведомлений в безлимитной сети и применять при следующем подключении.</string>
 </resources>

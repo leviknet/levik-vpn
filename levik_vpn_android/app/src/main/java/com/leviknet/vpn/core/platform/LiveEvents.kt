@@ -21,6 +21,7 @@ enum class LiveEvent(val wireName: String) {
     COMMANDS("commands"),
     RULES("rules"),
     SERVICE_ROUTES("service_routes"),
+    TSUBASA("tsubasa"),
     NOTIFICATIONS("notifications"),
 
     /** LevikDrop transfers changed, docs/levik-drop.md. */

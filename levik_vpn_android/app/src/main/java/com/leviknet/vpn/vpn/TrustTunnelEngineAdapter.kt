@@ -6,6 +6,7 @@ import kotlinx.serialization.json.putJsonObject
 internal class TrustTunnelEngineAdapter(
     executablePath: String,
     xrayRuntime: XrayRuntime,
+    module: ((Boolean) -> SocksModuleStarter?)? = null,
     validate: (String, LocalProxyEndpoint) -> Unit = { _, _ -> },
 ) : TunnelEngineAdapter by LoopbackSocksTunnelEngineAdapter(
     kind = TunnelEngineKind.LEVIK_TRUSTTUNNEL,
@@ -13,7 +14,7 @@ internal class TrustTunnelEngineAdapter(
     xrayRuntime = xrayRuntime,
     createSession = { request, environment ->
         require(request is TunnelEngineRequest.TrustTunnel)
-        trustTunnelSession(executablePath, request.config, environment)
+        trustTunnelSession(executablePath, request.config, environment, module?.invoke(request.config.quic))
     },
     createProbe = { server, environment ->
         server.trustTunnelConfig?.let { trustTunnelSession(executablePath, it, environment) }
@@ -21,8 +22,13 @@ internal class TrustTunnelEngineAdapter(
     validate = validate,
 )
 
-private fun trustTunnelSession(path: String, config: TrustTunnelServerConfig, environment: TunnelEngineEnvironment): NativeSocksSession =
-    AndroidSocksNativeSession(path, "trusttunnel", environment) {
+private fun trustTunnelSession(
+    path: String,
+    config: TrustTunnelServerConfig,
+    environment: TunnelEngineEnvironment,
+    starter: SocksModuleStarter? = null,
+): NativeSocksSession =
+    AndroidSocksNativeSession(path, "trusttunnel", environment, moduleStarter = starter) {
         configureTrustTunnelOutbound(config)
     }
 

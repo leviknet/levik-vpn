@@ -21,6 +21,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +39,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.leviknet.vpn.BuildConfig
 import com.leviknet.vpn.R
+import com.leviknet.vpn.corehost.CoreFallbackReason
+import com.leviknet.vpn.corehost.CoreHostRuntime
+import com.leviknet.vpn.corehost.CoreModuleId
+import com.leviknet.vpn.corehost.CoreModuleLifecycleState
+import com.leviknet.vpn.corehost.CoreModuleStatus
 import com.leviknet.vpn.core.update.AppUpdateDto
 import com.leviknet.vpn.core.update.AppUpdateWorker
 import com.leviknet.vpn.core.update.DirectUpdatePreferences
@@ -110,7 +116,118 @@ internal fun DistributionUpdateSettingsItem(onCheckForUpdates: () -> Unit) {
             )
         }
     }
+    CoreModuleAboutSection()
 }
+
+@Composable
+private fun CoreModuleAboutSection() {
+    val context = LocalContext.current.applicationContext
+    val coreHost = remember(context) {
+        runCatching { CoreHostRuntime.get(context) }.getOrNull()
+    } ?: return
+    val status by coreHost.observeStatus(CoreModuleId.TSUBASA).collectAsState()
+    var bgEnabled by remember(status.backgroundDownloadsEnabled) {
+        mutableStateOf(status.backgroundDownloadsEnabled)
+    }
+
+    val versionText = when {
+        status.state == CoreModuleLifecycleState.DISABLED -> stringResource(R.string.core_module_disabled)
+        status.state == CoreModuleLifecycleState.UNAVAILABLE_DENIED || status.activeVersion == null ->
+            stringResource(R.string.core_module_unavailable)
+        status.activeIsBuiltIn -> stringResource(R.string.core_module_active_builtin, status.activeVersion.orEmpty())
+        else -> stringResource(R.string.core_module_active_version, status.activeVersion.orEmpty())
+    }
+    val stagedLabel = status.stagedVersion?.takeIf { status.readyForNextConnection }
+        ?: status.stagedBuild?.takeIf { status.readyForNextConnection }
+    val fallbackText = coreFallbackReasonMessage(status.lastFallbackReason)
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.core_module_section_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = versionText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (stagedLabel != null) {
+                Text(
+                    text = stringResource(R.string.core_module_ready_next_connect, stagedLabel),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            if (fallbackText != null) {
+                Text(
+                    text = fallbackText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+
+    val coreDownloadTitle = stringResource(R.string.core_module_bg_download_title)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(coreDownloadTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    stringResource(R.string.core_module_bg_download_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = bgEnabled,
+                onCheckedChange = { enabled ->
+                    bgEnabled = enabled
+                    coreHost.setBackgroundDownloadsEnabled(enabled)
+                },
+                modifier = Modifier.semantics { contentDescription = coreDownloadTitle },
+                colors = LevikSwitchDefaults.colors(),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun coreFallbackReasonMessage(reason: CoreFallbackReason): String? = when (reason) {
+    CoreFallbackReason.NONE -> null
+    CoreFallbackReason.LOAD_FAILED -> stringResource(R.string.core_module_fallback_load)
+    CoreFallbackReason.SELF_TEST_FAILED -> stringResource(R.string.core_module_fallback_self_test)
+    CoreFallbackReason.CRASHED -> stringResource(R.string.core_module_fallback_crashed)
+    CoreFallbackReason.DENIED_BY_POLICY -> stringResource(R.string.core_module_fallback_denied)
+    CoreFallbackReason.INCOMPATIBLE_WITH_APK -> stringResource(R.string.core_module_fallback_incompatible)
+    CoreFallbackReason.UNSUPPORTED_ABI -> stringResource(R.string.core_module_fallback_abi)
+}
+
+internal fun formatCoreModuleSummaryState(status: CoreModuleStatus): String =
+    when {
+        status.state == CoreModuleLifecycleState.DISABLED -> "disabled"
+        status.readyForNextConnection -> "ready_next_connect"
+        status.lastFallbackReason != CoreFallbackReason.NONE -> "fallback:${status.lastFallbackReason.code}"
+        status.activeVersion != null -> "active:${status.activeVersion}"
+        else -> "unavailable"
+    }
 
 @Composable
 internal fun DistributionUpdateDialog(

@@ -93,6 +93,19 @@ class AppContainer(application: Application) {
         nativeLibraryDir = application.applicationInfo.nativeLibraryDir.orEmpty(),
         appContext = application,
     )
+    private val tsubasaHost = tunnelEngineRegistry.tsubasaHost()
+
+    private fun tsubasaProfileHeaders(): Map<String, String> {
+        val host = tsubasaHost ?: return emptyMap()
+        if (!host.isEnabled() || !host.hasRunnableModule()) return emptyMap()
+        val generations = host.advertisedGenerations()
+        return buildMap {
+            put("X-Levik-Tsubasa", "1")
+            if (generations.isNotEmpty()) {
+                put("X-Levik-Tsubasa-Generations", generations.joinToString(","))
+            }
+        }
+    }
     val whitelistMapReporter = WhitelistMapReporter(application, settings)
     val telemetryTransport = HttpTelemetryTransport()
     val connectionTelemetry = ConnectionTelemetry(
@@ -188,6 +201,7 @@ class AppContainer(application: Application) {
         ),
         json = json,
         refreshEndpoints = { serviceEndpoints.refresh(ENDPOINTS_RETRY_MS) },
+        tsubasaProfileHeadersProvider = ::tsubasaProfileHeaders,
     )
     val updateManager = createAppUpdateManager(application)
     private val profileDecryptor = HybridProfileDecryptor(deviceIdentity)
@@ -204,10 +218,22 @@ class AppContainer(application: Application) {
             includeGame = TunnelEngineKind.LEVIK_GAME in tunnelEngineRegistry.supportedProfileEngines,
             includeTrustTunnel = TunnelEngineKind.LEVIK_TRUSTTUNNEL in tunnelEngineRegistry.supportedProfileEngines,
             includeExternalPool = !BuildConfig.IS_PLAY_DISTRIBUTION,
+            includeTsubasa = TunnelEngineKind.LEVIK_TSUBASA in tunnelEngineRegistry.supportedProfileEngines &&
+                tsubasaHost?.isEnabled() == true,
+            tsubasaEndpointFilter = { endpoint ->
+                tsubasaHost?.supportsEndpoint(endpoint.generation, endpoint.requiredCapabilities.toSet()) == true
+            },
         ),
         supportedTunnelEngines = tunnelEngineRegistry.supportedProfileEngines,
         json = json,
-    )
+        tsubasaHost = tsubasaHost,
+    ).also { repo ->
+        tsubasaHost?.setOnEndpointVerified { assignmentId, moduleSha256 ->
+            nativeCleanupScope.launch {
+                repo.commitVerifiedTsubasaConnection(assignmentId, moduleSha256)
+            }
+        }
+    }
 
     val powerState = PowerStateMonitor(application)
     val trafficHistoryStore = TrafficHistoryStore(application, json, nativeCleanupScope)
@@ -242,6 +268,7 @@ class AppContainer(application: Application) {
         diagnosticsNote = ::diagnosticsNote,
         drop = dropEngine,
         interactive = powerState.interactive,
+        tsubasaHost = tsubasaHost,
     )
 
     /** A remote request authorizes a summary only. Logs require a local preview and explicit opt-in. */

@@ -13,6 +13,7 @@ internal fun TunnelServer.telemetryProtocol(): TelemetryProtocol = when (engine)
     TunnelEngineKind.LEVIK_TUIC -> TelemetryProtocol.TUIC
     TunnelEngineKind.LEVIK_RELAY -> TelemetryProtocol.RELAY
     TunnelEngineKind.LEVIK_YANDEX -> TelemetryProtocol.YANDEX
+    TunnelEngineKind.LEVIK_TSUBASA -> TelemetryProtocol.TSUBASA
     // The telemetry schema has no Game code yet; "other" keeps the ingest contract.
     TunnelEngineKind.LEVIK_GAME, TunnelEngineKind.LEVIK_TRUSTTUNNEL -> TelemetryProtocol.OTHER
     TunnelEngineKind.XRAY -> xrayTelemetryProtocol(outbound)
@@ -67,8 +68,13 @@ internal fun classifyTunnelFailure(
 ): Pair<AttemptStage, String> = when (error) {
     is UnsatisfiedLinkError, is TunnelEngineUnavailableException -> AttemptStage.CORE to "core_unavailable"
     is TunnelEngineFailureException -> when (error.code) {
-        "relay_native_missing", "relay_process_start_failed" -> AttemptStage.CORE to "core_unavailable"
-        "relay_credential_expired" -> AttemptStage.PROFILE to "profile_expired"
+        "relay_native_missing", "relay_process_start_failed",
+        "tsubasa_native_missing", "tsubasa_load_failed", "tsubasa_self_test_failed",
+        "tsubasa_module_denied", "tsubasa_unsupported_abi", "tsubasa_core_unavailable",
+        -> AttemptStage.CORE to if (error.code.startsWith("tsubasa_")) error.code else "core_unavailable"
+        "relay_credential_expired", "tsubasa_credential_expired", "tsubasa_revoked" ->
+            AttemptStage.PROFILE to if (error.code == "relay_credential_expired") "profile_expired" else error.code
+        "tsubasa_service_routes_unsupported" -> AttemptStage.PROFILE to error.code
         else -> AttemptStage.HANDSHAKE to error.code
     }
     is TunnelNetworkRequirementException -> AttemptStage.TUN to "unreachable"

@@ -101,6 +101,16 @@ val directUpdateSigningCertificateSha256 =
         ?: localProperties.getProperty("levik.updateSigningCertificateSha256")
         ?: System.getenv("LEVIK_UPDATE_SIGNING_CERTIFICATE_SHA256")
         ?: ""
+val directCoreModuleRootPublicKey =
+    providers.gradleProperty("levik.coreModuleRootPublicKey").orNull
+        ?: localProperties.getProperty("levik.coreModuleRootPublicKey")
+        ?: System.getenv("LEVIK_CORE_MODULE_ROOT_PUBLIC_KEY")?.takeIf { it.isNotBlank() }
+        ?: "MIIBSzCCAQMGByqGSM49AgEwgfcCAQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAAAAAAAAAAAAAA////////////////MFsEIP////8AAAABAAAAAAAAAAAAAAAA///////////////8BCBaxjXYqjqT57PrvVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSdNgiG5wSTamZ44ROdJreBn36QBEEEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA//////////+85vqtpxeehPO5ysL8YyVRAgEBA0IABP7l45OmatgLiZ1/u11c3qm8683VB981MyaZLhyIcFTbUpUOEs+KlXgEs9Hls1CIJle5yVM82iM4V8mO4VYBlXk="
+val directCoreModuleBackupRootPublicKey =
+    providers.gradleProperty("levik.coreModuleBackupRootPublicKey").orNull
+        ?: localProperties.getProperty("levik.coreModuleBackupRootPublicKey")
+        ?: System.getenv("LEVIK_CORE_MODULE_BACKUP_ROOT_PUBLIC_KEY")?.takeIf { it.isNotBlank() }
+        ?: "MIIBSzCCAQMGByqGSM49AgEwgfcCAQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAAAAAAAAAAAAAA////////////////MFsEIP////8AAAABAAAAAAAAAAAAAAAA///////////////8BCBaxjXYqjqT57PrvVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSdNgiG5wSTamZ44ROdJreBn36QBEEEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA//////////+85vqtpxeehPO5ysL8YyVRAgEBA0IABEVZ2K0AH1ybx6dNCWEvMNvmeioqRC3jFR/UxrzDvWtM7JYtr12kSiBHM34fi3AcTsyJrT3wn91gppa2+jBHc+U="
 val libXrayAar = layout.projectDirectory.file("libs/libXray.aar").asFile
 val expectedLibXraySha256 = "4708a361a74f7e955635dbe3661cefb459bdc867423c3b1826a2c5a6ea4ac77d"
 val yandexNativeProjectDir = rootProject.file("native/yandex")
@@ -111,6 +121,10 @@ val trustTunnelNativeProjectDir = rootProject.file("native/trusttunnel")
 val trustTunnelNativeJniDir = trustTunnelNativeProjectDir.resolve("build/android/jniLibs")
 val gameNativeProjectDir = rootProject.file("native/game")
 val gameNativeJniDir = gameNativeProjectDir.resolve("build/android/jniLibs")
+val tsubasaNativeProjectDir = rootProject.file("native/tsubasa")
+val tsubasaNativeJniDir = tsubasaNativeProjectDir.resolve("build/android/jniLibs")
+val directCoreHostJniSourceDir = project.file("src/direct/cpp")
+val directCoreHostJniDir = layout.buildDirectory.dir("generated/directCoreHostJniLibs")
 val relayNativeProjectDir = rootProject.file("../levik_whitelist_relay")
 val relayNativeJniDir = rootProject.file("../levik_whitelist_relay/build/android/jniLibs")
 val relayNativeBuildScript = relayNativeProjectDir.resolve("scripts/build-android-client.sh")
@@ -184,7 +198,7 @@ android {
         applicationId = "com.leviknet.vpn"
         minSdk = 26
         targetSdk = 36
-        versionCode = 132
+        versionCode = 133
         versionName = rootProject.version.toString()
 
         buildConfigField("String", "CABINET_BASE_URL", "\"${cabinetBaseUrl.trimEnd('/')}\"")
@@ -274,13 +288,37 @@ android {
                 "DIRECT_UPDATE_SIGNING_CERTIFICATE_SHA256",
                 buildConfigString(normalizedCertificateSha256(directUpdateSigningCertificateSha256)),
             )
+            // Direct CoreHostService & signed dynamic core-module channel (Plan Sections 3.1, 4, 7).
+            // Auto-fetching production core module OTA stays OFF by default until release approval.
+            buildConfigField("boolean", "CORE_HOST_TSUBASA_ENABLED", "true")
+            buildConfigField("boolean", "CORE_HOST_TUIC_ENABLED", "false")
+            buildConfigField("boolean", "CORE_HOST_TRUSTTUNNEL_ENABLED", "false")
+            buildConfigField("boolean", "CORE_MODULE_AUTO_UPDATE_ENABLED", "false")
+            buildConfigField(
+                "String",
+                "CORE_MODULE_ROOT_PUBLIC_KEY",
+                buildConfigString(directCoreModuleRootPublicKey.trim()),
+            )
+            buildConfigField(
+                "String",
+                "CORE_MODULE_BACKUP_ROOT_PUBLIC_KEY",
+                buildConfigString(directCoreModuleBackupRootPublicKey.trim()),
+            )
         }
     }
 
     sourceSets.getByName("main").jniLibs.srcDir(trustTunnelNativeJniDir)
-    sourceSets.getByName("direct").jniLibs.srcDirs(relayNativeJniDir, yandexNativeJniDir, tuicNativeJniDir, gameNativeJniDir)
+    sourceSets.getByName("direct").jniLibs.srcDirs(
+        relayNativeJniDir,
+        yandexNativeJniDir,
+        tuicNativeJniDir,
+        gameNativeJniDir,
+        tsubasaNativeJniDir,
+        directCoreHostJniDir,
+    )
 
     buildFeatures {
+        aidl = true
         buildConfig = true
         compose = true
     }
@@ -386,7 +424,7 @@ val buildDirectRelayNative by tasks.registering(Exec::class) {
 
 fun validateRelayElf(file: File, abi: String, elfClass: Int, machine: Int) {
     check(file.isFile && file.length() > 20L) {
-        "Missing Direct relay executable for $abi: ${file.absolutePath}"
+        "Missing Direct native library for $abi: ${file.absolutePath}"
     }
     val header = file.inputStream().use { input -> ByteArray(20).also { input.readNBytes(it, 0, it.size) } }
     check(
@@ -526,6 +564,68 @@ val validateDirectRelayNativeRuntime by tasks.registering {
     }
 }
 
+val buildDirectTsubasa by tasks.registering(Exec::class) {
+    group = "build"
+    workingDir(tsubasaNativeProjectDir)
+    val toolchain = providers.environmentVariable("TSUBASA_GO_BIN").orElse("")
+    inputs.property("tsubasaGo", toolchain)
+    environment("TSUBASA_GO_BIN", toolchain.get())
+    environment("GO_BIN", "")
+    environment("GOWORK", "off")
+    environment("ANDROID_NDK_HOME", androidComponents.sdkComponents.ndkDirectory.get().asFile)
+    environment("OUTPUT_DIR", tsubasaNativeJniDir)
+    environment("ABIS", relayNativeAbis.keys.joinToString(" "))
+    environment("BUILD_MARKER", "builtin")
+    environment("LEVIK_BUILD", "direct-314.72-1")
+    inputs.file(tsubasaNativeProjectDir.resolve("UPSTREAM_PIN.json"))
+    for (name in listOf("scripts", "include", "source")) inputs.dir(tsubasaNativeProjectDir.resolve(name))
+    outputs.dir(tsubasaNativeJniDir)
+    outputs.file(tsubasaNativeProjectDir.resolve("build/android/metadata.json"))
+    commandLine("bash", "scripts/build-android-core.sh")
+}
+
+val validateDirectTsubasa by tasks.registering {
+    dependsOn(buildDirectTsubasa)
+    doLast {
+        relayNativeAbis.forEach { (abi, expected) ->
+            validateRelayElf(tsubasaNativeJniDir.resolve("$abi/liblevik_core_tsubasa.so"),
+                abi, expected.first, expected.second)
+        }
+    }
+}
+
+val buildDirectCoreHostJni by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds the immutable Direct-only CoreHost JNI bridge (liblevikcorehost.so) with 16KB ELF alignment."
+    workingDir(directCoreHostJniSourceDir)
+    val ndkDir = androidComponents.sdkComponents.ndkDirectory.map { it.asFile.absolutePath }
+    val outDir = directCoreHostJniDir.map { it.asFile.absolutePath }
+    environment("ANDROID_NDK_HOME", ndkDir.get())
+    inputs.files(
+        directCoreHostJniSourceDir.resolve("build-corehost-jni.sh"),
+        directCoreHostJniSourceDir.resolve("levik_core_host_jni.c"),
+        directCoreHostJniSourceDir.resolve("levik_core_host_v1.h"),
+    )
+    outputs.dir(directCoreHostJniDir)
+    commandLine(
+        "bash",
+        directCoreHostJniSourceDir.resolve("build-corehost-jni.sh").absolutePath,
+        outDir.get(),
+    )
+}
+
+val validateDirectCoreHostJniRuntime by tasks.registering {
+    group = "verification"
+    description = "Validates ELF architecture and 16KB alignment for liblevikcorehost.so across Direct ABIs."
+    dependsOn(buildDirectCoreHostJni)
+    doLast {
+        val jniOut = directCoreHostJniDir.get().asFile
+        relayNativeAbis.forEach { (abi, expected) ->
+            validateRelayElf(jniOut.resolve("$abi/liblevikcorehost.so"), abi, expected.first, expected.second)
+        }
+    }
+}
+
 val verifyPlayRelayExclusion by tasks.registering {
     group = "verification"
     description = "Fails if a Play source set can package the Direct-only relay executable."
@@ -537,7 +637,16 @@ val verifyPlayRelayExclusion by tasks.registering {
         val leaked = forbiddenSourceRoots
             .filter(File::exists)
             .flatMap { root -> root.walkTopDown().filter(File::isFile).toList() }
-            .filter { it.name in setOf("liblevikrelay.so", "liblevikyandex.so", "libleviktuic.so", "liblevikgame.so") }
+            .filter {
+                it.name in setOf(
+                    "liblevikrelay.so",
+                    "liblevikyandex.so",
+                    "libleviktuic.so",
+                    "liblevikgame.so",
+                    "liblevikcorehost.so",
+                    "liblevik_core_tsubasa.so",
+                )
+            }
         check(leaked.isEmpty()) {
             "Play-visible source sets contain Direct-only relay artifacts: " +
                 leaked.joinToString { it.absolutePath }
@@ -567,7 +676,14 @@ val verifyPlayPackagedRelayExclusion by tasks.registering {
                 val forbidden = zip.entries().asSequence()
                     .map { entry -> entry.name }
                     .filter { entry ->
-                        entry.substringAfterLast('/').lowercase() in setOf("liblevikrelay.so", "liblevikyandex.so", "libleviktuic.so", "liblevikgame.so")
+                        entry.substringAfterLast('/').lowercase() in setOf(
+                            "liblevikrelay.so",
+                            "liblevikyandex.so",
+                            "libleviktuic.so",
+                            "liblevikgame.so",
+                            "liblevikcorehost.so",
+                            "liblevik_core_tsubasa.so",
+                        )
                     }
                     .toList()
                 check(forbidden.isEmpty()) {
@@ -579,13 +695,13 @@ val verifyPlayPackagedRelayExclusion by tasks.registering {
     }
 }
 
-fun validateDirectUpdatePublicKey() {
+fun validateDirectUpdatePublicKey(encodedKey: String, property: String) {
     val publicKey = try {
-        val encoded = Base64.getDecoder().decode(directUpdateManifestPublicKey.trim())
+        val encoded = Base64.getDecoder().decode(encodedKey.trim())
         KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(encoded))
     } catch (error: Exception) {
         throw GradleException(
-            "levik.updateManifestPublicKey must be a Base64 X.509 ECDSA P-256 public key.",
+            "$property must be a Base64 X.509 ECDSA P-256 public key.",
             error,
         )
     }
@@ -600,7 +716,7 @@ fun validateDirectUpdatePublicKey() {
             publicKey.params.order == expectedP256Parameters.order &&
             publicKey.params.cofactor == expectedP256Parameters.cofactor,
     ) {
-        "levik.updateManifestPublicKey must use the P-256 curve."
+        "$property must use the P-256 curve."
     }
 }
 
@@ -633,7 +749,15 @@ val validateDirectReleaseOtaConfiguration by tasks.registering {
         check(directUpdateManifestPublicKey.isNotBlank()) {
             "Direct release builds require levik.updateManifestPublicKey."
         }
-        validateDirectUpdatePublicKey()
+        val roots = mapOf(
+            "levik.updateManifestPublicKey" to directUpdateManifestPublicKey,
+            "levik.coreModuleRootPublicKey" to directCoreModuleRootPublicKey,
+            "levik.coreModuleBackupRootPublicKey" to directCoreModuleBackupRootPublicKey,
+        )
+        roots.forEach { (name, key) -> validateDirectUpdatePublicKey(key, name) }
+        check(roots.values.map { Base64.getEncoder().encodeToString(Base64.getDecoder().decode(it.trim())) }.distinct().size == roots.size) {
+            "Direct APK, module and recovery keys must be independent"
+        }
         val configuredCertificate = normalizedCertificateSha256(
             directUpdateSigningCertificateSha256,
         )
@@ -698,8 +822,28 @@ tasks.configureEach {
             validateDirectYandexNativeRuntime,
             validateDirectTuicNativeRuntime,
             validateDirectGameNativeRuntime,
+            validateDirectCoreHostJniRuntime,
+            validateDirectTsubasa,
             verifyDirectReleaseRuntimeClasspath,
         )
+    }
+    if (name == "assembleDirectDebug" || name == "assembleDirectRelease") {
+        val variant = name.removePrefix("assembleDirect").lowercase()
+        val apkFolder = layout.buildDirectory.dir("outputs/apk/direct/$variant")
+        val expectedAbis = providers.gradleProperty("levik.abiFilters").orNull
+            ?.split(',')?.map(String::trim)?.filter(String::isNotEmpty)?.ifEmpty { null }
+            ?: relayNativeAbis.keys.toList()
+        doLast {
+            val packages = apkFolder.get().asFile.listFiles().orEmpty().filter { it.extension == "apk" }
+            check(packages.isNotEmpty()) { "Missing Direct APK" }
+            for (file in packages) ZipFile(file).use { apk ->
+                for (abi in expectedAbis) for (lib in listOf("liblevik_core_tsubasa.so", "liblevikcorehost.so")) {
+                    check((apk.getEntry("lib/$abi/$lib")?.size ?: 0L) > 20L) {
+                        "Missing $lib for $abi in ${file.name}"
+                    }
+                }
+            }
+        }
     }
     if (name.startsWith("mergePlay") && name.endsWith("NativeLibs")) {
         dependsOn(verifyPlayRelayExclusion)
@@ -712,7 +856,14 @@ tasks.configureEach {
     if (name.startsWith("mergeDirect") &&
         (name.endsWith("JniLibFolders") || name.endsWith("NativeLibs"))
     ) {
-        dependsOn(validateDirectRelayNativeRuntime, validateDirectYandexNativeRuntime, validateDirectTuicNativeRuntime, validateDirectGameNativeRuntime)
+        dependsOn(
+            validateDirectRelayNativeRuntime,
+            validateDirectYandexNativeRuntime,
+            validateDirectTuicNativeRuntime,
+            validateDirectGameNativeRuntime,
+            validateDirectCoreHostJniRuntime,
+            validateDirectTsubasa,
+        )
     }
     if (name.matches(Regex("^(assemble|bundle)Play(Debug|Release)$"))) {
         finalizedBy(verifyPlayPackagedRelayExclusion)

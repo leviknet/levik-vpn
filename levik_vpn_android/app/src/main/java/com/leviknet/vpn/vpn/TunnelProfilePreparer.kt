@@ -4,6 +4,9 @@ import android.content.res.Resources
 import com.leviknet.vpn.R
 import java.util.Locale
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
 internal fun TunnelServer.localizedName(resources: Resources): String = when {
     engine == TunnelEngineKind.LEVIK_YANDEX -> resources.getString(R.string.yandex_title)
@@ -19,8 +22,13 @@ class TunnelProfilePreparer(
     private val includeGame: Boolean = false,
     private val includeTrustTunnel: Boolean = false,
     private val includeExternalPool: Boolean = false,
+    private val includeTsubasa: Boolean = false,
+    private val tsubasaEndpointFilter: (TsubasaEndpoint) -> Boolean = { true },
 ) {
-    fun prepare(profile: TunnelProfile): PreparedTunnelProfile {
+    fun prepare(
+        profile: TunnelProfile,
+        tsubasaVerifiedPairings: Map<String, String> = emptyMap(),
+    ): PreparedTunnelProfile {
         val converted = xrayRuntime.convertProfile(profile)
         val relayServers = profile.bootstrap?.let { bootstrap ->
             prepareRelayServers(bootstrap, profile.routing)
@@ -57,8 +65,16 @@ class TunnelProfilePreparer(
         val availablePairs = (MAX_SERVERS - baseServers.size).coerceAtLeast(0) / 2
         val trustTunnelServers = profile.source?.takeIf { includeTrustTunnel && game.game?.gameConfig?.only != true }
             ?.let { TrustTunnelLinkParser.parse(it.content).take(availablePairs * 2) }.orEmpty()
+        val existingServers = baseServers + trustTunnelServers
+        val tsubasaServers = prepareTsubasaServers(
+            profile = profile,
+            ordinaryServers = game.ordinary,
+            existingServers = existingServers,
+            gameOnly = game.game?.gameConfig?.only == true,
+            verifiedPairings = tsubasaVerifiedPairings,
+        )
         val externalPool = profile.externalPool?.takeIf { profile.externalPoolAllowed && includeExternalPool && game.game?.gameConfig?.only != true }?.validated()
-        val servers = baseServers + trustTunnelServers + if (externalPool?.servers?.isNotEmpty() == true) listOf(externalAutoServer()) else emptyList()
+        val servers = existingServers + tsubasaServers + if (externalPool?.servers?.isNotEmpty() == true) listOf(externalAutoServer()) else emptyList()
 
         if (servers.isEmpty() && placeholders.isNotEmpty()) {
             throw SubscriptionNoticeException(subscriptionNotice(placeholders.first().name))
@@ -78,7 +94,89 @@ class TunnelProfilePreparer(
             gameOnly = game.game?.gameConfig?.only == true,
             externalPool = externalPool,
             externalPoolAllowed = profile.externalPoolAllowed && includeExternalPool && game.game?.gameConfig?.only != true,
+            tsubasaRevision = profile.tsubasa?.revision,
+            tsubasaValidUntil = profile.tsubasa?.validUntil?.takeIf { tsubasaServers.isNotEmpty() },
         )
+    }
+
+    internal fun prepareTsubasaServers(
+        profile: TunnelProfile,
+        ordinaryServers: List<TunnelServer>,
+        existingServers: List<TunnelServer>,
+        gameOnly: Boolean,
+        verifiedPairings: Map<String, String> = emptyMap(),
+    ): List<TunnelServer> {
+        if (!includeTsubasa || gameOnly) return emptyList()
+        val tsubasa = profile.tsubasa ?: return emptyList()
+        if (tsubasa.state != TsubasaProfileState.READY) return emptyList()
+        val validUntil = tsubasa.validUntil ?: return emptyList()
+        val remainingSlots = (MAX_SERVERS - existingServers.size).coerceAtLeast(0)
+        if (remainingSlots == 0) return emptyList()
+
+        val existingIds = existingServers.mapTo(mutableSetOf(), TunnelServer::id)
+        val existingTags = existingServers.mapTo(mutableSetOf(), TunnelServer::tag)
+        val ordinaryAnchors = ordinaryServers
+            .asSequence()
+            .filter {
+                it.engine == TunnelEngineKind.XRAY &&
+                    it.effectiveCategory() == TunnelServerCategory.REGULAR &&
+                    !it.isHomeRoadServer()
+            }
+            .mapNotNull { server ->
+                val host = server.syncHost()?.lowercase(Locale.ROOT) ?: return@mapNotNull null
+                val port = server.syncPort() ?: return@mapNotNull null
+                host to port
+            }
+            .toSet()
+
+        val result = mutableListOf<TunnelServer>()
+        for (location in tsubasa.locations) {
+            if (result.size >= remainingSlots) break
+            // Keyed strictly to an allowed ordinary source entry (never LTE/Game/Road/hidden).
+            val anchorKey = location.sourceHost.lowercase(Locale.ROOT) to location.sourcePort
+            if (anchorKey !in ordinaryAnchors) continue
+
+            val compatibleEndpoints = location.endpoints
+                .filter { it.presetId in TSUBASA_SUPPORTED_PRESETS && tsubasaEndpointFilter(it) }
+                .sortedBy { if (it.role == TsubasaEndpointRole.PRIMARY) 0 else 1 }
+            if (compatibleEndpoints.isEmpty()) continue
+
+            val stableId = tsubasaServerId(location.locationId)
+            val stableTag = tsubasaServerTag(location.locationId)
+            if (!existingIds.add(stableId) || !existingTags.add(stableTag)) continue
+
+            val primary = compatibleEndpoints.first()
+            result += TunnelServer(
+                id = stableId,
+                tag = stableTag,
+                name = location.displayName,
+                countryCode = location.countryCode.uppercase(Locale.ROOT),
+                // Descriptive non-secret metadata only; never handed to Xray directly without withSocksProxy.
+                outbound = buildJsonObject {
+                    put("tag", stableTag)
+                    put("protocol", "tsubasa")
+                    putJsonObject("settings") {
+                        put("address", primary.host)
+                        put("port", primary.ports.first())
+                    }
+                },
+                engine = TunnelEngineKind.LEVIK_TSUBASA,
+                category = TunnelServerCategory.REGULAR,
+                networkRequirement = TunnelNetworkRequirement.ANY,
+                tsubasaConfig = TsubasaServerConfig(
+                    locationId = location.locationId,
+                    sourceHost = location.sourceHost.lowercase(Locale.ROOT),
+                    sourcePort = location.sourcePort,
+                    revision = tsubasa.revision,
+                    validUntil = validUntil,
+                    endpoints = compatibleEndpoints,
+                    verifiedPairings = verifiedPairings.filterKeys { id ->
+                        compatibleEndpoints.any { it.assignmentId == id }
+                    },
+                ),
+            )
+        }
+        return result
     }
 
     internal fun prepareRelayServers(

@@ -33,8 +33,11 @@ import com.leviknet.vpn.vpn.ProtocolHistoryStore
 import com.leviknet.vpn.vpn.ServerPinger
 import com.leviknet.vpn.vpn.SmartAuto
 import com.leviknet.vpn.vpn.SmartServerRanking
+import com.leviknet.vpn.vpn.TunnelEngineKind
 import com.leviknet.vpn.vpn.TunnelNetworkRequirement
 import com.leviknet.vpn.vpn.TunnelServer
+import com.leviknet.vpn.vpn.TsubasaHostBridge
+import com.leviknet.vpn.vpn.TsubasaRevisionSyncThrottler
 import com.leviknet.vpn.vpn.relayHosts
 import com.leviknet.vpn.vpn.VpnConnectionState
 import com.leviknet.vpn.vpn.VpnSnapshot
@@ -111,6 +114,7 @@ class AppPlatform(
     /** LevikDrop (Direct builds), docs/levik-drop.md. */
     val drop: DropEngine? = null,
     private val interactive: StateFlow<Boolean> = MutableStateFlow(true),
+    private val tsubasaHost: TsubasaHostBridge? = null,
 ) {
     private val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
     private val configFile = File(context.noBackupFilesDir, CONFIG_FILE)
@@ -171,6 +175,8 @@ class AppPlatform(
     private val maintenanceMutex = Mutex()
     private val maintenanceWake = Channel<Unit>(Channel.CONFLATED)
     private val rulesMutex = Mutex()
+    private val tsubasaSyncThrottler = TsubasaRevisionSyncThrottler()
+    private var tsubasaRevisionSyncJob: Job? = null
     private val idleMeter = IdleMeter()
 
     private val mutableMaintenance = MutableStateFlow<List<MaintenanceWindow>>(emptyList())
@@ -229,6 +235,7 @@ class AppPlatform(
     fun start() {
         scope.launch {
             stored = loadStored()
+            applyCoreUpdatePolicyFromConfig(stored?.config)
             publishAnnouncements()
             publishMaintenance()
             refreshConfigIfStale()
@@ -248,10 +255,33 @@ class AppPlatform(
                     SessionStatus.SignedOut -> {
                         forgetSyncState()
                         forgetApprovals()
+                        tsubasaRevisionSyncJob?.cancel()
+                        tsubasaRevisionSyncJob = null
+                        tsubasaSyncThrottler.reset()
                         remote?.forget()
                         drop?.signedOut()
                     }
                     SessionStatus.Loading -> Unit
+                }
+            }
+        }
+        scope.launch {
+            repository.revokedTsubasaAccess.collect { subscriptionId ->
+                val snapshot = vpnController.state.value
+                if (snapshot.engine == TunnelEngineKind.LEVIK_TSUBASA &&
+                    snapshot.state in setOf(VpnConnectionState.CONNECTED, VpnConnectionState.CONNECTING, VpnConnectionState.RECONNECTING) &&
+                    (snapshot.subscriptionId == subscriptionId || snapshot.subscriptionId == null)
+                ) {
+                    vpnController.disconnect(com.leviknet.vpn.core.telemetry.SessionEnd(com.leviknet.vpn.core.telemetry.EndBy.SYSTEM, "tsubasa_revoked"))
+                }
+            }
+        }
+        scope.launch {
+            repository.account.collect { account ->
+                val serverRev = account?.tsubasaRevision ?: return@collect
+                if (serverRev > 0L && tsubasaHost?.isEnabled() == true) {
+                    val cachedRev = repository.cachedTsubasaRevision()
+                    if (serverRev > cachedRev) scheduleTsubasaRevisionSync()
                 }
             }
         }
@@ -420,6 +450,54 @@ class AppPlatform(
 
     fun flagEnabled(key: String): Boolean = RemoteConfigPolicy.flagEnabled(stored?.config, key, salt)
 
+    /** Smart Auto selection for Tsubasa is gated behind its own rollout flag and excluded when mandatory service routes apply. */
+    fun tsubasaSmartAutoEnabled(): Boolean =
+        flagEnabled(RemoteConfigPolicy.FLAG_TSUBASA_SMART_AUTO) && !repository.requiresLocalServiceRoutes()
+
+    private fun applyCoreUpdatePolicyFromConfig(config: RemoteConfig?) {
+        val host = tsubasaHost ?: return
+        host.setOptionalCoreModules(
+            tuic = flagEnabled(RemoteConfigPolicy.FLAG_TUIC_CORE_MODULE),
+            trustTunnel = flagEnabled(RemoteConfigPolicy.FLAG_TRUSTTUNNEL_CORE_MODULE),
+        )
+        host.setRemoteCoreUpdatesEnabled(flagEnabled(RemoteConfigPolicy.FLAG_TSUBASA_CORE_UPDATES))
+        config?.coreCatalogRevisions?.forEach { (moduleId, revision) ->
+            host.notifyCatalogRevisionHint(moduleId, revision)
+        }
+    }
+
+    /** Schedules a jittered, rate-limited Tsubasa assignment refresh without exceeding 30 req/10 min. */
+    internal fun scheduleTsubasaRevisionSync() {
+        if (repository.session.value != SessionStatus.Authenticated || tsubasaHost?.isEnabled() != true) return
+        if (tsubasaRevisionSyncJob?.isActive == true) return
+        val delayMs = tsubasaSyncThrottler.nextDelayMs() ?: return
+        tsubasaRevisionSyncJob = scope.launch {
+            try {
+                delay(delayMs)
+                if (repository.session.value != SessionStatus.Authenticated) return@launch
+                if (!tsubasaSyncThrottler.tryAcquire()) return@launch
+                val subscriptionId = settings.selectedSubscriptionId.value
+                    ?: repository.tunnelProfile.value?.subscriptionId
+                    ?: return@launch
+                try {
+                    val refresher = profileRefresher
+                    if (refresher != null) {
+                        refresher()
+                    } else {
+                        repository.prepareTunnel(subscriptionId)
+                    }
+                    tsubasaSyncThrottler.recordSuccess()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    tsubasaSyncThrottler.recordFailure()
+                }
+            } finally {
+                tsubasaRevisionSyncJob = null
+            }
+        }
+    }
+
     fun protocolAdvice(): ProtocolAdvice? = RemoteConfigPolicy.currentAdvice(stored, System.currentTimeMillis())
 
     fun isProtocolDisabled(server: TunnelServer): Boolean =
@@ -574,6 +652,7 @@ class AppPlatform(
             operatorProtocolRestrictions = OperatorProtocolRestrictions(network, now, fetched.second.disabledProtocols.operator)
         }
         stored = next
+        applyCoreUpdatePolicyFromConfig(next.config)
         if (!syncedDnsBefore && canSyncDnsProvider()) scope.launch { syncSettings() }
         runCatching {
             withContext(Dispatchers.IO) {
@@ -695,7 +774,9 @@ class AppPlatform(
         }
         // Everything but the comparison first: pings cost something.
         if (!due(1.0, 0.0)) return
-        val pool = servers.filter { it.isSmartAutoCandidate() && !isProtocolDisabled(it) && !underMaintenance(it, now) }
+        val pool = servers.filter {
+            it.isSmartAutoCandidate(tsubasaSmartAutoEnabled()) && !isProtocolDisabled(it) && !underMaintenance(it, now)
+        }
         val measured = supervisorScope {
             pool.map { server -> async(Dispatchers.IO) { server.id to runCatching { ServerPinger.measure(server) }.getOrNull() } }
                 .awaitAll()
@@ -769,7 +850,7 @@ class AppPlatform(
     ): TunnelServer? {
         val mobile = current.isMobileServer()
         val pool = servers.filter {
-            (includeCurrent || it.id != current.id) && it.isEligibleForAutomaticSelection() &&
+            (includeCurrent || it.id != current.id) && it.isEligibleForAutomaticSelection(tsubasaSmartAutoEnabled()) &&
                 it.isMobileServer() == mobile && !isProtocolDisabled(it) && !underMaintenance(it, nowMs)
         }
         if (pool.isEmpty()) return null
@@ -1065,6 +1146,7 @@ class AppPlatform(
             }
             LiveEvent.RULES -> scope.launch { applyAccountRules() }
             LiveEvent.SERVICE_ROUTES -> scope.launch { applyServiceRoutes() }
+            LiveEvent.TSUBASA -> scheduleTsubasaRevisionSync()
             LiveEvent.DROP -> drop?.refresh()
             LiveEvent.PRESENCE, LiveEvent.COMMANDS -> Unit
         }
@@ -1115,7 +1197,22 @@ class AppPlatform(
         if (!current()) return@withLock
         try {
             val before = snapshot.serviceRouteFingerprint
-            val policy = repository.refreshServiceRoutes(profile, selected, flagEnabled("service_routes"), ::current) ?: return@withLock
+            val policy = repository.refreshServiceRoutes(profile, selected, flagEnabled("service_routes"), ::current)
+            if (policy == null) {
+                if (selected.engine == TunnelEngineKind.LEVIK_TSUBASA &&
+                    repository.serviceRouteState.value == "unsupported" &&
+                    repository.serviceRouteDetail.value == "tsubasa_not_supported" &&
+                    current()
+                ) {
+                    vpnController.disconnect(
+                        com.leviknet.vpn.core.telemetry.SessionEnd(
+                            com.leviknet.vpn.core.telemetry.EndBy.SYSTEM,
+                            "service_routes_required",
+                        ),
+                    )
+                }
+                return@withLock
+            }
             if (!current()) return@withLock
             if (policy.fingerprint != before && (policy.rules.isNotEmpty() || before != null)) {
                 vpnController.reconfigureServiceRoutes(snapshot)

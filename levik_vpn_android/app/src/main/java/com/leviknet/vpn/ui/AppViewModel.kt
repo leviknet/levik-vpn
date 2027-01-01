@@ -2693,11 +2693,12 @@ class AppViewModel(
 
     /** Regular servers outside maintenance; mobile servers only when the profile has nothing else. */
     private fun automaticServerIds(profile: PreparedTunnelProfile): Set<String> {
+        val tsubasaAuto = appPlatform?.tsubasaSmartAutoEnabled() == true
         val eligibleServerIds = profile.servers
-            .filter(TunnelServer::isEligibleForAutomaticSelection)
+            .filter { it.isEligibleForAutomaticSelection(tsubasaAuto) }
             .mapTo(mutableSetOf(), TunnelServer::id)
         val regularServerIds = profile.servers
-            .filter { it.id in eligibleServerIds && it.isSmartAutoCandidate() }
+            .filter { it.id in eligibleServerIds && it.isSmartAutoCandidate(tsubasaAuto) }
             .mapTo(mutableSetOf(), TunnelServer::id)
         return withoutMaintenance(profile, regularServerIds.ifEmpty { eligibleServerIds })
     }
@@ -2715,7 +2716,8 @@ class AppViewModel(
     ): List<RankedServer> {
         val servers = profile.servers.filter { it.id in serverIds }
         val smartAuto = appPlatform?.smartAuto
-        if (smartAuto != null && servers.all(TunnelServer::isSmartAutoCandidate)) {
+        val tsubasaAuto = appPlatform?.tsubasaSmartAutoEnabled() == true
+        if (smartAuto != null && servers.all { it.isSmartAutoCandidate(tsubasaAuto) }) {
             return smartAuto.rank(servers, measured, relays = relayHosts(profile.servers), preferSniOnStartup = preferSniOnStartup)
         }
         // Protocols that work on the user's operator first, unless none of them answers.

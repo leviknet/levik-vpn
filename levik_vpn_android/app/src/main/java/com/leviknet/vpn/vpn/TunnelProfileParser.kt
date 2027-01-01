@@ -26,6 +26,11 @@ class TunnelProfileParser(
     ): TunnelProfile {
         require(plaintext.size in 2..MAX_PROFILE_BYTES) { "Invalid tunnel profile size" }
         val encodedProfile = plaintext.decodeToString()
+        val rootEnvelope = try {
+            json.parseToJsonElement(encodedProfile).jsonObject
+        } catch (error: Exception) {
+            throw IllegalArgumentException("Invalid tunnel profile JSON", error)
+        }
         val profile = try {
             val compatible = json.decodeFromString<TunnelProfile>(encodedProfile)
             if (compatible.version == RELAY_VERSION || compatible.version == YANDEX_VERSION || compatible.version == TELEMOST_VERSION) {
@@ -70,6 +75,19 @@ class TunnelProfileParser(
             now = now,
         )
         validateRouting(profile.routing)
+        if (profile.version == LEGACY_VERSION) {
+            return when (val tsubasa = TsubasaProfileParser.parseIsolated(
+                element = rootEnvelope["tsubasa"],
+                expectedDeviceId = expectedDeviceId,
+                issuedAt = issuedAt,
+                subscriptionExpiresAt = subscriptionExpiresAt,
+                now = now,
+            )) {
+                is TsubasaProfileParser.ParseOutcome.Absent -> profile
+                is TsubasaProfileParser.ParseOutcome.Valid -> profile.copy(tsubasa = tsubasa.block, tsubasaMalformed = false)
+                is TsubasaProfileParser.ParseOutcome.Malformed -> profile.copy(tsubasa = null, tsubasaMalformed = true)
+            }
+        }
         return profile
     }
 

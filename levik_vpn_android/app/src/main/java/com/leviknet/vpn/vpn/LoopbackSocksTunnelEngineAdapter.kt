@@ -31,13 +31,27 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
+internal fun interface SocksModuleStarter {
+    suspend fun start(config: String, environment: TunnelEngineEnvironment): SocksModuleSession?
+}
+
+internal interface SocksModuleSession {
+    val endpoint: LocalProxyEndpoint
+    fun verified()
+    fun stop(failureCode: String?)
+}
+
 internal interface NativeSocksSession {
     /** Starts the sidecar and returns its loopback SOCKS5 endpoint. */
     suspend fun prepare(): LocalProxyEndpoint
 
     fun stop()
+    fun stopWithFailure(failureCode: String) = stop()
     fun stopProbe() = stop()
     fun onDeviceWake() = Unit
+    suspend fun onNetworkChanged(): Boolean = false
+    fun onPathVerified() = Unit
+    suspend fun telemetrySnapshot(): TsubasaSessionTelemetry? = null
 }
 
 /**
@@ -157,15 +171,15 @@ internal class LoopbackSocksTunnelEngineAdapter(
             lease
         } catch (error: CancellationException) {
             startedLease?.let { xrayRuntime.stop(owner, it) }
-            active.nativeSession.stop()
+            removeAndStop(owner, active)
             throw error
         } catch (error: TunnelEngineFailureException) {
             startedLease?.let { xrayRuntime.stop(owner, it) }
-            active.nativeSession.stop()
+            removeAndStop(owner, active, failureCode = error.code)
             throw error
         } catch (_: Throwable) {
             startedLease?.let { xrayRuntime.stop(owner, it) }
-            active.nativeSession.stop()
+            removeAndStop(owner, active, failureCode = "${protocol}_start_failed")
             socksEngineFailure("${protocol}_start_failed")
         }
     }
@@ -185,18 +199,35 @@ internal class LoopbackSocksTunnelEngineAdapter(
     }
 
     override fun onDeviceWake(owner: Long, prepared: PreparedTunnelEngineSession?) {
+        activeSession(owner, prepared)?.nativeSession?.onDeviceWake()
+    }
+
+    override suspend fun onNetworkChanged(owner: Long, prepared: PreparedTunnelEngineSession?): Boolean =
+        activeSession(owner, prepared)?.nativeSession?.onNetworkChanged() == true
+
+    override fun onPathVerified(owner: Long, prepared: PreparedTunnelEngineSession?) {
+        activeSession(owner, prepared)?.nativeSession?.onPathVerified()
+    }
+
+    override suspend fun tsubasaTelemetry(owner: Long, prepared: PreparedTunnelEngineSession?): TsubasaSessionTelemetry? =
+        activeSession(owner, prepared)?.nativeSession?.telemetrySnapshot()
+
+    private fun activeSession(owner: Long, prepared: PreparedTunnelEngineSession?): ActiveSocksSession? {
         val target = prepared as? PreparedSocksEngineSession
-        val active = synchronized(lock) {
+        return synchronized(lock) {
             val current = sessions[owner] ?: return@synchronized null
             if (target != null && current.prepared !== target) return@synchronized null
             current
         }
-        active?.nativeSession?.onDeviceWake()
     }
 
-    private fun removeAndStop(owner: Long, expected: ActiveSocksSession) {
+    private fun removeAndStop(owner: Long, expected: ActiveSocksSession, failureCode: String? = null) {
         synchronized(lock) { if (sessions[owner] === expected) sessions.remove(owner) }
-        expected.nativeSession.stop()
+        if (failureCode != null) {
+            expected.nativeSession.stopWithFailure(failureCode)
+        } else {
+            expected.nativeSession.stop()
+        }
     }
 
     private class ActiveSocksSession(
@@ -225,6 +256,7 @@ internal class AndroidSocksNativeSession(
     private val protocol: String,
     private val environment: TunnelEngineEnvironment,
     private val supportsWakeChannel: Boolean = false,
+    private val moduleStarter: SocksModuleStarter? = null,
     private val configureOutbound: JsonObjectBuilder.() -> Unit,
 ) : NativeSocksSession {
     private val random = SecureRandom()
@@ -234,6 +266,8 @@ internal class AndroidSocksNativeSession(
     private val wakeName = "levik_${protocol}_wake_${token(18)}"
     private val username = token(18)
     private val password = token(36)
+    internal val usingModule: Boolean get() = moduleSession != null
+    @Volatile private var moduleSession: SocksModuleSession? = null
     @Volatile private var process: java.lang.Process? = null
     @Volatile private var protectServer: LocalServerSocket? = null
     @Volatile private var wakeServer: LocalServerSocket? = null
@@ -247,12 +281,31 @@ internal class AndroidSocksNativeSession(
             val port = ServerSocket(0, 1, InetAddress.getByName(LOOPBACK)).use { it.localPort }
             startProtectServer()
             if (supportsWakeChannel) startWakeServer()
+            val config = sidecarConfig(port).toString()
+            val expected = LocalProxyEndpoint(LOOPBACK, port, username, password)
+            val candidate = moduleStarter?.start(config, environment)
+            if (candidate != null) {
+                moduleSession = candidate
+                if (stopping.get()) {
+                    candidate.stop(null)
+                    throw CancellationException("Session stopped")
+                }
+                coroutineContext.ensureActive()
+                if (candidate.endpoint == expected && loopbackAccepts(port)) {
+                    running.set(true)
+                    return@withContext expected
+                }
+                candidate.stop("module_start_failed")
+                moduleSession = null
+            }
+            coroutineContext.ensureActive()
+            if (stopping.get()) throw CancellationException("Session stopped")
             val native = ProcessBuilder(executable.absolutePath, "run", "-c", "stdin", "--disable-color")
                 .also { it.environment().clear(); it.environment()["GOMEMLIMIT"] = "64MiB" }
                 .start()
             process = native
             // The configuration carries credentials; it is passed on stdin, never written to disk.
-            native.outputStream.use { it.write(sidecarConfig(port).toString().encodeToByteArray()) }
+            native.outputStream.use { it.write(config.encodeToByteArray()) }
             daemon("levik-$protocol-out") { drain(native.inputStream) }
             daemon("levik-$protocol-err") { drain(native.errorStream) }
             daemon("levik-$protocol-wait") {
@@ -301,8 +354,16 @@ internal class AndroidSocksNativeSession(
 
     override fun stopProbe() = stopWithGrace(100L)
 
-    private fun stopWithGrace(graceMs: Long) {
+    override fun onPathVerified() {
+        moduleSession?.verified()
+    }
+
+    override fun stopWithFailure(failureCode: String) = stopWithGrace(1_500L, failureCode)
+
+    private fun stopWithGrace(graceMs: Long, failureCode: String? = null) {
         if (!stopping.compareAndSet(false, true)) return
+        runCatching { moduleSession?.stop(failureCode) }
+        moduleSession = null
         val clientToClose = synchronized(wakeLock) {
             wakeClient.also { wakeClient = null }
         }

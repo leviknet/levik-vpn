@@ -53,6 +53,10 @@ fi
 mkdir -p "${source_dir}/cmd/levik-tuic"
 cp -- "${command_source}" "${source_dir}/cmd/levik-tuic/main.go"
 
+if [[ "${1:-}" == "--module" ]]; then
+  exec bash "$workspace_dir/../socks-core/build.sh" tuic "$source_dir" "$go_bin" "$toolchain/bin" "$version"
+fi
+
 build_abi() {
   local abi="$1" goarch="$2" compiler="$3" interpreter="$4" goarm="${5:-}"
   local destination="${output_dir}/${abi}/libleviktuic.so"

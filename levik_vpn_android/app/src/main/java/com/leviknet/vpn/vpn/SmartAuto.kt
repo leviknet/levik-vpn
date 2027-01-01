@@ -553,6 +553,7 @@ fun smartProtocolLabel(protocol: String): String = when (protocol) {
     "vless-tcp" -> "VLESS"
     "hysteria2" -> "Hysteria 2"
     "tuic" -> "TUIC"
+    "tsubasa" -> "Tsubasa"
     "trojan" -> "Trojan"
     "shadowsocks" -> "Shadowsocks"
     else -> protocol.uppercase()
@@ -562,4 +563,5 @@ fun smartProtocolLabel(protocol: String): String = when (protocol) {
 internal fun TunnelServer.smartProtocol(): String = telemetryProtocol().wire
 
 /** Regular servers Smart Auto may pick: home exits, relays and mobile servers are separate choices. */
-fun TunnelServer.isSmartAutoCandidate(): Boolean = isEligibleForAutomaticSelection() && !isMobileServer()
+fun TunnelServer.isSmartAutoCandidate(tsubasaAutoEnabled: Boolean = false): Boolean =
+    isEligibleForAutomaticSelection(tsubasaAutoEnabled) && !isMobileServer()

@@ -148,6 +148,12 @@ sealed interface TunnelEngineRequest {
         override val tunPlan: TunPlan,
     ) : Socks
 
+    data class Tsubasa(
+        val config: TsubasaServerConfig,
+        override val configFactory: RelayXrayConfigFactory,
+        override val tunPlan: TunPlan,
+    ) : Socks
+
     data class Game(
         val config: GameServerConfig,
         /** The node the user chose as exit; null means the fastest. */
@@ -287,6 +293,24 @@ interface TunnelEngineAdapter {
         owner: Long,
         prepared: PreparedTunnelEngineSession?,
     ) = Unit
+
+    /** Notifies an active session of an underlying network change; returns true if handled in-place. */
+    suspend fun onNetworkChanged(
+        owner: Long,
+        prepared: PreparedTunnelEngineSession?,
+    ): Boolean = false
+
+    /** Called only after real end-to-end VPN traffic passes through the established tunnel. */
+    fun onPathVerified(
+        owner: Long,
+        prepared: PreparedTunnelEngineSession?,
+    ) = Unit
+
+    /** Returns sanitized Tsubasa telemetry for the active/last session, if applicable. */
+    suspend fun tsubasaTelemetry(
+        owner: Long,
+        prepared: PreparedTunnelEngineSession?,
+    ): TsubasaSessionTelemetry? = null
 }
 
 interface NativeRouteProbe : AutoCloseable {
@@ -317,6 +341,9 @@ class TunnelEngineRegistry(
 
     fun require(kind: TunnelEngineKind): TunnelEngineAdapter =
         adapters[kind] ?: throw TunnelEngineUnavailableException(kind)
+
+    fun tsubasaHost(): TsubasaHostBridge? =
+        adapters[TunnelEngineKind.LEVIK_TSUBASA] as? TsubasaHostBridge
 
     fun claimOwner(owner: Long) {
         adapters.values.forEach { it.claimOwner(owner) }

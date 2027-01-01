@@ -184,5 +184,5 @@ object ServerPinger {
     )
 
     private const val MAX_ENDPOINT_DEPTH = 6
-    private val UNANSWERED_PROTOCOLS = setOf("hysteria", "hysteria2", "tuic", "wireguard")
+    private val UNANSWERED_PROTOCOLS = setOf("hysteria", "hysteria2", "tuic", "wireguard", "tsubasa")
 }

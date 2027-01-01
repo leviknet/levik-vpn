@@ -64,6 +64,8 @@ data class RemoteConfig(
     val nodeLoad: Map<String, Double> = emptyMap(),
     val disabledProtocols: DisabledProtocols = DisabledProtocols(),
     val transportSni: TransportSniPolicy = TransportSniPolicy(),
+    /** Optional per-module core catalog revision hints from `/api/app/v1/config`. */
+    val coreCatalogRevisions: Map<String, Long> = emptyMap(),
 )
 
 data class StoredRemoteConfig(
@@ -82,6 +84,10 @@ object RemoteConfigPolicy {
     const val TRANSPORT_SNI_TTL_MS = 6 * 60 * 60 * 1_000L
     const val OPERATOR_PROTOCOL_RESTRICTIONS_TTL_MS = 15 * 60 * 1_000L
     private const val GLOBAL_PROTOCOL_RESTRICTIONS_TTL_MS = 24 * 60 * 60 * 1_000L
+    const val FLAG_TSUBASA_SMART_AUTO = "tsubasa_smart_auto"
+    const val FLAG_TUIC_CORE_MODULE = "tuic_core_module"
+    const val FLAG_TRUSTTUNNEL_CORE_MODULE = "trusttunnel_core_module"
+    const val FLAG_TSUBASA_CORE_UPDATES = "tsubasa_core_updates"
 
     /** Load changes by the minute; an older answer no longer tells free servers from busy ones. */
     const val NODE_LOAD_TTL_MS = 10 * 60 * 1_000L
@@ -97,6 +103,8 @@ object RemoteConfigPolicy {
     private val FLAG_KEY = Regex("^[a-z][a-z0-9_]{1,47}$")
     private val ANNOUNCEMENT_ID = Regex("^[0-9a-f-]{36}$")
     private const val MAX_HOSTS = 32
+    private const val MAX_CORE_CATALOG_REVISIONS = 16
+    private val MODULE_ID = Regex("^[a-z0-9][a-z0-9_-]{0,31}$")
     private val HOSTNAME = Regex("^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 
     fun parse(value: JsonElement): RemoteConfig? {
@@ -131,7 +139,20 @@ object RemoteConfigPolicy {
                 fragmentSniHosts = parseSniHosts(transport?.get("fragmentSniHosts")),
                 preferredSniHosts = parseSniHosts(transport?.get("preferredSniHosts")),
             ),
+            coreCatalogRevisions = parseCoreCatalogRevisions(root["coreCatalogRevisions"]),
         )
+    }
+
+    private fun parseCoreCatalogRevisions(value: JsonElement?): Map<String, Long> {
+        val obj = value as? JsonObject ?: return emptyMap()
+        return obj.entries.asSequence()
+            .mapNotNull { (moduleId, raw) ->
+                val revision = (raw as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.longOrNull
+                    ?.takeIf { it >= 0L }
+                if (MODULE_ID.matches(moduleId) && revision != null) moduleId to revision else null
+            }
+            .take(MAX_CORE_CATALOG_REVISIONS)
+            .toMap()
     }
 
     private fun parseDisabledProtocols(value: JsonElement?): DisabledProtocols {
