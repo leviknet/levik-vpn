@@ -122,6 +122,9 @@ data class TsubasaTelemetry(
     val fecOverheadPct: Int? = null,
     val lossPct: Int? = null,
     val rttMs: Int? = null,
+    val module: TsubasaModule? = null,
+    val update: CoreUpdateObservation? = null,
+    val turbo: TurboDiagnostics? = null,
 )
 
 data class TelemetryClientInfo(
@@ -148,7 +151,7 @@ private val CODE = Regex("^[a-z0-9_.:-]{1,48}$")
 private val NODE_ID = Regex("^n1[0-9a-f]{20}$")
 private val TSUBASA_MODULE_VER = Regex("^[0-9A-Za-z._+-]{1,32}$")
 private val TSUBASA_TOKEN = Regex("^[a-z0-9][a-z0-9._-]{0,31}$")
-private val TSUBASA_ABIS = setOf("arm64-v8a", "armeabi-v7a", "x86_64")
+internal val TSUBASA_ABIS = setOf("arm64-v8a", "armeabi-v7a", "x86_64")
 
 /** The website accepts check times up to a minute. */
 private const val MAX_CHECK_MS = 60_000L
@@ -344,15 +347,24 @@ class SessionRecorder(
     }
 
     @Synchronized
-    fun setTsubasa(report: TsubasaTelemetry) {
-        if (ended != null) return
+    fun setTsubasa(report: TsubasaTelemetry, sampleOnly: Boolean = false): Boolean {
+        if (ended != null) return false
         val previous = tsubasaReport?.takeIf {
-            it.moduleVer == report.moduleVer && it.abi == report.abi && it.generation == report.generation
+            it.moduleVer == report.moduleVer && it.abi == report.abi && it.generation == report.generation &&
+                it.module == report.module
         }
-        val cumulative = report.copy(stages = previous?.stages.orEmpty() + report.stages + report.stage)
-        if (tsubasaReport == cumulative) return
+        if (sampleOnly && previous == null) return false
+        val cumulative = report.copy(
+            stage = if (sampleOnly) previous!!.stage else report.stage,
+            stages = previous?.stages.orEmpty() + report.stages + report.stage,
+            turbo = report.turbo ?: previous?.turbo,
+        )
+        if (tsubasaReport == cumulative) return false
         tsubasaReport = cumulative
         mutations++
+        return previous == null || previous.stage != cumulative.stage || previous.update != cumulative.update ||
+            previous.turbo?.state != cumulative.turbo?.state || previous.turbo?.reason != cumulative.turbo?.reason ||
+            previous.turbo?.secondaryInterface != cumulative.turbo?.secondaryInterface
     }
 
     fun pause() = push("pause") {}
@@ -453,6 +465,12 @@ internal fun tsubasaTelemetryObject(report: TsubasaTelemetry): JsonObject? {
     if (!TSUBASA_TOKEN.matches(report.generation)) return null
     return buildJsonObject {
         put("moduleVer", report.moduleVer)
+        report.update?.writeTo(this)
+        val stages = report.stages + report.stage
+        if (TsubasaTelemetryStage.STARTED in stages || TsubasaTelemetryStage.VERIFIED in stages) {
+            report.module?.writeTo(this)
+            report.turbo?.writeTo(this)
+        }
         put("abi", report.abi)
         put("hostApi", report.hostApi)
         put("generation", report.generation)

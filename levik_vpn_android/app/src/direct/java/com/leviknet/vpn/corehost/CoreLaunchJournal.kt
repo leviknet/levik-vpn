@@ -104,6 +104,13 @@ data class CoreModuleJournalState(
     val pairedAssignments: Map<String, String> = emptyMap(),
 )
 
+internal fun CoreModuleJournalState.hasUsableRevision(revision: Long): Boolean {
+    val ready = stagedCandidate?.takeIf { it.stage != CandidateStage.DOWNLOADED }?.module
+    return listOfNotNull(activeEntry, ready).any {
+        it.releaseNumber >= revision && it.sha256 !in deniedHashes && it.sha256 !in quarantinedHashes
+    }
+}
+
 /**
  * Atomic on-disk launch journal per module (Plan Section 4.1 & 4.2).
  * Survives process crash and device reboot; tracks accepted revisions, denylist,
@@ -134,7 +141,12 @@ class CoreLaunchJournal(
      * active or previous working copies.
      */
     fun recoverOnStartup(nowEpochMs: Long): CoreModuleJournalState = update { current ->
-        val pending = current.inFlightLaunch ?: return@update current
+        val pending = current.inFlightLaunch
+        if (pending == null) {
+            // A process exit after start but before the stability timer leaves a valid, unpromoted trial.
+            val trial = current.stagedCandidate?.takeIf { it.stage == CandidateStage.TRIAL } ?: return@update current
+            return@update current.copy(stagedCandidate = trial.copy(stage = CandidateStage.PROBED))
+        }
         if (pending.isCandidate) {
             val reason = when (pending.phase) {
                 LaunchPhase.LOAD -> CoreFallbackReason.LOAD_FAILED
@@ -223,7 +235,11 @@ class CoreLaunchJournal(
 
         val nextActive = current.activeEntry?.takeUnless { it.sha256 in mergedDenied }
         val nextPrev = current.previousWorkingEntry?.takeUnless { it.sha256 in mergedDenied }
-        val nextStaged = current.stagedCandidate?.takeUnless { it.module.sha256 in mergedDenied }
+        // A superseded, unpromoted binary must never win the next connect over a signed rollback.
+        // Leave the active session and the last working entries intact.
+        val nextStaged = current.stagedCandidate?.takeUnless {
+            it.module.sha256 in mergedDenied || it.module.releaseNumber < pointer.releaseNumber
+        }
 
         current.copy(
             maxAcceptedReleaseNumber = nextMax,

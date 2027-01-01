@@ -47,7 +47,7 @@ class CoreVersionSelector(
         val builtIn = builtInProvider()
 
         return listOfNotNull(
-            state.stagedCandidate?.takeIf { it.stage == CandidateStage.PROBED }?.module,
+            state.stagedCandidate?.takeIf { it.stage != CandidateStage.DOWNLOADED }?.module,
             state.activeEntry,
             state.previousWorkingEntry,
             builtIn,

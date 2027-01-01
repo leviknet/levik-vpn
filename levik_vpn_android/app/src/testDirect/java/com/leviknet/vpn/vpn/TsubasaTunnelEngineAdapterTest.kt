@@ -80,6 +80,40 @@ class TsubasaTunnelEngineAdapterTest {
     )
 
     @Test
+    fun `secondary binding stays in the host and is released on stop`() = runTest {
+        val fakeHandle = FakeCoreSessionHandle(proxyEndpoint)
+        val client = FakeCoreHostClient(onStart = { fakeHandle })
+        var released = 0
+        var binds = 0
+        var isActivePath = false
+        var rebind: (suspend () -> Boolean)? = null
+        val path = object : TsubasaSecondaryPath {
+            override fun setActive(active: Boolean) { isActivePath = active }
+            override fun bind(fd: java.io.FileDescriptor): Boolean { binds++; return isActivePath }
+            override fun close() { released++ }
+        }
+        val session = TsubasaCoreNativeSession(
+            config = serverConfig(endpoint("dual", host = "198.51.100.77")),
+            environment = testEnvironment().copy(tsubasaPath = { rebind = it; path }),
+            coreHostClient = client, clock = clock, wakeScope = this,
+        )
+        session.prepare()
+        val request = client.requests.single()
+        assertTrue(request.alternatePath === path)
+        assertEquals(1, request.configSchema)
+        assertEquals("198.51.100.77", json.decodeFromString(TsubasaCoreConfig.serializer(), request.configJson).host)
+        path.setActive(true)
+        assertTrue(path.bind(java.io.FileDescriptor()))
+        assertEquals(1, binds)
+        assertTrue(requireNotNull(rebind).invoke())
+        assertEquals(1, fakeHandle.networkChangedCount)
+        session.stop()
+        session.stop()
+        assertEquals(1, released)
+        assertFalse(requireNotNull(rebind).invoke())
+    }
+
+    @Test
     fun `resolves hostname to literal IP maps secret to psk and verifies path only on explicit signal`() = runTest {
         val fakeHandle = FakeCoreSessionHandle(proxyEndpoint)
         val fakeClient = FakeCoreHostClient(onStart = { fakeHandle })

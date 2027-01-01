@@ -1,5 +1,7 @@
 package com.leviknet.vpn.corehost
 
+import com.leviknet.vpn.core.telemetry.CoreUpdateObservation
+import com.leviknet.vpn.core.telemetry.TurboDiagnostics
 import com.leviknet.vpn.vpn.LocalProxyEndpoint
 import java.io.File
 import java.util.UUID
@@ -42,6 +44,7 @@ class CoreHostController(
     private val onPolicyChange: (Boolean, Boolean, Boolean) -> Unit = { _, _, _ -> },
     private val onWorkScheduleChange: (enabled: Boolean) -> Unit = {},
     private val onHintSchedule: (CoreModuleId, Long) -> Unit = { _, _ -> },
+    private val onUpdate: (CoreUpdateObservation) -> Unit = {},
 ) : CoreHostClient {
 
     @Volatile
@@ -59,7 +62,55 @@ class CoreHostController(
     }
 
     private val statusFlows = ConcurrentHashMap<CoreModuleId, MutableStateFlow<CoreModuleStatus>>()
-    private val lastObservedCatalogRevision = ConcurrentHashMap<CoreModuleId, Long>()
+    @Volatile
+    private var lastUpdate: CoreUpdateObservation? = null
+
+    private fun report(moduleId: CoreModuleId, status: String, reason: String? = null) {
+        if (moduleId != CoreModuleId.TSUBASA) return
+        val observation = CoreUpdateObservation(status, reason, journals[moduleId]?.snapshot()?.maxAcceptedReleaseNumber)
+        if (observation == lastUpdate) return
+        lastUpdate = observation
+        runCatching { onUpdate(observation) }
+    }
+
+    private fun reportOutcome(moduleId: CoreModuleId, result: CoreSyncOutcome) {
+        when (result) {
+            CoreSyncOutcome.Disabled -> report(moduleId, "disabled", disabledReason(moduleId))
+            CoreSyncOutcome.SkippedNetworkPolicy -> report(moduleId, "deferred", "network_policy")
+            is CoreSyncOutcome.UpToDate -> if (result.outsideRollout) {
+                report(moduleId, "deferred", "outside_rollout")
+            } else {
+                report(moduleId, "current")
+            }
+            is CoreSyncOutcome.StagedAndProbed -> {
+                if (journals[moduleId]?.snapshot()?.stagedCandidate?.stage == CandidateStage.TRIAL) {
+                    report(moduleId, "trial", "awaiting_verification")
+                } else {
+                    report(moduleId, "probed", "awaiting_connection")
+                }
+            }
+            is CoreSyncOutcome.StagedProbeDeferred -> report(moduleId, "deferred", "probe_deferred")
+            is CoreSyncOutcome.ProbeRejected -> report(moduleId, "failed", "probe_failed")
+            is CoreSyncOutcome.Failed -> report(moduleId, "failed", when (result.reason) {
+                "incompatible_apk", "unsupported_host_api", "unsupported_min_api" -> "incompatible_with_apk"
+                "artifact_denied" -> "denied_by_policy"
+                else -> if (result.cause is CoreVerificationException && result.reason != "unsupported_abi") {
+                    "verification_failed"
+                } else {
+                    result.reason
+                }
+            })
+        }
+    }
+
+    internal fun reportWorkerFailure() = report(CoreModuleId.TSUBASA, "failed", "worker_failed")
+
+    private fun disabledReason(moduleId: CoreModuleId): String? = when {
+        !preferences.backgroundDownloadsEnabled -> "user_disabled"
+        !remoteCoreUpdatesEnabled || !adapters.adapterFor(moduleId).enabledByFeatureFlag -> "remote_disabled"
+        moduleId !in updateEngines -> "missing_keys"
+        else -> null
+    }
 
     init {
         CoreModuleId.entries.forEach { moduleId ->
@@ -156,6 +207,8 @@ class CoreHostController(
             try {
                 val handle = launchSelectedPlan(sessionId, request, plan, selector)
                 publishStatus(request.moduleId)
+                if (plan.isCandidateTrial) report(request.moduleId, "trial", "awaiting_verification")
+                if (plan.usedFallback) report(request.moduleId, "fallback", plan.fallbackReason.code)
                 return handle
             } catch (error: CoreHostException) {
                 val (category, reason) = CoreVersionSelector.classifyErrorCode(error.code)
@@ -185,6 +238,11 @@ class CoreHostController(
                     effectiveCategory == SessionFailureCategory.MODULE_DEFECT &&
                     selector.canFallbackForAttempt(request.attemptId)
                 if (!shouldFallback) {
+                    if (effectiveCategory == SessionFailureCategory.MODULE_DEFECT) {
+                        report(request.moduleId, "failed", effectiveReason.code)
+                    } else if (plan.isCandidateTrial) {
+                        report(request.moduleId, "probed", "awaiting_connection")
+                    }
                     throw error
                 }
                 isFallbackRetry = true
@@ -240,6 +298,7 @@ class CoreHostController(
                 hostApiVersion = CoreHostValidation.HOST_API_V1,
                 configSchema = request.configSchema,
                 configJson = request.configJson,
+                alternatePath = request.alternatePath.takeIf { request.moduleId == CoreModuleId.TSUBASA },
                 protectAndBind = { fd ->
                     if (activeSessionClosed.get()) false else request.protectAndBind(fd)
                 },
@@ -260,6 +319,7 @@ class CoreHostController(
                 moduleId = request.moduleId,
                 entry = entry,
                 moduleBuild = startOutcome.moduleBuild.ifBlank { entry.levikBuild },
+                runtimeBuild = startOutcome.moduleBuild.takeIf { it.isNotBlank() },
                 moduleVersion = startOutcome.upstreamVersion.ifBlank { entry.upstreamVersion },
                 abi = abi,
                 isCandidateTrial = plan.isCandidateTrial,
@@ -318,24 +378,53 @@ class CoreHostController(
     override fun currentStatus(moduleId: CoreModuleId): CoreModuleStatus = computeStatus(moduleId)
 
     override fun setBackgroundDownloadsEnabled(enabled: Boolean) {
+        val changed = preferences.backgroundDownloadsEnabled != enabled
         preferences.backgroundDownloadsEnabled = enabled
         refreshAllStatuses()
         onWorkScheduleChange(remoteCoreUpdatesEnabled && enabled)
+        if (changed) scheduleInitialCheck()
     }
 
     override fun isBackgroundDownloadsEnabled(): Boolean = preferences.backgroundDownloadsEnabled
 
     override fun setUnmeteredOnly(unmeteredOnly: Boolean) {
+        if (preferences.unmeteredOnly == unmeteredOnly) return
         preferences.unmeteredOnly = unmeteredOnly
         refreshAllStatuses()
+        onWorkScheduleChange(remoteCoreUpdatesEnabled && preferences.backgroundDownloadsEnabled)
+        scheduleInitialCheck()
     }
 
     override fun isUnmeteredOnly(): Boolean = preferences.unmeteredOnly
 
     override fun setRemoteCoreUpdatesEnabled(enabled: Boolean) {
+        val wasEnabled = remoteCoreUpdatesEnabled
         remoteCoreUpdatesEnabled = featureConfig.tsubasaHostEnabled && enabled
         onPolicyChange(remoteCoreUpdatesEnabled, adapters.tuicDynamicHostEnabled, adapters.trustTunnelDynamicHostEnabled)
-        onWorkScheduleChange(remoteCoreUpdatesEnabled && preferences.backgroundDownloadsEnabled)
+        if (remoteCoreUpdatesEnabled != wasEnabled) {
+            onWorkScheduleChange(remoteCoreUpdatesEnabled && preferences.backgroundDownloadsEnabled)
+            scheduleInitialCheck()
+        }
+    }
+
+    private fun scheduleInitialCheck() {
+        val id = CoreModuleId.TSUBASA
+        val disabled = disabledReason(id)
+        if (disabled != null) {
+            report(id, "disabled", disabled)
+        } else {
+            onHintSchedule(id, 0)
+            reportPendingCheck(id, "pending_check")
+        }
+    }
+
+    private fun reportPendingCheck(id: CoreModuleId, reason: String) {
+        if (id != CoreModuleId.TSUBASA || lastUpdate?.status == "checking") return
+        if (!runCatching { preferences.allowBackgroundDownloadOnCurrentNetwork() }.getOrDefault(false)) {
+            report(id, "deferred", "network_policy")
+        } else {
+            report(id, "queued", reason)
+        }
     }
 
     override fun notifyCatalogRevisionHint(moduleId: CoreModuleId, revision: Long?) {
@@ -343,14 +432,12 @@ class CoreHostController(
         if (!remoteCoreUpdatesEnabled || !preferences.backgroundDownloadsEnabled) return
         val adapter = adapters.adapterFor(moduleId)
         if (!adapter.enabledByFeatureFlag) return
-        val known = maxOf(
-            journals[moduleId]?.snapshot()?.maxAcceptedReleaseNumber ?: 0L,
-            lastObservedCatalogRevision[moduleId] ?: 0L,
-        )
-        if (revision > known) {
-            lastObservedCatalogRevision[moduleId] = revision
-            onHintSchedule(moduleId, revision)
-        }
+        // A signed pointer advances replay protection before the manifest, binary or probe succeeds.
+        // Deduplicate only usable revisions. WorkManager coalesces repeated or concurrent hints.
+        val state = journals[moduleId]?.snapshot() ?: return
+        if (state.hasUsableRevision(revision)) return
+        onHintSchedule(moduleId, revision)
+        reportPendingCheck(moduleId, "hint")
     }
 
     // Periodic work and a configuration hint can overlap in one process.
@@ -358,16 +445,20 @@ class CoreHostController(
 
     suspend fun syncEnabledModulesInBackground(
         checkNetworkPolicy: Boolean = true,
+        fromHint: Boolean = false,
     ): Map<CoreModuleId, CoreSyncOutcome> = syncLock.withLock {
         val results = linkedMapOf<CoreModuleId, CoreSyncOutcome>()
         for (moduleId in CoreModuleId.entries) {
             val adapter = adapters.adapterFor(moduleId)
             val engine = updateEngines[moduleId] ?: continue
+            if (disabledReason(moduleId) == null) report(moduleId, "checking", if (fromHint) "hint" else "periodic")
             val outcome = engine.syncOnce(
                 remoteUpdatesEnabled = remoteCoreUpdatesEnabled,
                 moduleFeatureEnabled = adapter.enabledByFeatureFlag,
                 checkNetworkPolicy = checkNetworkPolicy,
+                onDownloaded = { report(moduleId, "downloaded") },
             )
+            reportOutcome(moduleId, outcome)
             results[moduleId] = outcome
             publishStatus(moduleId)
         }
@@ -382,7 +473,7 @@ class CoreHostController(
             val engine = updateEngines[moduleId] ?: continue
             val staged = journal.snapshot().stagedCandidate ?: continue
             if (staged.stage == CandidateStage.DOWNLOADED) {
-                engine.probeStagedCandidateIfAllowed(staged.module)
+                reportOutcome(moduleId, engine.probeStagedCandidateIfAllowed(staged.module))
                 publishStatus(moduleId)
             }
         }
@@ -425,6 +516,7 @@ class CoreHostController(
         override val moduleId: CoreModuleId,
         private val entry: StoredModuleEntry,
         override val moduleBuild: String,
+        override val runtimeBuild: String?,
         override val moduleVersion: String,
         override val abi: String,
         override val isCandidateTrial: Boolean,
@@ -436,6 +528,26 @@ class CoreHostController(
         private val closedFlag: AtomicBoolean,
     ) : CoreSessionHandle {
         override val moduleSha256: String = entry.sha256
+        override val moduleSource = if (entry.isBuiltIn) "builtin" else "downloaded"
+        override val moduleRevision = if (entry.isBuiltIn) 0L else entry.releaseNumber
+        override val update: CoreUpdateObservation?
+            get() {
+                if (moduleId != CoreModuleId.TSUBASA) return null
+                lastUpdate?.let { return it }
+                val state = journals[moduleId]?.snapshot()
+                val revision = state?.maxAcceptedReleaseNumber
+                disabledReason(moduleId)?.let { return CoreUpdateObservation("disabled", it, revision) }
+                return when (state?.stagedCandidate?.stage) {
+                    CandidateStage.PROBED -> CoreUpdateObservation("probed", "awaiting_connection", revision)
+                    CandidateStage.DOWNLOADED -> CoreUpdateObservation("deferred", "probe_deferred", revision)
+                    CandidateStage.TRIAL -> CoreUpdateObservation("trial", "awaiting_verification", revision)
+                    null -> if (revision != null && revision > 0 && moduleRevision == revision) {
+                        CoreUpdateObservation("current", null, revision)
+                    } else {
+                        CoreUpdateObservation("queued", "pending_check", revision)
+                    }
+                }
+            }
         override val hostApiVersion: Int = CoreHostValidation.HOST_API_V1
 
         private val pathVerified = AtomicBoolean(false)
@@ -454,6 +566,7 @@ class CoreHostController(
                     delay(featureConfig.stabilityPromotionMs)
                     if (!closedFlag.get() && promoted.compareAndSet(false, true)) {
                         if (selector.promoteCandidate(entry.sha256)) {
+                            report(moduleId, "activated")
                             publishStatus(moduleId)
                             runCatching {
                                 store.garbageCollect(moduleId, journals[moduleId]?.referencedHashes().orEmpty())
@@ -488,6 +601,9 @@ class CoreHostController(
                 fecOverheadPct = raw.fecOverheadPct?.coerceIn(0, 500),
                 lossPct = raw.lossPct.takeIf { it.isFinite() }?.roundToInt()?.coerceIn(0, 100),
                 rttMs = raw.lastRttMs.coerceIn(0, 30_000),
+                turbo = raw.turboState?.let {
+                    TurboDiagnostics(it, raw.turboReason, raw.turboBytesUp, raw.turboBytesDown, raw.turboAttempts)
+                },
             )
         }
 
@@ -506,6 +622,13 @@ class CoreHostController(
                     category = category,
                     reason = reason,
                 )
+            }
+
+            if (isCandidateTrial && !promoted.get()) {
+                val staged = journals[moduleId]?.snapshot()?.stagedCandidate
+                if (staged?.module?.sha256 == entry.sha256 && staged.stage == CandidateStage.PROBED) {
+                    report(moduleId, "probed", "awaiting_connection")
+                }
             }
 
             // Keep the slot marked busy until remote stopSession() completes so a rapid
@@ -533,6 +656,7 @@ class CoreHostController(
             cancelTimer()
             val (category, reason) = CoreVersionSelector.classifyErrorCode(errorCode)
             if (category == SessionFailureCategory.MODULE_DEFECT) {
+                report(moduleId, "failed", reason.code)
                 selector.markFallbackConsumed(attemptId)
             }
             selector.recordFailure(

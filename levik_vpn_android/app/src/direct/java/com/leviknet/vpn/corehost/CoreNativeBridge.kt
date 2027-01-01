@@ -14,6 +14,9 @@ interface CoreNativeCallbacks {
     fun onProtectFd(fd: Int): Boolean
 
     @Keep
+    fun onProtectAlternateFd(fd: Int): Boolean
+
+    @Keep
     fun onNativeEvent(handle: Long, eventJson: String)
 }
 
@@ -111,6 +114,11 @@ data class NativeStatsOutput(
     val droppedRawPackets: Long = 0L,
     val authFailures: Long = 0L,
     val protectFailures: Long = 0L,
+    val turboState: String? = null,
+    val turboReason: String? = null,
+    val turboBytesUp: Long = 0L,
+    val turboBytesDown: Long = 0L,
+    val turboAttempts: Long = 0L,
     val lastErrorCode: String = "",
 )
 

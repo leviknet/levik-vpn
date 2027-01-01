@@ -20,12 +20,16 @@ class LevikVpnApplication : Application(), Configuration.Provider {
         processKind(this)
     }
 
-    val container: AppContainer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    private val containerDelegate = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         check(currentProcessKind == ProcessKind.MAIN) {
             "AppContainer must not be initialized in isolated process ($currentProcessKind)"
         }
         AppContainer(this)
     }
+
+    val container: AppContainer by containerDelegate
+    internal val initializedContainer: AppContainer?
+        get() = if (containerDelegate.isInitialized()) container else null
 
     override val workManagerConfiguration: Configuration
         get() {

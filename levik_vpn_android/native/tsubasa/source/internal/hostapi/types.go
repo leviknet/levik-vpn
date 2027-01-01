@@ -262,6 +262,11 @@ type StartResponse struct {
 
 // StatsResponse is returned by levik_core_v1_stats (strictly sanitized).
 type StatsResponse struct {
+	TurboState            string  `json:"turboState,omitempty"`
+	TurboReason           string  `json:"turboReason,omitempty"`
+	TurboBytesUp          uint64  `json:"turboBytesUp"`
+	TurboBytesDown        uint64  `json:"turboBytesDown"`
+	TurboAttempts         uint64  `json:"turboAttempts"`
 	State                 string  `json:"state"`
 	Connected             bool    `json:"connected"`
 	UptimeMs              int64   `json:"uptimeMs"`
@@ -472,6 +477,19 @@ func ParseConfig(raw []byte) (*ValidatedConfig, error) {
 		ConnWindowBytes:      connWin,
 		LogLevel:             logLevel,
 	}, nil
+}
+
+// TransitConfig builds the dedicated datagram-only leg from an already
+// authenticated and allowlisted endpoint. The anchor PSK is never reused.
+func TransitConfig(endpoint netip.AddrPort, encoded string) (*ValidatedConfig, error) {
+	if !endpoint.IsValid() || endpoint.Port() < 1024 {
+		return nil, NewError(CodeInvalidConfig, "invalid transit endpoint")
+	}
+	key, err := parsePSK(encoded)
+	if err != nil {
+		return nil, err
+	}
+	return &ValidatedConfig{Schema: 1, Generation: GenerationGen2, Host: endpoint.Addr(), Ports: []uint16{endpoint.Port()}, PSK: key, PresetID: PresetBalancedV1, Keepalive: 10 * time.Second, ConnWindowBytes: 8 << 20}, nil
 }
 
 func parseLiteralHost(raw string) (netip.Addr, error) {

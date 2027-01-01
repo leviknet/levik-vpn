@@ -129,19 +129,25 @@ object CoreHostRuntime {
             apkVersionCode = apkVersionCode,
             apiLevel = currentApi,
             abi = currentAbi,
+            onUpdate = { observation ->
+                (appContext as? LevikVpnApplication)?.initializedContainer?.connectionTelemetry
+                    ?.reportCoreUpdate(currentAbi, observation)
+            },
             onPolicyChange = { background, tuic, trustTunnel ->
                 policy.edit().putBoolean("background", background)
                     .putBoolean("tuic", tuic).putBoolean("trusttunnel", trustTunnel).apply()
             },
             onWorkScheduleChange = { enabled ->
                 if (enabled && updateEngines.isNotEmpty()) {
-                    CoreUpdateWorker.enqueuePeriodic(appContext, preferences.rolloutBucket)
+                    CoreUpdateWorker.enqueuePeriodic(appContext, preferences.rolloutBucket, preferences.unmeteredOnly)
                 } else {
                     CoreUpdateWorker.cancelAll(appContext)
                 }
             },
-            onHintSchedule = { _, _ ->
-                if (updateEngines.isNotEmpty()) CoreUpdateWorker.enqueueRateLimitedHintCheck(appContext, preferences)
+            onHintSchedule = { _, revision ->
+                if (updateEngines.isNotEmpty()) {
+                    CoreUpdateWorker.enqueueRateLimitedHintCheck(appContext, preferences, policyChanged = revision == 0L)
+                }
             },
         )
     }

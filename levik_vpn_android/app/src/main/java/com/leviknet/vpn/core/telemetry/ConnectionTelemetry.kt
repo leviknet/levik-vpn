@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -22,6 +23,7 @@ data class NetworkToken(val token: String, val expiresAt: Long)
 
 interface TelemetryTransport {
     suspend fun send(body: String): SendOutcome
+    suspend fun sendCoreUpdate(body: String): SendOutcome = SendOutcome.REJECTED
 }
 
 /** How a session left in the queue by a previous process ended, and when. */
@@ -53,6 +55,8 @@ class ConnectionTelemetry(
     private val lock = Any()
     private val ioLock = Any()
     private val flushMutex = Mutex()
+    private val coreUpdatesMutex = Mutex()
+    private var milestoneJob: Job? = null
     private val flushRequested = AtomicBoolean(false)
     private var enabled = false
     // Bumped when telemetry is switched off: work started earlier must not write again.
@@ -76,6 +80,8 @@ class ConnectionTelemetry(
             if (!value) {
                 generation++
                 session = null
+                milestoneJob?.cancel()
+                milestoneJob = null
                 cachedToken = null
                 persistJob?.cancel()
                 checkpointJob?.cancel()
@@ -161,19 +167,57 @@ class ConnectionTelemetry(
         }
     }
 
+    /** Independent anonymous events have no session or installation identifier, even during a VPN session. */
+    fun reportCoreUpdate(abi: String, event: CoreUpdateObservation) {
+        val started = synchronized(lock) {
+            if (!enabled) return
+            generation
+        }
+        val body = event.anonymousBody(client.app, abi) ?: return
+        scope.launch {
+            coreUpdatesMutex.withLock {
+                if (started != generation) return@withLock
+                try {
+                    transport.sendCoreUpdate(body)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    // Best effort only. Never delay updating or connecting on a diagnostic failure.
+                }
+            }
+        }
+    }
+
+    /** Coalesce nearby lifecycle transitions; byte-counter changes alone use ordinary checkpoints. */
+    fun recordTsubasa(report: TsubasaTelemetry, sampleOnly: Boolean = false) {
+        record { current ->
+            if (!current.setTsubasa(report, sampleOnly) || milestoneJob?.isActive == true) return@record
+            milestoneJob = scope.launch {
+                delay(1_000)
+                synchronized(lock) {
+                    if (session !== current || !enabled) return@launch
+                    milestoneJob = null
+                }
+                persist()
+                flush()
+            }
+        }
+    }
+
     /** Ends the session, saves it and sends it in the background. */
     fun finish(by: EndBy, code: String?) {
-        val entry = synchronized(lock) {
+        val (started, entry) = synchronized(lock) {
             val current = session?.takeIf { enabled && !it.finished } ?: return
             current.end(by, code)
+            milestoneJob?.cancel()
+            milestoneJob = null
             session = null
             checkpointJob?.cancel()
             checkpointJob = null
             persistJob?.cancel()
             persistJob = null
-            QueuedSession(current.startedAt, now(), current.snapshot())
+            generation to QueuedSession(current.startedAt, now(), current.snapshot())
         }
-        val started = generation
         scope.launch {
             save(entry, started)
             flush()
@@ -191,13 +235,13 @@ class ConnectionTelemetry(
 
     /** Writes the current checkpoint now. */
     fun persist() {
-        val entry = synchronized(lock) {
+        val (started, entry) = synchronized(lock) {
             persistJob?.cancel()
             persistJob = null
             val current = session?.takeIf { enabled } ?: return
-            QueuedSession(current.startedAt, now(), current.snapshot())
+            generation to QueuedSession(current.startedAt, now(), current.snapshot())
         }
-        save(entry, generation)
+        save(entry, started)
     }
 
     suspend fun flush() {
@@ -214,6 +258,7 @@ class ConnectionTelemetry(
                 }
                 if (pending.isEmpty()) continue
                 for (batch in buildTelemetryBatches(install, pending, now())) {
+                    if (started != generation) return
                     val outcome = transport.send(batch.body)
                     if (outcome == SendOutcome.RETRY) {
                         retryNeeded = true

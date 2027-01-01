@@ -198,7 +198,7 @@ android {
         applicationId = "com.leviknet.vpn"
         minSdk = 26
         targetSdk = 36
-        versionCode = 136
+        versionCode = 137
         versionName = rootProject.version.toString()
 
         buildConfigField("String", "CABINET_BASE_URL", "\"${cabinetBaseUrl.trimEnd('/')}\"")
@@ -568,6 +568,12 @@ val buildDirectTsubasa by tasks.registering(Exec::class) {
     group = "build"
     workingDir(tsubasaNativeProjectDir)
     val toolchain = providers.environmentVariable("TSUBASA_GO_BIN").orElse("")
+    val turboRoutes = providers.environmentVariable("TSUBASA_TURBO_ROUTES").orElse("")
+    val requireTurbo = providers.environmentVariable("TSUBASA_REQUIRE_TURBO").orElse("0")
+    inputs.property("tsubasaRequireTurbo", requireTurbo)
+    environment("TSUBASA_REQUIRE_TURBO", requireTurbo.get())
+    inputs.property("tsubasaTurboRoutes", turboRoutes)
+    environment("TSUBASA_TURBO_ROUTES", turboRoutes.get())
     inputs.property("tsubasaGo", toolchain)
     environment("TSUBASA_GO_BIN", toolchain.get())
     environment("GO_BIN", "")
@@ -576,7 +582,9 @@ val buildDirectTsubasa by tasks.registering(Exec::class) {
     environment("OUTPUT_DIR", tsubasaNativeJniDir)
     environment("ABIS", relayNativeAbis.keys.joinToString(" "))
     environment("BUILD_MARKER", "builtin")
-    environment("LEVIK_BUILD", "direct-314.72-1")
+    val tsubasaBuild = "direct-314.72-3"
+    inputs.property("tsubasaBuild", tsubasaBuild)
+    environment("LEVIK_BUILD", tsubasaBuild)
     inputs.file(tsubasaNativeProjectDir.resolve("UPSTREAM_PIN.json"))
     for (name in listOf("scripts", "include", "source")) inputs.dir(tsubasaNativeProjectDir.resolve(name))
     outputs.dir(tsubasaNativeJniDir)

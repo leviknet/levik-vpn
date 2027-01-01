@@ -180,6 +180,8 @@ data class TunnelEngineEnvironment(
     val terminalFailureHandler: (String) -> Unit = {},
     /** LAN listeners must not be bound to the cellular network used by outbound sockets. */
     val listenerSocketProtector: ((Long) -> Boolean)? = null,
+    /** Owned only by a real Tsubasa session. Probes and other transports receive no radio lease. */
+    val tsubasaPath: ((suspend () -> Boolean) -> TsubasaSecondaryPath)? = null,
 )
 
 /** Opaque engine-owned result of prepare. It may contain a live native handshake/session token. */

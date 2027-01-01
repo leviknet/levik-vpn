@@ -118,6 +118,15 @@ class ProfileInstrumentedTest {
             capture("routes")
             row(R.string.ui_mode).performClick()
             back()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
+                !com.leviknet.vpn.BuildConfig.IS_PLAY_DISTRIBUTION
+            ) {
+                row(R.string.pd_advanced).performClick()
+                row(R.string.tsubasa_turbo_cellular).assertIsOff().performClick().assertIsOn()
+                capture("turbo")
+                row(R.string.tsubasa_turbo_cellular).performClick().assertIsOff()
+                back()
+            }
             row(R.string.pd_appearance).performClick()
             capture("appearance")
             val from = if (size.theme == ThemeMode.DARK) R.string.theme_dark else R.string.theme_light
@@ -173,12 +182,14 @@ class ProfileInstrumentedTest {
     private fun Profile(modifier: Modifier, theme: ThemeMode, select: (ThemeMode) -> Unit, nested: (Boolean) -> Unit) {
         val defaults = remember { AppUiState() }
         var reconnect by remember { mutableStateOf(true) }
+        var turboCellular by remember { mutableStateOf(false) }
         ProfileScreen(
             modifier = modifier, appIcon = AppIcon.MONOCHROME, account = account, profile = profile,
             session = SessionStatus.Authenticated, login = defaults.login, loading = false,
             onRefresh = {}, onSupport = {}, onFreeProxy = {}, onPrivacyPolicy = {}, onDeleteAccount = {},
             onRelinkAccount = {}, onLogout = {}, routingPreset = defaults.routingPreset,
             onOpenRoutingPreset = { actions.add("mode") }, advancedMode = false, onAdvancedModeChanged = {},
+            turboCellular = turboCellular, onTurboCellularChanged = { turboCellular = it },
             antiDpiPreset = defaults.antiDpiPreset, antiDpiEnabled = false, onOpenAntiDpi = {}, onAntiDpiChanged = {},
             autoHealingEnabled = reconnect, onAutoHealingChanged = { reconnect = it },
             onOpenKillSwitch = {}, onOpenWifiProtection = {}, selectedSubscriptionId = subscription.uuid,

@@ -286,6 +286,8 @@
     <string name="settings_section_security">Безопасность и обход блокировок</string>
     <string name="settings_section_network">Режим работы</string>
     <string name="settings_advanced_network">Дополнительные настройки подключения</string>
+    <string name="tsubasa_turbo_cellular">Tsubasa Turbo · Wi-Fi + LTE</string>
+    <string name="tsubasa_turbo_cellular_hint">Если Turbo доступен, мобильный интернет работает вместе с Wi-Fi. Расходуется трафик по тарифу оператора. В роуминге функция отключена.</string>
     <string name="settings_advanced_mode">Продвинутый режим</string>
     <string name="settings_advanced_mode_desc">Показывать выбор протокола и подробности о смене маршрута в Smart Auto.</string>
     <string name="settings_section_privacy">Приватность</string>

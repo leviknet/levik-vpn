@@ -1,5 +1,7 @@
 package com.leviknet.vpn.corehost
 
+import com.leviknet.vpn.core.telemetry.CoreUpdateObservation
+import com.leviknet.vpn.core.telemetry.TurboDiagnostics
 import com.leviknet.vpn.vpn.LocalProxyEndpoint
 import java.io.FileDescriptor
 import kotlinx.coroutines.flow.StateFlow
@@ -78,6 +80,7 @@ data class CoreSessionRequest(
     val mode: CoreSessionMode = CoreSessionMode.PRIMARY,
     /** Synchronously protects and binds each outbound socket fd before connect(). */
     val protectAndBind: (FileDescriptor) -> Boolean,
+    val alternatePath: com.leviknet.vpn.vpn.TsubasaSecondaryPath? = null,
     /** Stable non-secret error code callback if the child host fails after startSession() returns. */
     val onTerminalFailure: (errorCode: String) -> Unit = {},
 ) {
@@ -112,6 +115,7 @@ data class CoreSessionStats(
     val fecOverheadPct: Int? = null,
     val lossPct: Int? = null,
     val rttMs: Int? = null,
+    val turbo: TurboDiagnostics? = null,
 )
 
 interface CoreSessionHandle : AutoCloseable {
@@ -119,7 +123,11 @@ interface CoreSessionHandle : AutoCloseable {
     val moduleId: CoreModuleId
     val moduleSha256: String
     val moduleBuild: String
+    val runtimeBuild: String? get() = moduleBuild
     val moduleVersion: String
+    val moduleSource: String get() = "builtin"
+    val moduleRevision: Long get() = 0L
+    val update: CoreUpdateObservation? get() = null
     val abi: String
     val hostApiVersion: Int
     val isCandidateTrial: Boolean

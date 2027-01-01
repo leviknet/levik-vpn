@@ -340,6 +340,11 @@ class AppViewModel(
             }
         }
         viewModelScope.launch {
+            settings.turboCellular.collect { enabled ->
+                mutableState.update { it.copy(turboCellular = enabled) }
+            }
+        }
+        viewModelScope.launch {
             settings.advancedMode.collect { enabled ->
                 mutableState.update { it.copy(advancedMode = enabled) }
             }
@@ -3612,6 +3617,8 @@ class AppViewModel(
         return true
     }
 
+    fun setTurboCellular(enabled: Boolean) = settings.setTurboCellular(enabled)
+
     fun setAdvancedMode(enabled: Boolean) = settings.setAdvancedMode(enabled)
 
     fun handleDeepLink(uri: android.net.Uri) {
@@ -3893,6 +3900,7 @@ data class AppUiState(
     val trialReady: Boolean = false,
     val routingPreset: RoutingPreset = RoutingPreset.BYPASS_RU,
     val advancedMode: Boolean = false,
+    val turboCellular: Boolean = false,
     val bypassRussianTraffic: Boolean = true,
     val antiDpiPreset: AntiDpiPreset = AntiDpiPreset.OFF,
     val antiDpiPackets: String = "tlshello",

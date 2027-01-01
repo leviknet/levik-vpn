@@ -1,5 +1,6 @@
 package com.leviknet.vpn.corehost
 
+import com.leviknet.vpn.vpn.TsubasaSecondaryPath
 import com.leviknet.vpn.vpn.LocalProxyEndpoint
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -166,6 +167,7 @@ class CoreHostLifecycleAndExperimentATest {
             configSchema: Int,
             configJson: String,
             protectAndBind: (FileDescriptor) -> Boolean,
+            alternatePath: TsubasaSecondaryPath?,
             onTerminalFailure: (String) -> Unit,
         ): HostStartOutcome {
             if (loadedModuleSha256 != null && loadedModuleSha256 != expectedSha256) {
@@ -372,7 +374,11 @@ class CoreHostLifecycleAndExperimentATest {
         val verifier = CoreManifestVerifier(keyRing, CoreHostTestFixtures.TEST_PACKAGE, CoreModuleId.TSUBASA, "stable", 130, 34, "arm64-v8a", 10)
         val updateEngine = CoreUpdateEngine(CoreModuleId.TSUBASA, "stable", verifier, keyRing, transport, store, journal, selector, slotPool, prefs, nowMs = nowMs::get)
 
+        val hints = mutableListOf<Long>()
+        val updates = mutableListOf<String>()
         val controller = CoreHostController(
+            onHintSchedule = { _, revision -> hints += revision },
+            onUpdate = { updates += it.status },
             featureConfig = CoreHostFeatureConfig(
                 tsubasaHostEnabled = true,
                 tuicDynamicHostEnabled = false,
@@ -427,6 +433,9 @@ class CoreHostLifecycleAndExperimentATest {
         assertEquals(shaA, sessionA.moduleSha256)
         assertEquals("314.72-A", sessionA.moduleBuild)
         assertFalse(sessionA.isCandidateTrial)
+        assertEquals("builtin", sessionA.moduleSource)
+        assertEquals(0L, sessionA.moduleRevision)
+        assertEquals("remote_disabled", sessionA.update?.reason)
         assertEquals(1, connector.protectCallbacksFired.get())
         val statsA1 = sessionA.stats()!!
         assertEquals(12, statsA1.fecOverheadPct)
@@ -436,7 +445,26 @@ class CoreHostLifecycleAndExperimentATest {
         // Step 2: While session A is LIVE, enable remote updates in test & sync signed release B!
         controller.setRemoteCoreUpdatesEnabled(true)
         publishSignedRelease(transport, releaseNumber = 2L, elfBytes = elfB, levikBuild = "314.72-B", nowSec = nowSec)
-        val syncB = controller.syncEnabledModulesInBackground()[CoreModuleId.TSUBASA]
+        assertEquals(listOf(0L), hints)
+        prefs.networkAllowed = false
+        assertTrue(controller.syncEnabledModulesInBackground().getValue(CoreModuleId.TSUBASA).retryable())
+        assertEquals("network_policy", sessionA.update?.reason)
+        prefs.networkAllowed = true
+        // Accepting the signed pointer alone must not suppress a second hint after a transient binary failure.
+        val binaryPath = transport.files.entries.single { it.value === elfB }.key
+        transport.files.remove(binaryPath)
+        val missing = controller.syncEnabledModulesInBackground().getValue(CoreModuleId.TSUBASA)
+        assertTrue(missing.retryable())
+        assertEquals("binary_fetch_failed", sessionA.update?.reason)
+        assertEquals(2L, journal.snapshot().maxAcceptedReleaseNumber)
+        controller.notifyCatalogRevisionHint(CoreModuleId.TSUBASA, 2L)
+        assertEquals(listOf(0L, 2L), hints)
+        transport.files[binaryPath] = elfB
+        val syncB = controller.syncEnabledModulesInBackground(fromHint = true)[CoreModuleId.TSUBASA]
+        assertEquals(listOf("checking", "downloaded", "probed"), updates.takeLast(3))
+        controller.notifyCatalogRevisionHint(CoreModuleId.TSUBASA, 2L)
+        assertEquals(listOf(0L, 2L), hints)
+        assertEquals("awaiting_connection", sessionA.update?.reason)
         assertTrue("Expected B staged & probed, got $syncB", syncB is CoreSyncOutcome.StagedAndProbed)
 
         // Confirm B was probed in isolated :core_probe and session A was NEVER interrupted!
@@ -469,11 +497,16 @@ class CoreHostLifecycleAndExperimentATest {
         assertEquals(shaB, sessionBShort.moduleSha256)
         assertEquals("314.72-B", sessionBShort.moduleBuild)
         assertTrue(sessionBShort.isCandidateTrial)
+        assertEquals("downloaded", sessionBShort.moduleSource)
+        assertEquals(2L, sessionBShort.moduleRevision)
+        assertEquals("trial", sessionBShort.update?.status)
+        assertEquals("awaiting_verification", sessionBShort.update?.reason)
 
         // Voluntary short disconnect after 10s MUST NOT penalize or promote B!
         sessionBShort.reportPathVerified()
         advanceTimeBy(10_000L)
         sessionBShort.stop(voluntary = true)
+        assertEquals("probed", updates.last())
         advanceUntilIdle()
         assertEquals(CoreModuleLifecycleState.READY_FOR_NEXT_CONNECT, controller.currentStatus(CoreModuleId.TSUBASA).state)
         assertTrue(journal.snapshot().quarantinedHashes.isEmpty())
@@ -497,6 +530,7 @@ class CoreHostLifecycleAndExperimentATest {
         advanceUntilIdle()
         assertEquals(shaB, journal.snapshot().activeEntry?.sha256)
         assertEquals(CoreModuleLifecycleState.DYNAMIC_ACTIVE, controller.currentStatus(CoreModuleId.TSUBASA).state)
+        assertEquals("activated", sessionBStable.update?.status)
         sessionBStable.stop(voluntary = true)
         advanceUntilIdle()
 
@@ -517,6 +551,10 @@ class CoreHostLifecycleAndExperimentATest {
         )
         assertEquals(shaB, recoveredSession.moduleSha256)
         assertTrue(recoveredSession.usedFallback)
+        assertEquals("fallback", recoveredSession.update?.status)
+        assertEquals("crashed", recoveredSession.update?.reason)
+        assertEquals(2L, recoveredSession.moduleRevision)
+        assertEquals(3L, recoveredSession.update?.catalogRevision)
         assertEquals(CoreFallbackReason.CRASHED, recoveredSession.fallbackReason)
         assertTrue(shaBadB2 in journal.snapshot().quarantinedHashes)
         recoveredSession.stop(voluntary = true)
@@ -720,7 +758,7 @@ class CoreHostLifecycleAndExperimentATest {
                     override val loadedModuleSha256: String? = null
                     override val isAlive = true
                     override suspend fun describeAndSelfTest(moduleId: CoreModuleId, libraryPath: String, expectedSha256: String, hostApiVersion: Int): HostProbeOutcome = error("unused")
-                    override suspend fun startSession(sessionId: String, moduleId: CoreModuleId, libraryPath: String, expectedSha256: String, hostApiVersion: Int, configSchema: Int, configJson: String, protectAndBind: (FileDescriptor) -> Boolean, onTerminalFailure: (String) -> Unit): HostStartOutcome {
+                    override suspend fun startSession(sessionId: String, moduleId: CoreModuleId, libraryPath: String, expectedSha256: String, hostApiVersion: Int, configSchema: Int, configJson: String, protectAndBind: (FileDescriptor) -> Boolean, alternatePath: TsubasaSecondaryPath?, onTerminalFailure: (String) -> Unit): HostStartOutcome {
                         throw kotlinx.coroutines.CancellationException("User cancelled prepare")
                     }
                     override suspend fun getStats(sessionId: String): NativeStatsOutput? = null
@@ -804,7 +842,7 @@ class CoreHostLifecycleAndExperimentATest {
                         probeRelease.await()
                         error("unreachable")
                     }
-                    override suspend fun startSession(sessionId: String, moduleId: CoreModuleId, libraryPath: String, expectedSha256: String, hostApiVersion: Int, configSchema: Int, configJson: String, protectAndBind: (FileDescriptor) -> Boolean, onTerminalFailure: (String) -> Unit): HostStartOutcome = error("unused")
+                    override suspend fun startSession(sessionId: String, moduleId: CoreModuleId, libraryPath: String, expectedSha256: String, hostApiVersion: Int, configSchema: Int, configJson: String, protectAndBind: (FileDescriptor) -> Boolean, alternatePath: TsubasaSecondaryPath?, onTerminalFailure: (String) -> Unit): HostStartOutcome = error("unused")
                     override suspend fun getStats(sessionId: String): NativeStatsOutput? = null
                     override suspend fun notifyNetworkChanged(sessionId: String) = false
                     override suspend fun notifyWake(sessionId: String) = false
@@ -929,6 +967,7 @@ class CoreHostLifecycleAndExperimentATest {
                         configSchema: Int,
                         configJson: String,
                         protectAndBind: (FileDescriptor) -> Boolean,
+                        alternatePath: TsubasaSecondaryPath?,
                         onTerminalFailure: (String) -> Unit,
                     ): HostStartOutcome {
                         if (activeSession != null) {

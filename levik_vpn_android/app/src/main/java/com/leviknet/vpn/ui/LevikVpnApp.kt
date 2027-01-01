@@ -356,6 +356,7 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                     onRoutingPresetSelected = viewModel::setRoutingPreset,
                     onOpenRoutingPreset = { showRoutingPresetDialog = true },
                     onAdvancedModeChanged = viewModel::setAdvancedMode,
+                    onTurboCellularChanged = viewModel::setTurboCellular,
                     onOpenAntiDpi = { showAntiDpiDialog = true },
                     onAntiDpiChanged = viewModel::setAntiDpiEnabled,
                     onAutoHealingChanged = viewModel::setAutoHealingEnabled,
@@ -1761,6 +1762,7 @@ private fun MainContent(
     onRoutingPresetSelected: (RoutingPreset) -> Unit,
     onOpenRoutingPreset: () -> Unit,
     onAdvancedModeChanged: (Boolean) -> Unit,
+    onTurboCellularChanged: (Boolean) -> Unit,
     onOpenAntiDpi: () -> Unit,
     onAntiDpiChanged: (Boolean) -> Unit,
     onAutoHealingChanged: (Boolean) -> Unit,
@@ -1964,6 +1966,8 @@ private fun MainContent(
                     onOpenRoutingPreset = onOpenRoutingPreset,
                     advancedMode = state.advancedMode,
                     onAdvancedModeChanged = onAdvancedModeChanged,
+                    turboCellular = state.turboCellular,
+                    onTurboCellularChanged = onTurboCellularChanged,
                     antiDpiPreset = state.antiDpiPreset,
                     antiDpiEnabled = state.antiDpiEnabled,
                     onOpenAntiDpi = onOpenAntiDpi,
@@ -2598,7 +2602,9 @@ internal fun ProfileScreen(
     isMobileServer: Boolean = false,
     onOpenRoutingPreset: () -> Unit,
     advancedMode: Boolean,
+    turboCellular: Boolean,
     onAdvancedModeChanged: (Boolean) -> Unit,
+    onTurboCellularChanged: (Boolean) -> Unit,
     antiDpiPreset: AntiDpiPreset,
     antiDpiEnabled: Boolean,
     onOpenAntiDpi: () -> Unit,
@@ -2963,6 +2969,7 @@ internal fun ProfileScreen(
                         )
                         ProfilePage.ADVANCED -> ProfileAdvanced(
                             advancedMode, onAdvancedModeChanged,
+                            turboCellular, onTurboCellularChanged,
                             dns = dnsProviderTitle(dnsProvider) + if (useDoh) " · DoH" else "",
                             onOpenDns = onOpenDns,
                             antiDpiPreset = when {

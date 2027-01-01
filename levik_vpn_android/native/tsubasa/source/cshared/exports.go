@@ -108,6 +108,21 @@ func levik_core_v1_prepare(
 	out_json **C.char,
 	out_err **C.char,
 ) C.int32_t {
+	return levik_core_v1_prepare_with_paths(config_json, protect_cb, nil, protect_ctx, event_cb, event_ctx, out_handle, out_json, out_err)
+}
+
+//export levik_core_v1_prepare_with_paths
+func levik_core_v1_prepare_with_paths(
+	config_json *C.char,
+	protect_cb C.levik_core_protect_fd_fn,
+	alternate_cb C.levik_core_protect_fd_fn,
+	protect_ctx unsafe.Pointer,
+	event_cb C.levik_core_event_fn,
+	event_ctx unsafe.Pointer,
+	out_handle *C.uint64_t,
+	out_json **C.char,
+	out_err **C.char,
+) C.int32_t {
 	clearOutString(out_json)
 	clearOutString(out_err)
 	if out_handle != nil {
@@ -133,7 +148,13 @@ func levik_core_v1_prepare(
 		}
 	}
 
-	handle, resp, err := globalManager.Prepare(rawConfig, protectFn, eventFn)
+	var alternateFn core.ProtectFunc
+	if alternate_cb != nil {
+		alternateFn = func(fd int32) bool {
+			return C.levik_invoke_protect_cb(alternate_cb, C.int32_t(fd), protect_ctx) == 1
+		}
+	}
+	handle, resp, err := globalManager.PrepareWithPaths(rawConfig, protectFn, alternateFn, eventFn)
 	if err != nil {
 		return writeError(out_err, err)
 	}

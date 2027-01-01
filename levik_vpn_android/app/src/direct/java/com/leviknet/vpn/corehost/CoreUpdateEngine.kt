@@ -9,7 +9,7 @@ import kotlinx.coroutines.withContext
 sealed interface CoreSyncOutcome {
     data object Disabled : CoreSyncOutcome
     data object SkippedNetworkPolicy : CoreSyncOutcome
-    data class UpToDate(val releaseNumber: Long) : CoreSyncOutcome
+    data class UpToDate(val releaseNumber: Long, val outsideRollout: Boolean = false) : CoreSyncOutcome
     data class StagedAndProbed(val entry: StoredModuleEntry) : CoreSyncOutcome
     data class StagedProbeDeferred(val entry: StoredModuleEntry) : CoreSyncOutcome
     data class ProbeRejected(val sha256: String, val errorCode: String) : CoreSyncOutcome
@@ -67,8 +67,9 @@ class CoreUpdateEngine(
         remoteUpdatesEnabled: Boolean,
         moduleFeatureEnabled: Boolean,
         checkNetworkPolicy: Boolean = true,
+        onDownloaded: () -> Unit = {},
     ): CoreSyncOutcome {
-        if (!remoteUpdatesEnabled || !moduleFeatureEnabled) {
+        if (!remoteUpdatesEnabled || !moduleFeatureEnabled || !preferences.backgroundDownloadsEnabled) {
             return CoreSyncOutcome.Disabled
         }
         if (checkNetworkPolicy && !preferences.allowBackgroundDownloadOnCurrentNetwork()) {
@@ -117,7 +118,7 @@ class CoreUpdateEngine(
         // Skip downloading manifest & binary when outside rollout cohort to avoid wasted background traffic.
         val rolloutPct = verifiedPointer.pointer.rolloutPercentage
         if (rolloutPct == 0 || preferences.rolloutBucket >= rolloutPct) {
-            return CoreSyncOutcome.UpToDate(verifiedPointer.pointer.releaseNumber)
+            return CoreSyncOutcome.UpToDate(verifiedPointer.pointer.releaseNumber, outsideRollout = true)
         }
 
         val manifestPath = verifiedPointer.pointer.manifestRelativePath
@@ -146,7 +147,7 @@ class CoreUpdateEngine(
             )
         } catch (error: CoreVerificationException) {
             return if (error.reason == CoreVerificationFailure.OUTSIDE_ROLLOUT) {
-                CoreSyncOutcome.UpToDate(verifiedPointer.pointer.releaseNumber)
+                CoreSyncOutcome.UpToDate(verifiedPointer.pointer.releaseNumber, outsideRollout = true)
             } else {
                 CoreSyncOutcome.Failed(error.reason.name.lowercase(), error)
             }
@@ -169,6 +170,10 @@ class CoreUpdateEngine(
             }
         }
 
+        if (!preferences.backgroundDownloadsEnabled) return CoreSyncOutcome.Disabled
+        if (checkNetworkPolicy && !preferences.allowBackgroundDownloadOnCurrentNetwork()) {
+            return CoreSyncOutcome.SkippedNetworkPolicy
+        }
         val storedFile = try {
             transport.streamBinary(
                 relativePath = verifiedRelease.artifact.relativePath,
@@ -177,7 +182,11 @@ class CoreUpdateEngine(
                 store.storeVerifiedModule(moduleId, verifiedRelease.artifact, input)
             }
         } catch (error: Exception) {
-            return CoreSyncOutcome.Failed("binary_store_failed", error)
+            if (error is CancellationException) throw error
+            return CoreSyncOutcome.Failed(
+                if (error is CoreStoreException) "binary_store_failed" else "binary_fetch_failed",
+                error,
+            )
         }
 
         val entry = StoredModuleEntry(
@@ -200,6 +209,7 @@ class CoreUpdateEngine(
         )
 
         selector.markCandidateDownloaded(entry)
+        onDownloaded()
         val probeOutcome = probeStagedCandidateIfAllowed(entry)
         runCatching { store.garbageCollect(moduleId, journal.referencedHashes()) }
         return probeOutcome

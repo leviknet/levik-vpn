@@ -179,6 +179,14 @@ class AppSettings(context: Context) {
         get() = preferences.getBoolean("battery_optimization_prompted", false)
         set(value) = preferences.edit { putBoolean("battery_optimization_prompted", value) }
 
+    private val mutableTurboCellular = MutableStateFlow(preferences.getBoolean(TURBO_CELLULAR, false))
+    val turboCellular: StateFlow<Boolean> = mutableTurboCellular.asStateFlow()
+
+    fun setTurboCellular(enabled: Boolean) {
+        preferences.edit { putBoolean(TURBO_CELLULAR, enabled) }
+        mutableTurboCellular.value = enabled
+    }
+
     private val mutableAdvancedMode = MutableStateFlow(preferences.getBoolean(ADVANCED_MODE, false))
     val advancedMode: StateFlow<Boolean> = mutableAdvancedMode.asStateFlow()
 
@@ -776,6 +784,7 @@ class AppSettings(context: Context) {
 
     companion object {
         private const val PREFERENCES_NAME = "levik_settings_v1"
+        private const val TURBO_CELLULAR = "tsubasa_turbo_cellular"
         private const val ADVANCED_MODE = "advanced_mode"
         private const val APP_AD_BLOCK = "app_ad_block_v1"
         private const val ROUTING_PRESET = "routing_preset"

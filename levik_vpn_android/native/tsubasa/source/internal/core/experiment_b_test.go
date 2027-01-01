@@ -127,6 +127,9 @@ func TestExperimentB_TCP_UDP_DNS_AndLoopbackAuth(t *testing.T) {
 	if !st.Connected || !st.SecuredPQ || st.RxBytes == 0 || st.TxBytes == 0 {
 		t.Fatalf("unexpected Stats after traffic: %+v", st)
 	}
+	if st.TurboState != "inactive" || st.TurboReason != "no_route" || st.TurboAttempts != 0 || st.TurboBytesUp+st.TurboBytesDown != 0 {
+		t.Fatal("Stats should report no transit on an unconfigured endpoint")
+	}
 	if st.AuthFailures < 2 || st.ProtectFailures != 0 || st.DroppedRawPackets != 0 {
 		t.Fatalf("unexpected counters in Stats: %+v", st)
 	}

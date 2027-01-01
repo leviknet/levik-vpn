@@ -61,6 +61,8 @@ type session struct {
 	preset    hostapi.PresetSpec
 	relayCfg  relay.Config
 	protectFn ProtectFunc
+	alternate ProtectFunc
+	turbo     turboState
 	eventFn   EventFunc
 
 	socksUser []byte
@@ -169,6 +171,12 @@ func (m *Manager) SelfTest(paramsJSON []byte) (hostapi.SelfTestResponse, error) 
 // Prepare validates the minimal config, allocates fresh per-session loopback SOCKS5
 // credentials, binds 127.0.0.1:0, and registers the single live session handle.
 func (m *Manager) Prepare(configJSON []byte, protectFn ProtectFunc, eventFn EventFunc) (uint64, hostapi.PrepareResponse, error) {
+	return m.PrepareWithPaths(configJSON, protectFn, nil, eventFn)
+}
+
+// PrepareWithPaths optionally routes authenticated transit sockets through a
+// second physical network. The original host ABI uses the primary protector.
+func (m *Manager) PrepareWithPaths(configJSON []byte, protectFn, alternate ProtectFunc, eventFn EventFunc) (uint64, hostapi.PrepareResponse, error) {
 	if protectFn == nil {
 		return 0, hostapi.PrepareResponse{}, hostapi.NewError(hostapi.CodeInvalidArg, "protect callback is required")
 	}
@@ -212,6 +220,7 @@ func (m *Manager) Prepare(configJSON []byte, protectFn ProtectFunc, eventFn Even
 		preset:        preset,
 		relayCfg:      relayCfg,
 		protectFn:     protectFn,
+		alternate:     alternate,
 		eventFn:       eventFn,
 		socksUser:     socksUser,
 		socksPass:     socksPass,
@@ -371,6 +380,7 @@ func (m *Manager) Start(handle uint64, timeoutMs int) (hostapi.StartResponse, er
 	sess.socksDone = socksDone
 	sess.state = stateRunning
 	sess.startedAt = time.Now()
+	sess.startTurbo(sessionCtx, client)
 	sess.mu.Unlock()
 
 	go func() {
@@ -434,6 +444,7 @@ func (m *Manager) Stats(handle uint64) (hostapi.StatsResponse, error) {
 		ProtectFailures:       sess.protectFailures.Load(),
 		LastErrorCode:         sess.getLastErrorCode(),
 	}
+	sess.turbo.fillStats(&resp)
 	if !startedAt.IsZero() && state == stateRunning {
 		resp.UptimeMs = max(time.Since(startedAt).Milliseconds(), 0)
 	}
@@ -479,6 +490,7 @@ func (m *Manager) rebindSession(handle uint64, timeoutMs int, reason string) err
 		sess.rebindMu.Unlock()
 		return hostapi.NewError(hostapi.CodeWrongState, "session is stopping")
 	}
+	sess.turbo.invalidate()
 
 	// Single-flight coalescing: if a rebind is already in flight, wait bounded on it
 	// rather than stacking unbounded client.Take goroutines.
@@ -519,7 +531,9 @@ func (m *Manager) rebindSession(handle uint64, timeoutMs int, reason string) err
 			}()
 
 			protectBefore := sess.protectFailures.Load()
+			sess.turbo.takeMu.Lock()
 			takeErr := client.Take(relayCfg, keepalive)
+			sess.turbo.takeMu.Unlock()
 			if takeErr != nil {
 				if sess.stopping.Load() {
 					attempt.err = hostapi.NewError(hostapi.CodeWrongState, reason+": session stopped")
@@ -621,6 +635,9 @@ func (m *Manager) Stop(handle uint64, timeoutMs int) error {
 		}
 		// Wait for any single-flight NetworkChanged/Wake goroutine to exit before wiping secrets.
 		sess.rebindWg.Wait()
+		if sess.turbo.done != nil {
+			<-sess.turbo.done
+		}
 		sess.wipeSecrets()
 	}()
 
@@ -675,6 +692,9 @@ type tsubasaDialer struct {
 }
 
 func (d *tsubasaDialer) OpenTCP(_ context.Context, target string) (net.Conn, error) {
+	if reservedService(target) {
+		return nil, relay.ErrNoStreams
+	}
 	d.sess.mu.Lock()
 	client := d.sess.client
 	running := d.sess.state == stateRunning
@@ -682,10 +702,17 @@ func (d *tsubasaDialer) OpenTCP(_ context.Context, target string) (net.Conn, err
 	if !running || client == nil || !client.StreamsAvailable() {
 		return nil, relay.ErrNoStreams
 	}
-	return client.OpenStream(target)
+	stream, err := client.OpenStream(target)
+	if err != nil {
+		return nil, err
+	}
+	return &meteredConn{Conn: stream, traffic: &d.sess.turbo.bytes}, nil
 }
 
 func (d *tsubasaDialer) OpenUDP(_ context.Context, target string) (relay.DatagramFlow, error) {
+	if reservedService(target) {
+		return nil, relay.ErrNoStreams
+	}
 	d.sess.mu.Lock()
 	client := d.sess.client
 	running := d.sess.state == stateRunning
@@ -693,7 +720,11 @@ func (d *tsubasaDialer) OpenUDP(_ context.Context, target string) (relay.Datagra
 	if !running || client == nil || !client.DatagramsAvailable() {
 		return nil, relay.ErrNoStreams
 	}
-	return client.OpenUDP(target)
+	flow, err := client.OpenUDP(target)
+	if err != nil {
+		return nil, err
+	}
+	return &meteredDatagrams{DatagramFlow: flow, traffic: &d.sess.turbo.bytes}, nil
 }
 
 func verifyCapabilities(client *relay.Client, required []string) (negotiated []string, missing string) {

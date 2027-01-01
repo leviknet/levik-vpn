@@ -162,7 +162,7 @@ class LevikVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     private var currentEngineRequest: TunnelEngineRequest? = null
     @Volatile private var currentPreparedSession: PreparedTunnelEngineSession? = null
-    private var currentEngineAttempt: Any? = null
+    @Volatile private var currentEngineAttempt: Any? = null
     @Volatile private var currentEngine: TunnelEngineAdapter? = null
     @Volatile private var currentServer: TunnelServer? = null
     private var currentSubscriptionId: String? = null
@@ -336,6 +336,41 @@ class LevikVpnService : VpnService() {
     private fun cancelPauseResumeAlarm() {
         runCatching {
             getSystemService(AlarmManager::class.java)?.cancel(pauseResumePendingIntent())
+        }
+    }
+
+    private fun turboPathFactory(
+        network: Network,
+        server: TunnelServer,
+        engineAttempt: Any,
+    ): ((suspend () -> Boolean) -> TsubasaSecondaryPath)? {
+        if (server.engine != TunnelEngineKind.LEVIK_TSUBASA || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(network) ?: return null
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        ) return null
+        return { rebind ->
+            val primary = fileDescriptorProtector(network, server)
+            TurboRadioLease(
+                scope = serviceScope,
+                enabled = container.settings.turboCellular,
+                requestRadio = { turboCellularNetwork(this, network) },
+                bindPrimary = { fd -> primary.protectAndBind(fd) },
+                bindRadio = { secondary, fd ->
+                    currentNetwork == network && networkMonitor.isUsable(secondary) &&
+                        fileDescriptorProtector(secondary, server).protectAndBind(fd)
+                },
+                updateUnderlying = { secondary ->
+                    if (currentEngineAttempt === engineAttempt && currentNetwork == network && !destroyed.get()) {
+                        val networks = if (secondary == null) arrayOf(network) else arrayOf(network, secondary)
+                        runCatching { setUnderlyingNetworks(networks) }
+                    }
+                },
+                rebind = rebind,
+                onDisableFailed = { onTunnelEngineTerminalFailure("tsubasa_network_changed", engineAttempt) },
+            )
         }
     }
 
@@ -1609,6 +1644,7 @@ class LevikVpnService : VpnService() {
                 environment = TunnelEngineEnvironment(
                     network = network,
                     protector = fileDescriptorProtector(network, selected),
+                    tsubasaPath = turboPathFactory(network, selected, engineAttempt),
                     dnsServer = bootstrapDnsServer,
                     unboundSocketProtector = { fd -> protectUnboundTunnelSocket(fd, ::protect) },
                     terminalFailureHandler = { code -> onTunnelEngineTerminalFailure(code, engineAttempt) },
@@ -3548,6 +3584,7 @@ class LevikVpnService : VpnService() {
                         environment = TunnelEngineEnvironment(
                             network = network,
                             protector = fileDescriptorProtector(network, server),
+                            tsubasaPath = turboPathFactory(network, server, engineAttempt),
                             dnsServer = bootstrapDnsServer,
                             unboundSocketProtector = { fd -> protectUnboundTunnelSocket(fd, ::protect) },
                             terminalFailureHandler = { code -> onTunnelEngineTerminalFailure(code, engineAttempt) },
@@ -4168,15 +4205,16 @@ class LevikVpnService : VpnService() {
         verified: Boolean = false,
         failed: Boolean = false,
     ) {
+        if (!telemetry.active) return
         val snapshot = runCatching { engine?.tsubasaTelemetry(coreOwner, prepared) }.getOrNull() ?: return
+        if (engine !== currentEngine || prepared !== currentPreparedSession) return
         val stage = when {
             verified -> TsubasaTelemetryStage.VERIFIED
             failed -> TsubasaTelemetryStage.FAILED
             started && snapshot.usedFallback -> TsubasaTelemetryStage.ROLLED_BACK
-            started -> TsubasaTelemetryStage.STARTED
-            else -> return
+            else -> TsubasaTelemetryStage.STARTED
         }
-        telemetry.record { it.setTsubasa(snapshot.toTelemetry(stage)) }
+        telemetry.recordTsubasa(snapshot.toTelemetry(stage), sampleOnly = !started && !verified && !failed)
     }
 
     private suspend fun notifyCorePathVerified(server: TunnelServer) {
@@ -5038,6 +5076,7 @@ class LevikVpnService : VpnService() {
             var lastRx = initialRx
             var lastTx = initialTx
             var lastSampleAt = startedAt
+            var lastTsubasaSampleAt = startedAt
             var lastHotSwitchRefreshAt = startedAt
 
             coroutineScope {
@@ -5066,6 +5105,14 @@ class LevikVpnService : VpnService() {
                         val sample = counters() ?: continue
                         val rx = sample.first
                         val tx = sample.second
+                        if (now - lastTsubasaSampleAt >= 10_000 && currentEngine?.kind == TunnelEngineKind.LEVIK_TSUBASA &&
+                            telemetry.active
+                        ) {
+                            lastTsubasaSampleAt = now
+                            val engine = currentEngine
+                            val prepared = currentPreparedSession
+                            launch { recordTsubasaTelemetry(engine, prepared) }
+                        }
                         val elapsedMs = (now - lastSampleAt).coerceAtLeast(1)
                         val rxDelta = (rx - lastRx).coerceAtLeast(0)
                         val txDelta = (tx - lastTx).coerceAtLeast(0)

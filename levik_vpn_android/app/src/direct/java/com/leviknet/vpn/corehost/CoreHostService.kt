@@ -137,13 +137,17 @@ abstract class CoreHostService : Service() {
                 // Holder allows callbacks fired during prepare/start to validate ownership immediately.
                 val sessionActive = AtomicBoolean(true)
                 val callbacks = object : CoreNativeCallbacks {
-                    override fun onProtectFd(fd: Int): Boolean {
+                    override fun onProtectFd(fd: Int): Boolean = protectSocket(fd, false)
+
+                    override fun onProtectAlternateFd(fd: Int): Boolean = protectSocket(fd, true)
+
+                    private fun protectSocket(fd: Int, alternate: Boolean): Boolean {
                         if (!sessionActive.get() || fd < 0) return false
                         var dupPfd: ParcelFileDescriptor? = null
                         return try {
                             // ParcelFileDescriptor.fromFd duplicates fd; closing dupPfd never closes Go's fd.
                             dupPfd = ParcelFileDescriptor.fromFd(fd)
-                            protector.protectAndBindFd(sessionId, dupPfd)
+                            protector.protectAndBindFd(sessionId, dupPfd, alternate)
                         } catch (_: Throwable) {
                             false
                         } finally {
@@ -159,6 +163,11 @@ abstract class CoreHostService : Service() {
                                 eventJson,
                             )
                         }.getOrNull() ?: return
+                        if (parsedModule == CoreModuleId.TSUBASA && event.type == "turbo" &&
+                            event.code in setOf("starting", "stopped")
+                        ) {
+                            runCatching { protector.turboActive(sessionId, event.code == "starting") }
+                        }
                         if (event.type == "terminal_error") {
                             val code = event.code.takeIf { CoreHostValidation.ERROR_CODE_REGEX.matches(it) }
                                 ?: "core_process_crashed"

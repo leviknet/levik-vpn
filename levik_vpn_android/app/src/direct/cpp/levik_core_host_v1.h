@@ -39,6 +39,18 @@ typedef int32_t (*levik_core_v1_prepare_fn)(
     char** out_json,
     char** out_err
 );
+/* Optional extension. The ordinary prepare entry point remains mandatory. */
+typedef int32_t (*levik_core_v1_prepare_with_paths_fn)(
+    const char* config_json,
+    levik_core_protect_fd_fn protect_cb,
+    levik_core_protect_fd_fn alternate_cb,
+    void* protect_ctx,
+    levik_core_event_fn event_cb,
+    void* event_ctx,
+    uint64_t* out_handle,
+    char** out_json,
+    char** out_err
+);
 typedef int32_t (*levik_core_v1_start_fn)(
     uint64_t handle,
     int32_t timeout_ms,

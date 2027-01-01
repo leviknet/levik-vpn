@@ -11,8 +11,33 @@ source_dir="${tsubasa_native_dir}/source"
 pin_file="${tsubasa_native_dir}/UPSTREAM_PIN.json"
 
 output_dir="${OUTPUT_DIR:-${tsubasa_native_dir}/build/android/jniLibs}"
-levik_build="${LEVIK_BUILD:-2027.01.01-tsubasa.1}"
+levik_build="${LEVIK_BUILD:-direct-314.72-3}"
 build_marker="${BUILD_MARKER:-builtin}"
+routes="${TSUBASA_TURBO_ROUTES:-}"
+# Pin public A=B address:port pairs in the signed binary. Empty is opt-out.
+if [[ "${TSUBASA_REQUIRE_TURBO:-0}" == 1 && -z "$routes" ]]; then
+  echo "Missing required Tsubasa Turbo routes" >&2
+  exit 1
+fi
+if [[ -n "$routes" ]]; then
+  python3 - "$routes" <<'PY'
+import ipaddress,sys
+items=sys.argv[1].split(',')
+if len(items)>128 or len(items)!=len(set(items)): raise SystemExit("Invalid Turbo route count")
+for item in items:
+    if item.count('=')!=1: raise SystemExit("Expected anchor=transit")
+    hosts=[]
+    for endpoint in item.split('='):
+        host,_,port=endpoint.rpartition(':')
+        ip=ipaddress.ip_address(host.strip('[]'))
+        if not ip.is_global or ip.is_multicast or '%' in host or getattr(ip,'ipv4_mapped',None):
+            raise SystemExit("Expected a public Turbo address")
+        if host!=(f'[{ip}]' if ip.version==6 else str(ip)) or not port.isascii() or not port.isdecimal() or not 1024<=int(port)<=65535 or port!=str(int(port)):
+            raise SystemExit("Invalid Turbo endpoint")
+        hosts.append(ip)
+    if hosts[0]==hosts[1]: raise SystemExit("Turbo requires distinct machines")
+PY
+fi
 upstream_version="314.72"
 target_abis="${ABIS:-arm64-v8a armeabi-v7a x86_64}"
 
@@ -88,6 +113,7 @@ required_symbols=(
   levik_core_v1_describe
   levik_core_v1_self_test
   levik_core_v1_prepare
+  levik_core_v1_prepare_with_paths
   levik_core_v1_start
   levik_core_v1_stats
   levik_core_v1_network_changed
@@ -112,6 +138,9 @@ build_abi() {
 
   local ldflags
   ldflags="-s -w -buildid= -linkmode=external"
+  if [[ -n "$routes" ]]; then
+    ldflags="${ldflags} -X github.com/leviknet/levik-core-tsubasa/internal/core.TurboRoutes=${routes}"
+  fi
   ldflags="${ldflags} -extldflags=-Wl,-z,max-page-size=16384,-soname,liblevik_core_tsubasa.so"
   ldflags="${ldflags} -X github.com/leviknet/levik-core-tsubasa/internal/hostapi.LevikBuild=${levik_build}"
   ldflags="${ldflags} -X github.com/leviknet/levik-core-tsubasa/internal/hostapi.BuildMarker=${build_marker}"
@@ -166,6 +195,14 @@ build_abi() {
   # 4. Verify Go toolchain metadata.
   grep -Fq 'go1.27.5' <<<"${go_metadata}"
 
+  if [[ -n "$routes" ]]; then
+    python3 - "$tmp_out" <<'PYTHON'
+import os, sys
+with open(sys.argv[1], "rb") as f:
+    if os.environ["TSUBASA_TURBO_ROUTES"].encode() not in f.read():
+        raise SystemExit("Missing Turbo route pins in native module")
+PYTHON
+  fi
   mv "${tmp_out}" "${destination}"
 
   local sha size

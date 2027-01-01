@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "com.leviknet"
-version = "2.8.50"
+version = "2.8.51"
 
 allprojects {
     group = rootProject.group

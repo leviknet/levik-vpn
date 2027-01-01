@@ -10,7 +10,9 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/leviknet/levik-core-tsubasa/internal/core"
 	"github.com/leviknet/levik-core-tsubasa/internal/hostapi"
@@ -25,15 +27,50 @@ func main() {
 	defer hostapi.WipeBytes(raw)
 
 	mgr := core.NewManager()
-	handle, prep, err := mgr.Prepare(raw, func(fd int32) bool { return fd >= 0 }, func(_ uint64, ev string) {
+	var secondary core.ProtectFunc
+	if route := os.Getenv("LEVIK_TEST_LOOPBACK_PAIR"); route != "" {
+		// This command is a local integration harness, never built into the APK.
+		core.TurboRoutes = route
+		secondary = func(fd int32) bool {
+			fmt.Fprintln(os.Stderr, "alternate socket protected")
+			return fd >= 0
+		}
+	}
+	primary := func(fd int32) bool { return fd >= 0 }
+	var radio sync.Once
+	events := func(session uint64, ev string) {
 		fmt.Fprintf(os.Stderr, "event: %s\n", ev)
-	})
+		if os.Getenv("LEVIK_TEST_RADIO_REBIND") == "1" {
+			var event struct{ Type, Code string }
+			if json.Unmarshal([]byte(ev), &event) == nil && event.Type == "turbo" && event.Code == "starting" {
+				radio.Do(func() {
+					// Model an Android cellular network becoming available
+					// just after Turbo started on the primary network.
+					time.AfterFunc(200*time.Millisecond, func() {
+						if mgr.NetworkChanged(session, hostapi.DefaultControlTimeoutMs) == nil {
+							fmt.Fprintln(os.Stderr, "radio rebound")
+						}
+					})
+				})
+			}
+		}
+	}
+	var handle uint64
+	var prep hostapi.PrepareResponse
+	if os.Getenv("LEVIK_TEST_LEGACY") == "1" {
+		handle, prep, err = mgr.Prepare(raw, primary, events)
+	} else {
+		handle, prep, err = mgr.PrepareWithPaths(raw, primary, secondary, events)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "prepare: %v\n", err)
 		os.Exit(1)
 	}
 	defer func() {
-		_ = mgr.Stop(handle, hostapi.DefaultStopTimeoutMs)
+		if err := mgr.Stop(handle, hostapi.DefaultStopTimeoutMs); err != nil {
+			fmt.Fprintln(os.Stderr, "stop failed")
+			os.Exit(1)
+		}
 	}()
 
 	startResp, err := mgr.Start(handle, hostapi.DefaultStartTimeoutMs)

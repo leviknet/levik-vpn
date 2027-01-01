@@ -286,6 +286,8 @@
     <string name="settings_section_security">Security &amp; Censorship</string>
     <string name="settings_section_network">VPN mode</string>
     <string name="settings_advanced_network">Advanced connection settings</string>
+    <string name="tsubasa_turbo_cellular">Tsubasa Turbo · Wi-Fi + mobile data</string>
+    <string name="tsubasa_turbo_cellular_hint">Uses mobile data alongside Wi-Fi when Turbo is available. Carrier charges may apply. Disabled while roaming.</string>
     <string name="settings_advanced_mode">Advanced mode</string>
     <string name="settings_advanced_mode_desc">Show protocol choices and technical details when Smart Auto switches routes.</string>
     <string name="settings_section_privacy">Privacy</string>

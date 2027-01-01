@@ -1,5 +1,6 @@
 package com.leviknet.vpn.corehost
 
+import com.leviknet.vpn.vpn.TsubasaSecondaryPath
 import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
@@ -66,6 +67,7 @@ interface CoreHostSlotConnection {
         configSchema: Int,
         configJson: String,
         protectAndBind: (FileDescriptor) -> Boolean,
+        alternatePath: TsubasaSecondaryPath?,
         onTerminalFailure: (String) -> Unit,
     ): HostStartOutcome
 
@@ -479,18 +481,30 @@ internal class BoundCoreHostSlotConnection(
         configSchema: Int,
         configJson: String,
         protectAndBind: (FileDescriptor) -> Boolean,
+        alternatePath: TsubasaSecondaryPath?,
         onTerminalFailure: (String) -> Unit,
     ): HostStartOutcome = withContext(Dispatchers.IO) {
         activeSessionId = sessionId
         activeFailureCallback = onTerminalFailure
 
         val protectorBinder = object : ICoreSocketProtector.Stub() {
-            override fun protectAndBindFd(cbSessionId: String?, socketFd: ParcelFileDescriptor?): Boolean {
+            override fun turboActive(cbSessionId: String?, active: Boolean) {
+                if (cbSessionId != null && cbSessionId == activeSessionId) alternatePath?.setActive(active)
+            }
+
+            override fun protectAndBindFd(
+                cbSessionId: String?,
+                socketFd: ParcelFileDescriptor?,
+                alternate: Boolean,
+            ): Boolean {
                 if (socketFd == null) return false
                 try {
                     // Reject late callbacks from retired/old session owners!
                     if (cbSessionId == null || cbSessionId != activeSessionId) return false
-                    return runCatching { protectAndBind(socketFd.fileDescriptor) }.getOrDefault(false)
+                    return runCatching {
+                        if (alternate && alternatePath != null) alternatePath.bind(socketFd.fileDescriptor)
+                        else protectAndBind(socketFd.fileDescriptor)
+                    }.getOrDefault(false)
                 } finally {
                     runCatching { socketFd.close() }
                 }

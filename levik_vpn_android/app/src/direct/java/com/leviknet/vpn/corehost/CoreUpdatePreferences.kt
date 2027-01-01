@@ -3,6 +3,8 @@ package com.leviknet.vpn.corehost
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.Process
 import java.security.SecureRandom
 
 interface CoreUpdatePreferenceStore {
@@ -58,11 +60,19 @@ internal class AndroidCoreUpdatePreferences(context: Context) : CoreUpdatePrefer
         if (!unmeteredOnly) return true
 
         val physicalUnmetered = if (activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            // Android can propagate the physical transports of a VPN onto its capabilities.
+            // A Wi-Fi-only VPN should not be blocked by an idle cellular radio. If the
+            // underlay is unknown or mixed, keep the conservative all-networks check.
+            val wifiOnly = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && activeCaps.ownerUid == Process.myUid() &&
+                activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
             connectivity.allNetworks
                 .mapNotNull(connectivity::getNetworkCapabilities)
                 .filter { caps ->
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                        !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                        !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                        (!wifiOnly || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
                 }
                 .map { caps -> caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) }
         } else {

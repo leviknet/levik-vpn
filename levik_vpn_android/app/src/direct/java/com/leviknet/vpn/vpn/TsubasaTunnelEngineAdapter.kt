@@ -1,5 +1,6 @@
 package com.leviknet.vpn.vpn
 
+import com.leviknet.vpn.core.telemetry.TsubasaModule
 import android.net.Network
 import com.leviknet.vpn.core.logger.AppLogger
 import com.leviknet.vpn.corehost.CoreFallbackReason
@@ -162,6 +163,7 @@ internal class TsubasaCoreNativeSession(
     private val stopped = AtomicBoolean(false)
     private val verifiedReported = AtomicBoolean(false)
     private val handleRef = AtomicReference<CoreSessionHandle?>(null)
+    private val alternatePath by lazy { environment.tsubasaPath?.invoke(::onNetworkChanged) }
     @Volatile private var activeEndpoint: TsubasaEndpoint? = null
 
     override suspend fun prepare(): LocalProxyEndpoint {
@@ -216,6 +218,7 @@ internal class TsubasaCoreNativeSession(
                     assignmentId = endpoint.assignmentId,
                     mode = CoreSessionMode.PRIMARY,
                     protectAndBind = { fd -> environment.protector.protectAndBind(fd) },
+                    alternatePath = alternatePath,
                     onTerminalFailure = { rawCode ->
                         if (!stopped.get()) {
                             val normalized = normalizeTsubasaErrorCode(rawCode)
@@ -295,6 +298,11 @@ internal class TsubasaCoreNativeSession(
         val fallbackCode = handle.fallbackReason.code.takeUnless { it == CoreFallbackReason.NONE.code }
         return TsubasaSessionTelemetry(
             moduleVer = handle.moduleVersion,
+            module = handle.runtimeBuild?.let {
+                TsubasaModule(it, handle.moduleSource, handle.moduleRevision, handle.isCandidateTrial)
+            },
+            update = handle.update,
+            turbo = stats?.turbo?.copy(secondaryInterface = alternatePath?.boundToCellular == true),
             abi = handle.abi,
             hostApi = handle.hostApiVersion,
             generation = endpoint.generation,
@@ -310,12 +318,14 @@ internal class TsubasaCoreNativeSession(
 
     override fun stop() {
         if (!stopped.compareAndSet(false, true)) return
+        alternatePath?.close()
         val handle = handleRef.getAndSet(null) ?: return
         runCatching { handle.stop(voluntary = true) }
     }
 
     override fun stopWithFailure(failureCode: String) {
         if (!stopped.compareAndSet(false, true)) return
+        alternatePath?.close()
         val handle = handleRef.getAndSet(null) ?: return
         runCatching { handle.stop(voluntary = false, failureCode = normalizeCoreFailureCode(failureCode)) }
     }

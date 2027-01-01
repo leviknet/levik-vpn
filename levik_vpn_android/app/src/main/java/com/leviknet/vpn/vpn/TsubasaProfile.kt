@@ -1,5 +1,8 @@
 package com.leviknet.vpn.vpn
 
+import com.leviknet.vpn.core.telemetry.TsubasaModule
+import com.leviknet.vpn.core.telemetry.CoreUpdateObservation
+import com.leviknet.vpn.core.telemetry.TurboDiagnostics
 import com.leviknet.vpn.core.telemetry.TsubasaTelemetry
 import com.leviknet.vpn.core.telemetry.TsubasaTelemetryStage
 import java.net.InetAddress
@@ -109,9 +112,15 @@ data class TsubasaSessionTelemetry(
     val lossPct: Int? = null,
     val rttMs: Int? = null,
     val candidateTrial: Boolean = false,
+    val module: TsubasaModule? = null,
+    val update: CoreUpdateObservation? = null,
+    val turbo: TurboDiagnostics? = null,
 ) {
     fun toTelemetry(stage: TsubasaTelemetryStage): TsubasaTelemetry = TsubasaTelemetry(
         moduleVer = moduleVer,
+        module = module,
+        update = update,
+        turbo = turbo,
         abi = abi,
         hostApi = hostApi,
         generation = generation,
@@ -123,7 +132,7 @@ data class TsubasaSessionTelemetry(
                 add(TsubasaTelemetryStage.DOWNLOADED)
                 add(TsubasaTelemetryStage.PROBED)
             }
-            if (stage == TsubasaTelemetryStage.ROLLED_BACK) add(TsubasaTelemetryStage.STARTED)
+            if (module != null || stage == TsubasaTelemetryStage.ROLLED_BACK) add(TsubasaTelemetryStage.STARTED)
         },
         fallback = usedFallback.takeIf { it },
         fallbackCode = fallbackCode?.takeIf { usedFallback || stage == TsubasaTelemetryStage.FAILED || stage == TsubasaTelemetryStage.ROLLED_BACK },

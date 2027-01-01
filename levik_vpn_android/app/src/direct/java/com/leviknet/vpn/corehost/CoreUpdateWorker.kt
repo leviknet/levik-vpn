@@ -39,9 +39,11 @@ class CoreUpdateWorker(
         }
         return try {
             val controller = CoreHostRuntime.getController(applicationContext)
-            val outcomes = controller.syncEnabledModulesInBackground()
+            val fromHint = HINT_WORK_NAME in tags
+            if (fromHint) AndroidCoreUpdatePreferences(applicationContext).lastHintTriggerEpochMs = System.currentTimeMillis()
+            val outcomes = controller.syncEnabledModulesInBackground(fromHint = fromHint)
             val retryable = outcomes.values.any { outcome ->
-                outcome is CoreSyncOutcome.Failed && outcome.reason.endsWith("_fetch_failed")
+                outcome.retryable()
             }
             if (retryable && runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
@@ -51,6 +53,7 @@ class CoreUpdateWorker(
         } catch (error: CancellationException) {
             throw error
         } catch (_: Throwable) {
+            runCatching { CoreHostRuntime.getController(applicationContext).reportWorkerFailure() }
             AppLogger.w(LOG_TAG, "Background core module check failed")
             if (runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.success()
         }
@@ -70,10 +73,13 @@ class CoreUpdateWorker(
             return 15L + (clamped * 240L) / 100L
         }
 
-        fun enqueuePeriodic(context: Context, rolloutBucket: Int) {
+        internal fun hintDelayMs(last: Long, now: Long): Long =
+            if (last > 0 && now - last in 0 until MIN_HINT_INTERVAL_MS) MIN_HINT_INTERVAL_MS - (now - last) else 0L
+
+        fun enqueuePeriodic(context: Context, rolloutBucket: Int, unmeteredOnly: Boolean) {
             if (!LevikVpnApplication.isMainProcess(context)) return
             val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiredNetworkType(if (unmeteredOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
                 .setRequiresBatteryNotLow(true)
                 .setRequiresStorageNotLow(true)
                 .build()
@@ -84,7 +90,7 @@ class CoreUpdateWorker(
                 .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 PERIODIC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request,
             )
         }
@@ -100,28 +106,32 @@ class CoreUpdateWorker(
             context: Context,
             preferences: CoreUpdatePreferenceStore,
             nowEpochMs: Long = System.currentTimeMillis(),
+            policyChanged: Boolean = false,
         ): Boolean {
             if (!LevikVpnApplication.isMainProcess(context)) return false
             val last = preferences.lastHintTriggerEpochMs
-            if (last > 0L && nowEpochMs - last in 0 until MIN_HINT_INTERVAL_MS) {
-                return false
-            }
-            preferences.lastHintTriggerEpochMs = nowEpochMs
             val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiredNetworkType(if (preferences.unmeteredOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
                 .setRequiresBatteryNotLow(true)
                 .setRequiresStorageNotLow(true)
                 .build()
             val request = OneTimeWorkRequestBuilder<CoreUpdateWorker>()
+                .addTag(HINT_WORK_NAME)
+                .setInitialDelay(hintDelayMs(last, nowEpochMs), TimeUnit.MILLISECONDS)
                 .setConstraints(constraints)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_INITIAL_MINUTES, TimeUnit.MINUTES)
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 HINT_WORK_NAME,
-                ExistingWorkPolicy.KEEP,
+                // An earlier UNMETERED job must not survive the user's switch to CONNECTED.
+                if (policyChanged) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
                 request,
             )
             return true
         }
     }
 }
+
+internal fun CoreSyncOutcome.retryable(): Boolean =
+    this == CoreSyncOutcome.SkippedNetworkPolicy || this is CoreSyncOutcome.StagedProbeDeferred ||
+        this is CoreSyncOutcome.Failed && reason.endsWith("_fetch_failed")

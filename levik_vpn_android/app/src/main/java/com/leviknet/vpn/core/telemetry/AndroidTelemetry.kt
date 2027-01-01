@@ -25,11 +25,15 @@ private const val MAX_TOKEN_RESPONSE_BYTES = 1_024
  * report cannot be tied to an account. Independent of MobileApiClient.
  */
 class HttpTelemetryTransport : TelemetryTransport {
-    override suspend fun send(body: String): SendOutcome = withContext(Dispatchers.IO) {
+    override suspend fun send(body: String): SendOutcome = sendTo("sessions", body)
+
+    override suspend fun sendCoreUpdate(body: String): SendOutcome = sendTo("tsubasa-updates", body)
+
+    private suspend fun sendTo(path: String, body: String): SendOutcome = withContext(Dispatchers.IO) {
         val bytes = body.toByteArray(Charsets.UTF_8)
         for (origin in ServiceEndpoints.current().apiOrigins) {
             val status = runCatching {
-                request(URL("$origin/api/telemetry/v1/sessions"), null, bytes, 15_000) { it.responseCode }
+                request(URL("$origin/api/telemetry/v1/$path"), null, bytes, 15_000) { it.responseCode }
             }.getOrNull() ?: continue
             when {
                 status == 202 || status in 200..299 -> return@withContext SendOutcome.SENT

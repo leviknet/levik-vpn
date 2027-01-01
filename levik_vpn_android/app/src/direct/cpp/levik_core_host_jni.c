@@ -20,6 +20,7 @@ typedef struct {
     levik_core_v1_describe_fn describe;
     levik_core_v1_self_test_fn self_test;
     levik_core_v1_prepare_fn prepare;
+    levik_core_v1_prepare_with_paths_fn prepare_with_paths;
     levik_core_v1_start_fn start;
     levik_core_v1_stats_fn stats;
     levik_core_v1_network_changed_fn network_changed;
@@ -36,6 +37,7 @@ typedef struct {
     uint32_t in_flight;
     jobject callback_ref;
     jmethodID protect_mid;
+    jmethodID alternate_mid;
     jmethodID event_mid;
 } callback_slot_t;
 
@@ -145,7 +147,7 @@ static void release_env(bool attached) {
     }
 }
 
-static int32_t bridge_protect_fd_cb(int32_t fd, void* user_ctx) {
+static int32_t protect_fd(int32_t fd, void* user_ctx, bool alternate) {
     if (fd < 0) return 0;
     uint64_t expected_gen = (uint64_t)(uintptr_t)user_ctx;
 
@@ -156,7 +158,7 @@ static int32_t bridge_protect_fd_cb(int32_t fd, void* user_ctx) {
     }
     g_cb.in_flight++;
     jobject cb_ref = g_cb.callback_ref;
-    jmethodID mid = g_cb.protect_mid;
+    jmethodID mid = alternate ? g_cb.alternate_mid : g_cb.protect_mid;
     pthread_mutex_unlock(&g_cb.mu);
 
     int32_t ok = 0;
@@ -181,6 +183,14 @@ static int32_t bridge_protect_fd_cb(int32_t fd, void* user_ctx) {
     pthread_mutex_unlock(&g_cb.mu);
 
     return ok;
+}
+
+static int32_t bridge_protect_fd_cb(int32_t fd, void* user_ctx) {
+    return protect_fd(fd, user_ctx, false);
+}
+
+static int32_t bridge_alternate_fd_cb(int32_t fd, void* user_ctx) {
+    return protect_fd(fd, user_ctx, true);
 }
 
 static void bridge_event_cb(uint64_t handle, const char* event_json, void* user_ctx) {
@@ -228,6 +238,7 @@ static void clear_callback_slot(JNIEnv* env) {
     jobject old_ref = g_cb.callback_ref;
     g_cb.callback_ref = NULL;
     g_cb.protect_mid = NULL;
+    g_cb.alternate_mid = NULL;
     g_cb.event_mid = NULL;
     pthread_mutex_unlock(&g_cb.mu);
 
@@ -280,6 +291,8 @@ Java_com_leviknet_vpn_corehost_CoreNativeBridge_nativeLoadModule(
     candidate.abi_version = (levik_core_v1_abi_version_fn)dlsym(handle, "levik_core_v1_abi_version");
     candidate.describe = (levik_core_v1_describe_fn)dlsym(handle, "levik_core_v1_describe");
     candidate.self_test = (levik_core_v1_self_test_fn)dlsym(handle, "levik_core_v1_self_test");
+    candidate.prepare_with_paths = (levik_core_v1_prepare_with_paths_fn)dlsym(
+        handle, "levik_core_v1_prepare_with_paths");
     candidate.prepare = (levik_core_v1_prepare_fn)dlsym(handle, "levik_core_v1_prepare");
     candidate.start = (levik_core_v1_start_fn)dlsym(handle, "levik_core_v1_start");
     candidate.stats = (levik_core_v1_stats_fn)dlsym(handle, "levik_core_v1_stats");
@@ -406,6 +419,7 @@ Java_com_leviknet_vpn_corehost_CoreNativeBridge_nativePrepare(
     }
 
     pthread_mutex_lock(&g_module_mu);
+    levik_core_v1_prepare_with_paths_fn with_paths = g_module.loaded ? g_module.prepare_with_paths : NULL;
     levik_core_v1_prepare_fn fn = g_module.loaded ? g_module.prepare : NULL;
     pthread_mutex_unlock(&g_module_mu);
 
@@ -428,10 +442,11 @@ Java_com_leviknet_vpn_corehost_CoreNativeBridge_nativePrepare(
         (*env)->ReleaseStringUTFChars(env, jconfig, config_utf);
         return make_result_array(env, LEVIK_CORE_ERR_INVALID_ARG, NULL, NULL, NULL, 4);
     }
+    jmethodID alternate_mid = (*env)->GetMethodID(env, cb_cls, "onProtectAlternateFd", "(I)Z");
     jmethodID protect_mid = (*env)->GetMethodID(env, cb_cls, "onProtectFd", "(I)Z");
     jmethodID event_mid = (*env)->GetMethodID(env, cb_cls, "onNativeEvent", "(JLjava/lang/String;)V");
     (*env)->DeleteLocalRef(env, cb_cls);
-    if (protect_mid == NULL || event_mid == NULL) {
+    if (alternate_mid == NULL || protect_mid == NULL || event_mid == NULL) {
         if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
         (*env)->ReleaseStringUTFChars(env, jconfig, config_utf);
         return make_result_array(env, LEVIK_CORE_ERR_INVALID_ARG, NULL, NULL, NULL, 4);
@@ -458,6 +473,7 @@ Java_com_leviknet_vpn_corehost_CoreNativeBridge_nativePrepare(
     uint64_t current_gen = g_cb.generation;
     g_cb.callback_ref = global_ref;
     g_cb.protect_mid = protect_mid;
+    g_cb.alternate_mid = alternate_mid;
     g_cb.event_mid = event_mid;
     g_cb.active = true;
     pthread_mutex_unlock(&g_cb.mu);
@@ -471,7 +487,17 @@ Java_com_leviknet_vpn_corehost_CoreNativeBridge_nativePrepare(
     char* out_err = NULL;
     void* gen_ctx = (void*)(uintptr_t)current_gen;
 
-    int32_t rc = fn(
+    int32_t rc = with_paths != NULL ? with_paths(
+        config_utf,
+        bridge_protect_fd_cb,
+        bridge_alternate_fd_cb,
+        gen_ctx,
+        bridge_event_cb,
+        gen_ctx,
+        &out_handle,
+        &out_json,
+        &out_err
+    ) : fn(
         config_utf,
         bridge_protect_fd_cb,
         gen_ctx,

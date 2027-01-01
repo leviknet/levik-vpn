@@ -237,6 +237,8 @@ internal fun ProfileRoutes(
 internal fun ProfileAdvanced(
     advancedMode: Boolean,
     onAdvancedModeChanged: (Boolean) -> Unit,
+    turboCellular: Boolean,
+    onTurboCellularChanged: (Boolean) -> Unit,
     dns: String,
     onOpenDns: () -> Unit,
     antiDpiPreset: String?,
@@ -254,6 +256,11 @@ internal fun ProfileAdvanced(
     ProfileGroup(R.string.pd_network) {
         ProfileToggle(R.drawable.lv_sliders_horizontal, R.string.settings_advanced_mode, advancedMode,
             onAdvancedModeChanged, ProfileTone.BLUE, stringResource(R.string.pd_advanced_hint))
+        if (!BuildConfig.IS_PLAY_DISTRIBUTION && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            ProfileDivider()
+            ProfileToggle(R.drawable.lv_waypoints, R.string.tsubasa_turbo_cellular, turboCellular,
+                onTurboCellularChanged, ProfileTone.TEAL, stringResource(R.string.tsubasa_turbo_cellular_hint))
+        }
         ProfileDivider()
         ProfileRow(R.drawable.lv_globe, R.string.pd_dns, onOpenDns, subtitle = dns)
         ProfileDivider()
