@@ -23,7 +23,8 @@ readonly UPDATE_PRIVATE_KEY_PATH="$8"
 readonly UPDATE_PUBLIC_KEY_SPKI_BASE64="$9"
 readonly REQUESTED_OUTPUT_DIRECTORY="${10}"
 readonly EXPECTED_PACKAGE_NAME="com.leviknet.vpn"
-readonly MAX_APK_SIZE_BYTES=$((128 * 1024 * 1024))
+# Universal Direct now ships Tsubasa for all three ABIs (~130 MiB total).
+readonly MAX_APK_SIZE_BYTES=$((144 * 1024 * 1024))
 
 for command_name in apkanalyzer apksigner awk grep openssl python3 tr wc; do
   if ! command -v "${command_name}" >/dev/null 2>&1; then
