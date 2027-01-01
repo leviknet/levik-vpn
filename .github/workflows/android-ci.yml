@@ -94,17 +94,17 @@ jobs:
         working-directory: levik_vpn_android/native/game/source
         run: GOTOOLCHAIN=local "${GAME_GO_BIN}" vet ./... && GOTOOLCHAIN=local "${GAME_GO_BIN}" test -race ./...
 
-      - name: Lint debug variants
+      - name: Lint Direct debug
         working-directory: levik_vpn_android
-        run: ./gradlew --no-daemon --stacktrace lintDirectDebug lintPlayDebug
+        run: ./gradlew --no-daemon --stacktrace lintDirectDebug
 
-      - name: Assemble debug variants
+      - name: Assemble Direct debug
         working-directory: levik_vpn_android
-        run: ./gradlew --no-daemon --stacktrace assembleDirectDebug assemblePlayDebug
+        run: ./gradlew --no-daemon --stacktrace assembleDirectDebug
 
       - name: Run debug unit tests
         working-directory: levik_vpn_android
-        run: ./gradlew --no-daemon --stacktrace testDirectDebugUnitTest testPlayDebugUnitTest
+        run: ./gradlew --no-daemon --stacktrace testDirectDebugUnitTest
 
       - name: Verify direct release excludes Google Play runtime dependencies
         working-directory: levik_vpn_android

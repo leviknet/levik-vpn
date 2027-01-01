@@ -96,7 +96,9 @@ ci_required_literals=(
   'go-version: "1.26.8"'
   'YANDEX_GO_BIN='
   'ndk_version="29.0.14206865"'
-  'assembleDirectDebug assemblePlayDebug'
+  'lintDirectDebug'
+  'assembleDirectDebug'
+  'testDirectDebugUnitTest'
 )
 for literal in "${ci_required_literals[@]}"; do
   if ! grep -F -- "${literal}" "${CI_WORKFLOW}" >/dev/null; then

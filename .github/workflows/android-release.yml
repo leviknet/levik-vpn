@@ -298,7 +298,15 @@ jobs:
 
       - name: Lint release variants
         working-directory: levik_vpn_android
-        run: ./gradlew --no-daemon --stacktrace lintDirectRelease lintPlayRelease
+        env:
+          RELEASE_SCOPE: ${{ inputs.release_scope }}
+        run: |
+          set -euo pipefail
+          if [[ "${RELEASE_SCOPE}" == "direct-only" ]]; then
+            ./gradlew --no-daemon --stacktrace lintDirectRelease
+          else
+            ./gradlew --no-daemon --stacktrace lintDirectRelease lintPlayRelease
+          fi
 
       - name: Build independently signed release artifacts
         working-directory: levik_vpn_android

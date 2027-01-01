@@ -6,8 +6,8 @@ import kotlinx.serialization.json.putJsonObject
 internal class TrustTunnelEngineAdapter(
     executablePath: String,
     xrayRuntime: XrayRuntime,
-    module: ((Boolean) -> SocksModuleStarter?)? = null,
     validate: (String, LocalProxyEndpoint) -> Unit = { _, _ -> },
+    module: ((Boolean) -> SocksModuleStarter?)? = null,
 ) : TunnelEngineAdapter by LoopbackSocksTunnelEngineAdapter(
     kind = TunnelEngineKind.LEVIK_TRUSTTUNNEL,
     protocol = "trusttunnel",
