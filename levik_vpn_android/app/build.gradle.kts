@@ -105,12 +105,12 @@ val directCoreModuleRootPublicKey =
     providers.gradleProperty("levik.coreModuleRootPublicKey").orNull
         ?: localProperties.getProperty("levik.coreModuleRootPublicKey")
         ?: System.getenv("LEVIK_CORE_MODULE_ROOT_PUBLIC_KEY")?.takeIf { it.isNotBlank() }
-        ?: "MIIBSzCCAQMGByqGSM49AgEwgfcCAQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAAAAAAAAAAAAAA////////////////MFsEIP////8AAAABAAAAAAAAAAAAAAAA///////////////8BCBaxjXYqjqT57PrvVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSdNgiG5wSTamZ44ROdJreBn36QBEEEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA//////////+85vqtpxeehPO5ysL8YyVRAgEBA0IABP7l45OmatgLiZ1/u11c3qm8683VB981MyaZLhyIcFTbUpUOEs+KlXgEs9Hls1CIJle5yVM82iM4V8mO4VYBlXk="
+        ?: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/uXjk6Zq2AuJnX+7XVzeqbzrzdUH3zUzJpkuHIhwVNtSlQ4Sz4qVeASz0eWzUIgmV7nJUzzaIzhXyY7hVgGVeQ=="
 val directCoreModuleBackupRootPublicKey =
     providers.gradleProperty("levik.coreModuleBackupRootPublicKey").orNull
         ?: localProperties.getProperty("levik.coreModuleBackupRootPublicKey")
         ?: System.getenv("LEVIK_CORE_MODULE_BACKUP_ROOT_PUBLIC_KEY")?.takeIf { it.isNotBlank() }
-        ?: "MIIBSzCCAQMGByqGSM49AgEwgfcCAQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAAAAAAAAAAAAAA////////////////MFsEIP////8AAAABAAAAAAAAAAAAAAAA///////////////8BCBaxjXYqjqT57PrvVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSdNgiG5wSTamZ44ROdJreBn36QBEEEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA//////////+85vqtpxeehPO5ysL8YyVRAgEBA0IABEVZ2K0AH1ybx6dNCWEvMNvmeioqRC3jFR/UxrzDvWtM7JYtr12kSiBHM34fi3AcTsyJrT3wn91gppa2+jBHc+U="
+        ?: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERVnYrQAfXJvHp00JYS8w2+Z6KipELeMVH9TGvMO9a0zsli2vXaRKIEczfh+LcBxOzImtPfCf3WCmlrb6MEdz5Q=="
 val libXrayAar = layout.projectDirectory.file("libs/libXray.aar").asFile
 val expectedLibXraySha256 = "4708a361a74f7e955635dbe3661cefb459bdc867423c3b1826a2c5a6ea4ac77d"
 val yandexNativeProjectDir = rootProject.file("native/yandex")
@@ -198,7 +198,7 @@ android {
         applicationId = "com.leviknet.vpn"
         minSdk = 26
         targetSdk = 36
-        versionCode = 134
+        versionCode = 135
         versionName = rootProject.version.toString()
 
         buildConfigField("String", "CABINET_BASE_URL", "\"${cabinetBaseUrl.trimEnd('/')}\"")
