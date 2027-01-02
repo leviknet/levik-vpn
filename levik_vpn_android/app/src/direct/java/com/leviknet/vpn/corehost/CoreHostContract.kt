@@ -3,6 +3,7 @@ package com.leviknet.vpn.corehost
 import com.leviknet.vpn.core.telemetry.CoreUpdateObservation
 import com.leviknet.vpn.core.telemetry.TurboDiagnostics
 import com.leviknet.vpn.vpn.LocalProxyEndpoint
+import com.leviknet.vpn.vpn.TsubasaTransport
 import java.io.FileDescriptor
 import kotlinx.coroutines.flow.StateFlow
 
@@ -81,6 +82,7 @@ data class CoreSessionRequest(
     /** Synchronously protects and binds each outbound socket fd before connect(). */
     val protectAndBind: (FileDescriptor) -> Boolean,
     val alternatePath: com.leviknet.vpn.vpn.TsubasaSecondaryPath? = null,
+    val primaryTransport: TsubasaTransport = TsubasaTransport.OTHER,
     /** Stable non-secret error code callback if the child host fails after startSession() returns. */
     val onTerminalFailure: (errorCode: String) -> Unit = {},
 ) {
@@ -134,6 +136,7 @@ interface CoreSessionHandle : AutoCloseable {
     val usedFallback: Boolean
     val fallbackReason: CoreFallbackReason
     val proxyEndpoint: LocalProxyEndpoint
+    val isTurboActive: Boolean get() = false
 
     /**
      * Reports that a real end-to-end VPN path check succeeded (never call solely because
@@ -144,6 +147,8 @@ interface CoreSessionHandle : AutoCloseable {
     suspend fun notifyNetworkChanged(): Boolean
 
     suspend fun notifyWake(): Boolean
+
+    suspend fun setPowerMode(modeFlags: Int): Boolean = true
 
     suspend fun stats(): CoreSessionStats?
 
@@ -228,6 +233,30 @@ interface CoreHostClient {
         revisions.forEach { (wireId, rev) ->
             CoreModuleId.fromWireId(wireId)?.let { notifyCatalogRevisionHint(it, rev) }
         }
+    }
+
+    /** Retires any idle isolated helper processes when no session needs them. */
+    fun retireIdleSlots() = Unit
+}
+
+/** Bitmask flags passed to `levik_core_v1_set_power_mode` across Binder/JNI. */
+object CorePowerMode {
+    const val POWER_INTERACTIVE = 0
+    const val POWER_SCREEN_OFF = 1
+    const val POWER_DOZE_OR_SAVER = 2
+    const val POWER_PRIMARY_CELL = 4
+
+    fun flags(
+        interactive: Boolean,
+        deviceIdle: Boolean,
+        powerSave: Boolean,
+        primaryCellular: Boolean,
+    ): Int {
+        var result = POWER_INTERACTIVE
+        if (!interactive) result = result or POWER_SCREEN_OFF
+        if (deviceIdle || powerSave) result = result or POWER_DOZE_OR_SAVER
+        if (primaryCellular) result = result or POWER_PRIMARY_CELL
+        return result
     }
 }
 

@@ -76,6 +76,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.leviknet.vpn.LevikVpnApplication
 import com.leviknet.vpn.R
 import com.leviknet.vpn.core.drop.AndroidDropFolders
 import com.leviknet.vpn.core.drop.DropAction
@@ -157,6 +159,7 @@ internal fun DropDock(state: DropUiState, controller: DropController, modifier: 
     val last = remember { LastContent() }
     if (content != null) last.value = content
 
+    val powerSave = rememberDropPowerSave()
     AnimatedVisibility(
         visible = content != null,
         modifier = modifier,
@@ -172,12 +175,12 @@ internal fun DropDock(state: DropUiState, controller: DropController, modifier: 
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomEnd) {
                 when (item) {
                     is DockContent.Sending -> DockCard {
-                        DockHead(DockPhase.SENDING, R.drawable.ic_upload, stringResource(R.string.drop_to, item.deviceName), stringResource(R.string.drop_dock_preparing), null)
+                        DockHead(DockPhase.SENDING, R.drawable.ic_upload, stringResource(R.string.drop_to, item.deviceName), stringResource(R.string.drop_dock_preparing), null, powerSave)
                         Spacer(Modifier.height(12.dp))
                         LinearProgressIndicator(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)))
                     }
                     is DockContent.Transfer -> if (item.collapsed) {
-                        DockPill(item.transfer) {
+                        DockPill(item.transfer, powerSave = powerSave) {
                             item.transfer.prompt?.let { controller.reopen(item.transfer.id, it.code) }
                             collapsedId = null
                         }
@@ -186,6 +189,7 @@ internal fun DropDock(state: DropUiState, controller: DropController, modifier: 
                             transfer = item.transfer,
                             answering = state.answering,
                             controller = controller,
+                            powerSave = powerSave,
                             onCollapse = {
                                 val itemPrompt = item.transfer.prompt
                                 if (itemPrompt != null) controller.later(item.transfer.id, itemPrompt.code) else collapsedId = item.transfer.id
@@ -198,6 +202,15 @@ internal fun DropDock(state: DropUiState, controller: DropController, modifier: 
             }
         }
     }
+}
+
+@Composable
+private fun rememberDropPowerSave(): Boolean {
+    val context = LocalContext.current.applicationContext
+    val power = remember(context) {
+        (context as? LevikVpnApplication)?.container?.powerState
+    }
+    return power?.powerSave?.collectAsStateWithLifecycle()?.value == true
 }
 
 private class LastContent(var value: DockContent? = null)
@@ -225,6 +238,7 @@ private fun DockTransferCard(
     transfer: DropTransferView,
     answering: Boolean,
     controller: DropController,
+    powerSave: Boolean,
     onCollapse: () -> Unit,
     onHide: () -> Unit,
 ) {
@@ -253,6 +267,7 @@ private fun DockTransferCard(
             subtitle = subtitle,
             action = if (final) DockHeadAction(R.drawable.ic_close, stringResource(R.string.drop_dock_hide), onHide)
             else DockHeadAction(R.drawable.ic_chevron_down, stringResource(R.string.drop_dock_collapse), onCollapse),
+            powerSave = powerSave,
         )
         AnimatedContent(
             targetState = phase,
@@ -313,7 +328,7 @@ private fun DockTransferCard(
                         DockActions { CancelButton(transfer, controller) }
                     }
                     DockPhase.ACTIVE, DockPhase.PAUSED -> {
-                        DockProgress(transfer, moving = current == DockPhase.ACTIVE)
+                        DockProgress(transfer, moving = current == DockPhase.ACTIVE, powerSave = powerSave)
                         if (current == DockPhase.PAUSED) DockStatus(transfer)
                         DockActions {
                             if (current == DockPhase.ACTIVE) {
@@ -328,7 +343,7 @@ private fun DockTransferCard(
                         }
                     }
                     DockPhase.DONE -> {
-                        DockProgress(transfer, moving = false)
+                        DockProgress(transfer, moving = false, powerSave = powerSave)
                         Text(
                             "${dropStatus(transfer)}: ${stringResource(R.string.drop_files_size, DropFormat.fileCount(context, transfer.fileCount), DropFormat.bytes(context, transfer.totalBytes))}",
                             style = MaterialTheme.typography.bodySmall,
@@ -359,9 +374,16 @@ private fun DockTransferCard(
 private data class DockHeadAction(val icon: Int, val label: String, val onClick: () -> Unit)
 
 @Composable
-private fun DockHead(phase: DockPhase, icon: Int, title: String, subtitle: String, action: DockHeadAction?) {
+private fun DockHead(
+    phase: DockPhase,
+    icon: Int,
+    title: String,
+    subtitle: String,
+    action: DockHeadAction?,
+    powerSave: Boolean = false,
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        DockBadge(phase, icon)
+        DockBadge(phase, icon, powerSave)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -377,17 +399,33 @@ private fun DockHead(phase: DockPhase, icon: Int, title: String, subtitle: Strin
 
 /** The icon breathes while waiting for someone and pops when the files arrive. */
 @Composable
-private fun DockBadge(phase: DockPhase, icon: Int) {
+private fun DockBadge(phase: DockPhase, icon: Int, powerSave: Boolean = false) {
     val tint = when (phase) {
         DockPhase.DONE -> LevikGreen
         DockPhase.FAILED -> MaterialTheme.colorScheme.error
         DockPhase.PAUSED, DockPhase.ENDED -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> LevikBlue
     }
-    val pulsing = phase in setOf(DockPhase.SENDING, DockPhase.OFFER, DockPhase.CONFIRM, DockPhase.CODE, DockPhase.WAITING)
-    val transition = rememberInfiniteTransition(label = "drop-badge")
-    val ring by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(1_800, easing = FastOutSlowInEasing)), label = "drop-badge-ring")
-    val bob by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(550, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "drop-badge-bob")
+    val pulsing = !powerSave && phase in setOf(DockPhase.SENDING, DockPhase.OFFER, DockPhase.CONFIRM, DockPhase.CODE, DockPhase.WAITING)
+    val bobbing = !powerSave && phase == DockPhase.ACTIVE
+    val ring: Float
+    val bob: Float
+    if (pulsing || bobbing) {
+        val transition = rememberInfiniteTransition(label = "drop-badge")
+        ring = if (pulsing) {
+            transition.animateFloat(0f, 1f, infiniteRepeatable(tween(1_800, easing = FastOutSlowInEasing)), label = "drop-badge-ring").value
+        } else {
+            0f
+        }
+        bob = if (bobbing) {
+            transition.animateFloat(0f, 1f, infiniteRepeatable(tween(550, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "drop-badge-bob").value
+        } else {
+            0f
+        }
+    } else {
+        ring = 0f
+        bob = 0f
+    }
     val pop = remember(phase) { Animatable(if (phase == DockPhase.DONE) 0.6f else 1f) }
     LaunchedEffect(phase) {
         if (phase == DockPhase.DONE) pop.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium))
@@ -416,7 +454,7 @@ private fun DockBadge(phase: DockPhase, icon: Int) {
             painterResource(icon),
             contentDescription = null,
             tint = tint,
-            modifier = Modifier.size(22.dp).graphicsLayer { if (phase == DockPhase.ACTIVE) translationY = -2.dp.toPx() * bob },
+            modifier = Modifier.size(22.dp).graphicsLayer { if (bobbing) translationY = -2.dp.toPx() * bob },
         )
     }
 }
@@ -503,7 +541,7 @@ private fun DockCode(code: String, hint: String) {
 
 /** A smooth bar with a light running over it while bytes move. */
 @Composable
-private fun DockProgress(transfer: DropTransferView, moving: Boolean) {
+private fun DockProgress(transfer: DropTransferView, moving: Boolean, powerSave: Boolean = false) {
     val context = LocalContext.current
     val target = if (transfer.totalBytes > 0) (transfer.doneBytes.toFloat() / transfer.totalBytes).coerceIn(0f, 1f) else if (transfer.state == DropState.DONE) 1f else 0f
     val progress by animateFloatAsState(target, tween(400), label = "drop-progress")
@@ -513,8 +551,13 @@ private fun DockProgress(transfer: DropTransferView, moving: Boolean) {
         else -> LevikBlue
     }
     val track = MaterialTheme.colorScheme.surfaceVariant
-    val shimmer = rememberInfiniteTransition(label = "drop-shimmer")
-    val sweep by shimmer.animateFloat(-0.3f, 1.3f, infiniteRepeatable(tween(1_400, easing = LinearEasing)), label = "drop-sweep")
+    val animateShimmer = moving && !powerSave
+    val sweep = if (animateShimmer) {
+        val shimmer = rememberInfiniteTransition(label = "drop-shimmer")
+        shimmer.animateFloat(-0.3f, 1.3f, infiniteRepeatable(tween(1_400, easing = LinearEasing)), label = "drop-sweep").value
+    } else {
+        0f
+    }
     Box(
         Modifier
             .fillMaxWidth()
@@ -524,7 +567,7 @@ private fun DockProgress(transfer: DropTransferView, moving: Boolean) {
                 drawRect(track)
                 val width = size.width * progress
                 drawRoundRect(color, size = androidx.compose.ui.geometry.Size(width, size.height), cornerRadius = CornerRadius(size.height / 2))
-                if (moving && width > 0f) {
+                if (animateShimmer && width > 0f) {
                     val x = size.width * sweep
                     val glow = size.width * 0.18f
                     drawRect(
@@ -567,7 +610,7 @@ private fun DockProgress(transfer: DropTransferView, moving: Boolean) {
 
 /** The folded card: a ring with the progress, or a blue dot that calls for an answer. */
 @Composable
-private fun DockPill(transfer: DropTransferView, onExpand: () -> Unit) {
+private fun DockPill(transfer: DropTransferView, powerSave: Boolean = false, onExpand: () -> Unit) {
     val waiting = transfer.prompt != null
     val target = if (transfer.totalBytes > 0) (transfer.doneBytes.toFloat() / transfer.totalBytes).coerceIn(0f, 1f) else 0f
     val progress by animateFloatAsState(target, tween(400), label = "drop-pill-progress")
@@ -579,8 +622,13 @@ private fun DockPill(transfer: DropTransferView, onExpand: () -> Unit) {
     val label = stringResource(R.string.drop_dock_expand)
     val ringColor = if (transfer.state == DropState.DONE) LevikGreen else LevikBlue
     val track = MaterialTheme.colorScheme.surfaceVariant
-    val pulse = rememberInfiniteTransition(label = "drop-pill")
-    val glow by pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(1_800)), label = "drop-pill-glow")
+    val animatePulse = waiting && !powerSave
+    val glow = if (animatePulse) {
+        val pulse = rememberInfiniteTransition(label = "drop-pill")
+        pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(1_800)), label = "drop-pill-glow").value
+    } else {
+        0f
+    }
     Surface(
         onClick = onExpand,
         shape = CircleShape,
@@ -594,7 +642,9 @@ private fun DockPill(transfer: DropTransferView, onExpand: () -> Unit) {
                 Modifier.size(34.dp).drawBehind {
                     val stroke = 3.dp.toPx()
                     if (waiting) {
-                        drawCircle(ringColor.copy(alpha = 0.45f * (1f - glow)), radius = size.minDimension / 2 + 6.dp.toPx() * glow)
+                        if (animatePulse) {
+                            drawCircle(ringColor.copy(alpha = 0.45f * (1f - glow)), radius = size.minDimension / 2 + 6.dp.toPx() * glow)
+                        }
                         drawCircle(ringColor)
                     } else {
                         val inset = stroke / 2

@@ -21,10 +21,12 @@ typedef struct {
     levik_core_v1_self_test_fn self_test;
     levik_core_v1_prepare_fn prepare;
     levik_core_v1_prepare_with_paths_fn prepare_with_paths;
+    levik_core_v1_prepare_with_paths_fn prepare_classified;
     levik_core_v1_start_fn start;
     levik_core_v1_stats_fn stats;
     levik_core_v1_network_changed_fn network_changed;
     levik_core_v1_wake_fn wake;
+    levik_core_v1_set_power_mode_fn set_power_mode;
     levik_core_v1_stop_fn stop;
     levik_core_v1_free_string_fn free_string;
 } loaded_module_t;
@@ -38,10 +40,12 @@ typedef struct {
     jobject callback_ref;
     jmethodID protect_mid;
     jmethodID alternate_mid;
+    jmethodID classified_mid;
     jmethodID event_mid;
 } callback_slot_t;
 
 static JavaVM* g_jvm = NULL;
+static jclass g_string_cls = NULL;
 static pthread_mutex_t g_module_mu = PTHREAD_MUTEX_INITIALIZER;
 static loaded_module_t g_module = {0};
 
@@ -87,10 +91,17 @@ static jobjectArray make_result_array(
     const char* s3,
     int count
 ) {
-    jclass string_cls = (*env)->FindClass(env, "java/lang/String");
-    if (string_cls == NULL) return NULL;
+    jclass string_cls = g_string_cls;
+    bool local_cls = false;
+    if (string_cls == NULL) {
+        string_cls = (*env)->FindClass(env, "java/lang/String");
+        if (string_cls == NULL) return NULL;
+        local_cls = true;
+    }
     jobjectArray arr = (*env)->NewObjectArray(env, count, string_cls, NULL);
-    (*env)->DeleteLocalRef(env, string_cls);
+    if (local_cls) {
+        (*env)->DeleteLocalRef(env, string_cls);
+    }
     if (arr == NULL) return NULL;
 
     char code_buf[32];
@@ -158,6 +169,7 @@ static int32_t protect_fd(int32_t fd, void* user_ctx, bool alternate) {
     }
     g_cb.in_flight++;
     jobject cb_ref = g_cb.callback_ref;
+    jmethodID classified = g_cb.classified_mid;
     jmethodID mid = alternate ? g_cb.alternate_mid : g_cb.protect_mid;
     pthread_mutex_unlock(&g_cb.mu);
 
@@ -165,12 +177,14 @@ static int32_t protect_fd(int32_t fd, void* user_ctx, bool alternate) {
     bool attached = false;
     JNIEnv* env = acquire_env(&attached);
     if (env != NULL) {
-        jboolean res = (*env)->CallBooleanMethod(env, cb_ref, mid, (jint)fd);
+        jint res = classified != NULL
+            ? (*env)->CallIntMethod(env, cb_ref, classified, (jint)fd, alternate ? JNI_TRUE : JNI_FALSE)
+            : (*env)->CallBooleanMethod(env, cb_ref, mid, (jint)fd);
         if ((*env)->ExceptionCheck(env)) {
             (*env)->ExceptionClear(env);
             ok = 0;
         } else {
-            ok = (res == JNI_TRUE) ? 1 : 0;
+            ok = res >= 1 && res <= (classified != NULL ? 3 : 1) ? res : 0;
         }
         release_env(attached);
     }
@@ -239,6 +253,7 @@ static void clear_callback_slot(JNIEnv* env) {
     g_cb.callback_ref = NULL;
     g_cb.protect_mid = NULL;
     g_cb.alternate_mid = NULL;
+    g_cb.classified_mid = NULL;
     g_cb.event_mid = NULL;
     pthread_mutex_unlock(&g_cb.mu);
 
@@ -250,6 +265,17 @@ static void clear_callback_slot(JNIEnv* env) {
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     (void)reserved;
     g_jvm = vm;
+    JNIEnv* env = NULL;
+    if ((*vm)->GetEnv(vm, (void**)&env, JNI_VERSION_1_6) == JNI_OK && env != NULL) {
+        jclass local = (*env)->FindClass(env, "java/lang/String");
+        if (local != NULL) {
+            g_string_cls = (jclass)(*env)->NewGlobalRef(env, local);
+            (*env)->DeleteLocalRef(env, local);
+        }
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
+    }
     return JNI_VERSION_1_6;
 }
 
@@ -291,6 +317,8 @@ Java_com_leviknet_vpn_corehost_CoreNativeBridge_nativeLoadModule(
     candidate.abi_version = (levik_core_v1_abi_version_fn)dlsym(handle, "levik_core_v1_abi_version");
     candidate.describe = (levik_core_v1_describe_fn)dlsym(handle, "levik_core_v1_describe");
     candidate.self_test = (levik_core_v1_self_test_fn)dlsym(handle, "levik_core_v1_self_test");
+    candidate.prepare_classified = (levik_core_v1_prepare_with_paths_fn)dlsym(
+        handle, "levik_core_v1_prepare_classified");
     candidate.prepare_with_paths = (levik_core_v1_prepare_with_paths_fn)dlsym(
         handle, "levik_core_v1_prepare_with_paths");
     candidate.prepare = (levik_core_v1_prepare_fn)dlsym(handle, "levik_core_v1_prepare");
@@ -298,6 +326,7 @@ Java_com_leviknet_vpn_corehost_CoreNativeBridge_nativeLoadModule(
     candidate.stats = (levik_core_v1_stats_fn)dlsym(handle, "levik_core_v1_stats");
     candidate.network_changed = (levik_core_v1_network_changed_fn)dlsym(handle, "levik_core_v1_network_changed");
     candidate.wake = (levik_core_v1_wake_fn)dlsym(handle, "levik_core_v1_wake");
+    candidate.set_power_mode = (levik_core_v1_set_power_mode_fn)dlsym(handle, "levik_core_v1_set_power_mode");
     candidate.stop = (levik_core_v1_stop_fn)dlsym(handle, "levik_core_v1_stop");
     candidate.free_string = (levik_core_v1_free_string_fn)dlsym(handle, "levik_core_v1_free_string");
 
@@ -420,6 +449,8 @@ Java_com_leviknet_vpn_corehost_CoreNativeBridge_nativePrepare(
 
     pthread_mutex_lock(&g_module_mu);
     levik_core_v1_prepare_with_paths_fn with_paths = g_module.loaded ? g_module.prepare_with_paths : NULL;
+    bool classified = g_module.loaded && g_module.prepare_classified != NULL;
+    if (classified) with_paths = g_module.prepare_classified;
     levik_core_v1_prepare_fn fn = g_module.loaded ? g_module.prepare : NULL;
     pthread_mutex_unlock(&g_module_mu);
 
@@ -442,11 +473,13 @@ Java_com_leviknet_vpn_corehost_CoreNativeBridge_nativePrepare(
         (*env)->ReleaseStringUTFChars(env, jconfig, config_utf);
         return make_result_array(env, LEVIK_CORE_ERR_INVALID_ARG, NULL, NULL, NULL, 4);
     }
+    jmethodID classified_mid = classified
+        ? (*env)->GetMethodID(env, cb_cls, "onProtectClassifiedFd", "(IZ)I") : NULL;
     jmethodID alternate_mid = (*env)->GetMethodID(env, cb_cls, "onProtectAlternateFd", "(I)Z");
     jmethodID protect_mid = (*env)->GetMethodID(env, cb_cls, "onProtectFd", "(I)Z");
     jmethodID event_mid = (*env)->GetMethodID(env, cb_cls, "onNativeEvent", "(JLjava/lang/String;)V");
     (*env)->DeleteLocalRef(env, cb_cls);
-    if (alternate_mid == NULL || protect_mid == NULL || event_mid == NULL) {
+    if ((classified && classified_mid == NULL) || alternate_mid == NULL || protect_mid == NULL || event_mid == NULL) {
         if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
         (*env)->ReleaseStringUTFChars(env, jconfig, config_utf);
         return make_result_array(env, LEVIK_CORE_ERR_INVALID_ARG, NULL, NULL, NULL, 4);
@@ -474,6 +507,7 @@ Java_com_leviknet_vpn_corehost_CoreNativeBridge_nativePrepare(
     g_cb.callback_ref = global_ref;
     g_cb.protect_mid = protect_mid;
     g_cb.alternate_mid = alternate_mid;
+    g_cb.classified_mid = classified_mid;
     g_cb.event_mid = event_mid;
     g_cb.active = true;
     pthread_mutex_unlock(&g_cb.mu);
@@ -621,6 +655,27 @@ Java_com_leviknet_vpn_corehost_CoreNativeBridge_nativeWake(
     jobjectArray result = make_result_array(env, rc, out_err, NULL, NULL, 2);
     free_module_string(out_err, false);
     return result;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_leviknet_vpn_corehost_CoreNativeBridge_nativeSetPowerMode(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint mode_flags
+) {
+    (void)env;
+    (void)thiz;
+    pthread_mutex_lock(&g_module_mu);
+    bool loaded = g_module.loaded;
+    levik_core_v1_set_power_mode_fn fn = loaded ? g_module.set_power_mode : NULL;
+    pthread_mutex_unlock(&g_module_mu);
+
+    if (!loaded || fn == NULL) {
+        /* Graceful no-op when module is not loaded or predates set_power_mode. */
+        return LEVIK_CORE_ERR_OK;
+    }
+    return fn((uint64_t)handle, (uint32_t)mode_flags);
 }
 
 JNIEXPORT jobjectArray JNICALL

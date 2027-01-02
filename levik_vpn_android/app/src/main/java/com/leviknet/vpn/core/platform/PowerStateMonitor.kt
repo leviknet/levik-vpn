@@ -86,40 +86,112 @@ class PowerStateMonitor(context: Context) : AutoCloseable {
 
 /**
  * Waits up to [timeoutMs] until either [wake] receives a signal or (when [waitForInteractive]
- * is true) [interactive] becomes true.
+ * is true) [interactive] becomes true after at least [minInteractiveDelayMs] has elapsed.
+ *
+ * Enforcing [minInteractiveDelayMs] prevents brief screen-off/on glances (e.g. checking a
+ * notification) from waking steady background loops early into a synchronized probe herd,
+ * while still honoring explicit [wake] signals immediately and catching up right away when
+ * real boot time ([elapsedRealtimeMs]) exceeds [minInteractiveDelayMs] after deep CPU sleep.
  */
 internal suspend fun awaitDelayOrWake(
     timeoutMs: Long,
     wake: ReceiveChannel<Unit>,
     interactive: StateFlow<Boolean>? = null,
     waitForInteractive: Boolean = false,
+    minInteractiveDelayMs: Long = 0L,
+    elapsedRealtimeMs: (() -> Long)? = null,
 ) {
     if (timeoutMs <= 0L) return
-    if (waitForInteractive && interactive?.value == true) return
-    withTimeoutOrNull(timeoutMs) {
-        if (!waitForInteractive || interactive == null) {
-            wake.receiveCatching()
-        } else {
-            coroutineScope {
-                val signal = Channel<Unit>(Channel.CONFLATED)
-                val wakeJob = launch {
-                    wake.receiveCatching()
-                    signal.trySend(Unit)
+    val minInteractive = minOf(minInteractiveDelayMs.coerceAtLeast(0L), timeoutMs)
+    if (!waitForInteractive || interactive == null) {
+        withTimeoutOrNull(timeoutMs) { wake.receiveCatching() }
+        return
+    }
+    if (minInteractive == 0L) {
+        if (interactive.value) return
+        withTimeoutOrNull(timeoutMs) {
+            awaitWakeOrInteractive(wake, interactive)
+        }
+        return
+    }
+    val clock = elapsedRealtimeMs ?: ::safeElapsedRealtimeMs
+    val startBoot = clock()
+    if (startBoot > 0L) {
+        var remainingMin = minInteractive
+        while (remainingMin > 0L) {
+            val outcome = withTimeoutOrNull(remainingMin) {
+                coroutineScope {
+                    val signal = Channel<Int>(Channel.CONFLATED)
+                    val wakeJob = launch {
+                        wake.receiveCatching()
+                        signal.trySend(1)
+                    }
+                    val screenJob = launch {
+                        interactive.drop(1).first { it }
+                        signal.trySend(2)
+                    }
+                    try {
+                        signal.receiveCatching().getOrNull() ?: 1
+                    } finally {
+                        wakeJob.cancel()
+                        screenJob.cancel()
+                    }
                 }
-                val screenJob = launch {
-                    interactive.first { it }
-                    signal.trySend(Unit)
-                }
-                try {
-                    signal.receiveCatching()
-                } finally {
-                    wakeJob.cancel()
-                    screenJob.cancel()
+            }
+            when (outcome) {
+                null -> break
+                1 -> return
+                2 -> {
+                    val bootElapsed = (clock() - startBoot).coerceAtLeast(0L)
+                    if (bootElapsed >= minInteractive) return
+                    remainingMin = minInteractive - bootElapsed
                 }
             }
         }
+    } else {
+        val woken = withTimeoutOrNull(minInteractive) {
+            wake.receiveCatching()
+            true
+        } ?: false
+        if (woken) return
+    }
+    if (interactive.value) return
+    val remaining = if (startBoot > 0L) {
+        (timeoutMs - (clock() - startBoot).coerceAtLeast(0L)).coerceAtLeast(0L)
+    } else {
+        (timeoutMs - minInteractive).coerceAtLeast(0L)
+    }
+    if (remaining <= 0L) return
+    withTimeoutOrNull(remaining) {
+        awaitWakeOrInteractive(wake, interactive)
     }
 }
+
+private suspend fun awaitWakeOrInteractive(
+    wake: ReceiveChannel<Unit>,
+    interactive: StateFlow<Boolean>,
+) {
+    coroutineScope {
+        val signal = Channel<Unit>(Channel.CONFLATED)
+        val wakeJob = launch {
+            wake.receiveCatching()
+            signal.trySend(Unit)
+        }
+        val screenJob = launch {
+            interactive.first { it }
+            signal.trySend(Unit)
+        }
+        try {
+            signal.receiveCatching()
+        } finally {
+            wakeJob.cancel()
+            screenJob.cancel()
+        }
+    }
+}
+
+private fun safeElapsedRealtimeMs(): Long =
+    runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
 
 /**
  * Sleeps until [durationMs] of elapsed boot time ([elapsedRealtimeMs]) has passed,

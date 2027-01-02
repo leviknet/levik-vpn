@@ -7,6 +7,7 @@ import com.leviknet.vpn.corehost.CoreModuleCapabilities
 import com.leviknet.vpn.corehost.CoreModuleId
 import com.leviknet.vpn.corehost.CoreModuleLifecycleState
 import com.leviknet.vpn.corehost.CoreModuleStatus
+import com.leviknet.vpn.corehost.CorePowerMode
 import com.leviknet.vpn.corehost.CoreSessionHandle
 import com.leviknet.vpn.corehost.CoreSessionRequest
 import com.leviknet.vpn.corehost.CoreSessionStats
@@ -21,6 +22,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -94,12 +96,16 @@ class TsubasaTunnelEngineAdapterTest {
         }
         val session = TsubasaCoreNativeSession(
             config = serverConfig(endpoint("dual", host = "198.51.100.77")),
-            environment = testEnvironment().copy(tsubasaPath = { rebind = it; path }),
+            environment = testEnvironment().copy(
+                tsubasaPath = { rebind = it; path },
+                tsubasaTransport = TsubasaTransport.WIFI,
+            ),
             coreHostClient = client, clock = clock, wakeScope = this,
         )
         session.prepare()
         val request = client.requests.single()
         assertTrue(request.alternatePath === path)
+        assertEquals(TsubasaTransport.WIFI, request.primaryTransport)
         assertEquals(1, request.configSchema)
         assertEquals("198.51.100.77", json.decodeFromString(TsubasaCoreConfig.serializer(), request.configJson).host)
         path.setActive(true)
@@ -111,6 +117,35 @@ class TsubasaTunnelEngineAdapterTest {
         session.stop()
         assertEquals(1, released)
         assertFalse(requireNotNull(rebind).invoke())
+    }
+
+    @Test
+    fun discardedStatsAndQueuedWakeDoNotOutliveTheHandle() = runTest {
+        val fake = FakeCoreSessionHandle(proxyEndpoint)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val handle = object : CoreSessionHandle by fake {
+            override suspend fun stats(): CoreSessionStats {
+                entered.complete(Unit)
+                release.await()
+                return fake.stats()
+            }
+        }
+        val session = TsubasaCoreNativeSession(
+            config = serverConfig(endpoint("late", host = "198.51.100.77")),
+            environment = testEnvironment(),
+            coreHostClient = FakeCoreHostClient(onStart = { handle }),
+            clock = clock, wakeScope = this,
+        )
+        session.prepare()
+        val snapshot = async { session.telemetrySnapshot() }
+        entered.await()
+        session.onDeviceWake()
+        session.stop()
+        release.complete(Unit)
+        assertEquals(null, snapshot.await())
+        assertEquals(0, fake.wakeCount)
+        assertEquals(1, fake.stopCalls.size)
     }
 
     @Test
@@ -397,6 +432,81 @@ class TsubasaTunnelEngineAdapterTest {
         assertNotNull(base.activeVersion)
     }
 
+    @Test
+    fun `transport-aware keepalive, power mode forwarding, hasActiveTurbo, and retireIdleProcesses work cleanly`() = runTest {
+        // 1. Transport-aware keepalive within Host API v1 bounds (5_000..60_000 ms).
+        val wifiHandle = FakeCoreSessionHandle(proxyEndpoint)
+        val wifiClient = FakeCoreHostClient(onStart = { wifiHandle })
+        val wifiSession = TsubasaCoreNativeSession(
+            config = serverConfig(endpoint("wifi-1", host = "198.51.100.10")),
+            environment = testEnvironment().copy(tsubasaTransport = TsubasaTransport.WIFI),
+            coreHostClient = wifiClient,
+            clock = clock,
+            wakeScope = this,
+        )
+        wifiSession.prepare()
+        val wifiCfg = json.decodeFromString(TsubasaCoreConfig.serializer(), wifiClient.requests.single().configJson)
+        assertEquals(TsubasaCoreConfig.WIFI_KEEPALIVE_MS, wifiCfg.keepaliveMs)
+        assertEquals(45_000, wifiCfg.keepaliveMs)
+
+        val cellHandle = FakeCoreSessionHandle(proxyEndpoint)
+        val cellClient = FakeCoreHostClient(onStart = { cellHandle })
+        val cellSession = TsubasaCoreNativeSession(
+            config = serverConfig(endpoint("cell-1", host = "198.51.100.11")),
+            environment = testEnvironment().copy(tsubasaTransport = TsubasaTransport.MOBILE),
+            coreHostClient = cellClient,
+            clock = clock,
+            wakeScope = this,
+        )
+        cellSession.prepare()
+        val cellCfg = json.decodeFromString(TsubasaCoreConfig.serializer(), cellClient.requests.single().configJson)
+        assertEquals(TsubasaCoreConfig.CELLULAR_KEEPALIVE_MS, cellCfg.keepaliveMs)
+        assertEquals(30_000, cellCfg.keepaliveMs)
+
+        // 2. Power mode bitmask mapping, deduplication, and ordered delivery.
+        assertEquals(
+            CorePowerMode.POWER_INTERACTIVE,
+            CorePowerMode.flags(interactive = true, deviceIdle = false, powerSave = false, primaryCellular = false),
+        )
+        assertEquals(
+            CorePowerMode.POWER_SCREEN_OFF or CorePowerMode.POWER_DOZE_OR_SAVER or CorePowerMode.POWER_PRIMARY_CELL,
+            CorePowerMode.flags(interactive = false, deviceIdle = true, powerSave = false, primaryCellular = true),
+        )
+        wifiSession.onPowerStateChanged(interactive = false, deviceIdle = false, powerSave = false, primaryCellular = false)
+        runCurrent()
+        // Duplicate state must not fire another IPC.
+        wifiSession.onPowerStateChanged(interactive = false, deviceIdle = false, powerSave = false, primaryCellular = false)
+        runCurrent()
+        wifiSession.onPowerStateChanged(interactive = false, deviceIdle = false, powerSave = true, primaryCellular = true)
+        runCurrent()
+        assertEquals(
+            listOf(
+                CorePowerMode.POWER_SCREEN_OFF,
+                CorePowerMode.POWER_SCREEN_OFF or CorePowerMode.POWER_DOZE_OR_SAVER or CorePowerMode.POWER_PRIMARY_CELL,
+            ),
+            wifiHandle.powerModes,
+        )
+
+        // 3. hasActiveTurbo reflects live handle state and clears on stop.
+        assertFalse(wifiSession.hasActiveTurbo())
+        wifiHandle.turboActiveFlag = true
+        assertTrue(wifiSession.hasActiveTurbo())
+        wifiSession.stop()
+        assertFalse(wifiSession.hasActiveTurbo())
+        cellSession.stop()
+
+        // 4. Adapter retireIdleProcesses delegates to CoreHostClient.retireIdleSlots.
+        val adapter = TsubasaTunnelEngineAdapter(
+            coreHostClient = wifiClient,
+            xrayRuntime = XrayRuntime(json),
+            clock = clock,
+            wakeScope = this,
+        )
+        assertEquals(0, wifiClient.retireIdleSlotsCalls)
+        adapter.retireIdleProcesses()
+        assertEquals(1, wifiClient.retireIdleSlotsCalls)
+    }
+
     private class FakeCoreSessionHandle(
         override val proxyEndpoint: LocalProxyEndpoint,
         override val usedFallback: Boolean = false,
@@ -414,11 +524,20 @@ class TsubasaTunnelEngineAdapterTest {
         var pathVerifiedCount = 0
         var networkChangedCount = 0
         var wakeCount = 0
+        var turboActiveFlag = false
+        val powerModes = mutableListOf<Int>()
         val stopCalls = mutableListOf<Pair<Boolean, String?>>()
+
+        override val isTurboActive: Boolean
+            get() = turboActiveFlag
 
         override fun reportPathVerified() { pathVerifiedCount++ }
         override suspend fun notifyNetworkChanged(): Boolean { networkChangedCount++; return true }
         override suspend fun notifyWake(): Boolean { wakeCount++; return true }
+        override suspend fun setPowerMode(modeFlags: Int): Boolean {
+            powerModes += modeFlags
+            return true
+        }
         override suspend fun stats(): CoreSessionStats = CoreSessionStats(
             rxBytes = 1024,
             txBytes = 512,
@@ -447,6 +566,7 @@ class TsubasaTunnelEngineAdapterTest {
         private val lastFallbackReason: CoreFallbackReason = CoreFallbackReason.NONE,
     ) : CoreHostClient {
         val requests = mutableListOf<CoreSessionRequest>()
+        var retireIdleSlotsCalls = 0
         private var bgEnabled = true
         private var unmetered = true
         private val statusFlow = MutableStateFlow(
@@ -498,5 +618,6 @@ class TsubasaTunnelEngineAdapterTest {
         override fun isUnmeteredOnly(): Boolean = unmetered
         override fun setRemoteCoreUpdatesEnabled(enabled: Boolean) = Unit
         override fun notifyCatalogRevisionHint(moduleId: CoreModuleId, revision: Long?) = Unit
+        override fun retireIdleSlots() { retireIdleSlotsCalls++ }
     }
 }

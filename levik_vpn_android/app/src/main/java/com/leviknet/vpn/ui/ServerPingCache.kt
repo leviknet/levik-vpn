@@ -28,7 +28,7 @@ internal class ServerPingCache {
     }
 
     companion object {
-        const val SUCCESS_TTL_MS = 30_000L
+        const val SUCCESS_TTL_MS = 60_000L
         const val FAILURE_TTL_MS = 10_000L
     }
 }

@@ -30,6 +30,7 @@ printf 'Using Go: %s (%s)\n' "${go_bin}" "$("${go_bin}" version)"
 
 TSUBASA_GO_BIN="$go_bin" bash "${script_dir}/prepare-upstream.sh"
 
+source "${script_dir}/measured-source.sh"
 (
   cd "${source_dir}"
   GOTOOLCHAIN=local "${go_bin}" vet ./...

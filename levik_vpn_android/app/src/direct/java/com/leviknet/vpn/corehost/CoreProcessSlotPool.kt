@@ -1,6 +1,7 @@
 package com.leviknet.vpn.corehost
 
 import com.leviknet.vpn.vpn.TsubasaSecondaryPath
+import com.leviknet.vpn.vpn.TsubasaTransport
 import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
@@ -50,6 +51,7 @@ interface CoreHostSlotConnection {
     val hostPid: Int
     val loadedModuleSha256: String?
     val isAlive: Boolean
+    val isTurboActive: Boolean get() = false
 
     suspend fun describeAndSelfTest(
         moduleId: CoreModuleId,
@@ -67,6 +69,7 @@ interface CoreHostSlotConnection {
         configSchema: Int,
         configJson: String,
         protectAndBind: (FileDescriptor) -> Boolean,
+        primaryTransport: TsubasaTransport,
         alternatePath: TsubasaSecondaryPath?,
         onTerminalFailure: (String) -> Unit,
     ): HostStartOutcome
@@ -76,6 +79,8 @@ interface CoreHostSlotConnection {
     suspend fun notifyNetworkChanged(sessionId: String): Boolean
 
     suspend fun notifyWake(sessionId: String): Boolean
+
+    suspend fun setPowerMode(sessionId: String, modeFlags: Int): Boolean = true
 
     suspend fun stopSession(sessionId: String): Boolean
 
@@ -266,18 +271,95 @@ class CoreProcessSlotPool(
                 val state = liveSlots[slotId]
                 if (state != null &&
                     state.inUseBySessionId == null &&
+                    slotId !in pendingSlots &&
                     state.loadedSha256 != null &&
                     state.loadedSha256 != activeSha256
                 ) {
                     liveSlots.remove(slotId)
-                    state.connection
+                    pendingSlots += slotId
+                    slotId to state.connection
                 } else {
                     null
                 }
             }
         }
-        toShutdown.forEach { conn ->
+        toShutdown.forEach { (slotId, conn) ->
+            try {
+                runCatching { conn.shutdownAndAwaitExit() }
+            } finally {
+                synchronized(lock) { pendingSlots -= slotId }
+            }
+        }
+    }
+
+    /**
+     * Retires any idle slot for [moduleId] other than [keepSlotId] so duplicate warm Go processes
+     * (e.g. both `:core_tsubasa` and `:core_tsubasa_standby` holding the same SHA-256) never stay
+     * resident simultaneously.
+     */
+    suspend fun retireIdleSlotsExcept(moduleId: CoreModuleId, keepSlotId: CoreProcessSlotId?) {
+        val toShutdown = synchronized(lock) {
+            primarySlotsFor(moduleId).mapNotNull { slotId ->
+                if (slotId == keepSlotId || slotId in pendingSlots) return@mapNotNull null
+                val state = liveSlots[slotId]
+                if (state != null && state.inUseBySessionId == null) {
+                    liveSlots.remove(slotId)
+                    pendingSlots += slotId
+                    slotId to state.connection
+                } else {
+                    null
+                }
+            }
+        }
+        toShutdown.forEach { (slotId, conn) ->
+            try {
+                runCatching { conn.shutdownAndAwaitExit() }
+            } finally {
+                synchronized(lock) { pendingSlots -= slotId }
+            }
+        }
+    }
+
+    /** Shuts down [slotId] if it is still idle (never interrupts an active or pending slot). */
+    suspend fun retireSlotIfIdle(slotId: CoreProcessSlotId): Boolean {
+        val conn = synchronized(lock) {
+            val state = liveSlots[slotId]
+            if (state != null && state.inUseBySessionId == null && slotId !in pendingSlots) {
+                liveSlots.remove(slotId)
+                pendingSlots += slotId
+                state.connection
+            } else {
+                null
+            }
+        } ?: return false
+        try {
             runCatching { conn.shutdownAndAwaitExit() }
+        } finally {
+            synchronized(lock) { pendingSlots -= slotId }
+        }
+        return true
+    }
+
+    /** Shuts down all currently idle slots across all modules (disconnect, pause, engine switch). */
+    suspend fun retireAllIdleSlots() {
+        val toShutdown = synchronized(lock) {
+            liveSlots.keys.toList().mapNotNull { slotId ->
+                val state = liveSlots[slotId]
+                if (state != null && state.inUseBySessionId == null && slotId !in pendingSlots) {
+                    liveSlots.remove(slotId)
+                    pendingSlots += slotId
+                    slotId to state.connection
+                } else {
+                    null
+                }
+            }
+        }
+        toShutdown.forEach { (slotId, conn) ->
+            try {
+                runCatching { conn.shutdownAndAwaitExit() }
+            } finally {
+                synchronized(lock) { pendingSlots -= slotId }
+            }
         }
     }
 
@@ -405,6 +487,10 @@ internal class BoundCoreHostSlotConnection(
     private val callbackLock = Any()
     @Volatile private var activeSessionId: String? = null
     @Volatile private var activeFailureCallback: ((String) -> Unit)? = null
+    @Volatile private var turboActiveFlag: Boolean = false
+
+    override val isTurboActive: Boolean
+        get() = turboActiveFlag && activeSessionId != null && isAlive
 
     init {
         exitedDeferred.invokeOnCompletion {
@@ -481,6 +567,7 @@ internal class BoundCoreHostSlotConnection(
         configSchema: Int,
         configJson: String,
         protectAndBind: (FileDescriptor) -> Boolean,
+        primaryTransport: TsubasaTransport,
         alternatePath: TsubasaSecondaryPath?,
         onTerminalFailure: (String) -> Unit,
     ): HostStartOutcome = withContext(Dispatchers.IO) {
@@ -489,22 +576,25 @@ internal class BoundCoreHostSlotConnection(
 
         val protectorBinder = object : ICoreSocketProtector.Stub() {
             override fun turboActive(cbSessionId: String?, active: Boolean) {
-                if (cbSessionId != null && cbSessionId == activeSessionId) alternatePath?.setActive(active)
+                if (cbSessionId == sessionId && activeSessionId == sessionId) {
+                    turboActiveFlag = active
+                    alternatePath?.setActive(active)
+                }
             }
 
             override fun protectAndBindFd(
                 cbSessionId: String?,
                 socketFd: ParcelFileDescriptor?,
                 alternate: Boolean,
-            ): Boolean {
-                if (socketFd == null) return false
+            ): Int {
+                if (socketFd == null) return 0
                 try {
                     // Reject late callbacks from retired/old session owners!
-                    if (cbSessionId == null || cbSessionId != activeSessionId) return false
+                    if (cbSessionId != sessionId || activeSessionId != sessionId) return 0
                     return runCatching {
-                        if (alternate && alternatePath != null) alternatePath.bind(socketFd.fileDescriptor)
-                        else protectAndBind(socketFd.fileDescriptor)
-                    }.getOrDefault(false)
+                        bindCoreSocket(socketFd.fileDescriptor, primaryTransport, protectAndBind, alternate, alternatePath)
+                            .takeIf { activeSessionId == sessionId } ?: 0
+                    }.getOrDefault(0)
                 } finally {
                     runCatching { socketFd.close() }
                 }
@@ -588,10 +678,16 @@ internal class BoundCoreHostSlotConnection(
         runCatching { proxy.notifyWake(sessionId) }.getOrDefault(false)
     }
 
+    override suspend fun setPowerMode(sessionId: String, modeFlags: Int): Boolean = withContext(Dispatchers.IO) {
+        if (activeSessionId != sessionId) return@withContext false
+        runCatching { proxy.setPowerMode(sessionId, modeFlags) }.getOrDefault(false)
+    }
+
     override suspend fun stopSession(sessionId: String): Boolean = withContext(Dispatchers.IO) {
         if (activeSessionId == sessionId) {
             activeSessionId = null
             activeFailureCallback = null
+            turboActiveFlag = false
         }
         runCatching { proxy.stopSession(sessionId) }.getOrDefault(false)
     }
@@ -599,6 +695,7 @@ internal class BoundCoreHostSlotConnection(
     override suspend fun shutdownAndAwaitExit(timeoutMs: Long): Boolean {
         activeSessionId = null
         activeFailureCallback = null
+        turboActiveFlag = false
         withContext(Dispatchers.IO) {
             runCatching { proxy.shutdownProcess() }
         }
@@ -614,7 +711,24 @@ internal class BoundCoreHostSlotConnection(
         if (!unbound.compareAndSet(false, true)) return
         activeSessionId = null
         activeFailureCallback = null
+        turboActiveFlag = false
         runCatching { proxy.asBinder().unlinkToDeath(deathRecipient, 0) }
         runCatching { appContext.unbindService(serviceConnection) }
     }
+}
+
+/** A positive JNI result is proof that this descriptor was actually protected and bound. */
+internal fun bindCoreSocket(
+    fd: FileDescriptor,
+    primaryTransport: TsubasaTransport,
+    protectAndBind: (FileDescriptor) -> Boolean,
+    alternate: Boolean,
+    alternatePath: TsubasaSecondaryPath?,
+): Int {
+    val result = if (alternate && alternatePath != null) {
+        alternatePath.bindTransport(fd, primaryTransport)
+    } else {
+        primaryTransport.takeIf { protectAndBind(fd) }
+    }
+    return result?.code ?: 0
 }

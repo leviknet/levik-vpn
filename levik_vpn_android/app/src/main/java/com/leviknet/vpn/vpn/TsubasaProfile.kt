@@ -115,9 +115,11 @@ data class TsubasaSessionTelemetry(
     val module: TsubasaModule? = null,
     val update: CoreUpdateObservation? = null,
     val turbo: TurboDiagnostics? = null,
+    val runMarker: Any? = null,
 ) {
     fun toTelemetry(stage: TsubasaTelemetryStage): TsubasaTelemetry = TsubasaTelemetry(
         moduleVer = moduleVer,
+        runMarker = runMarker,
         module = module,
         update = update,
         turbo = turbo,

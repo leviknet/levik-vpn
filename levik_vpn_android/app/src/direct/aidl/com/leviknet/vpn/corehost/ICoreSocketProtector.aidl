@@ -10,7 +10,9 @@ interface ICoreSocketProtector {
     /**
      * Protects and binds the duplicated socket descriptor to the active physical network.
      * Both sides close their respective ParcelFileDescriptor instances after this call.
+     * Returns 0 on failure; 1 for other/unknown, 2 for Wi-Fi, 3 for cellular.
      */
-    boolean protectAndBindFd(String sessionId, in ParcelFileDescriptor socketFd, boolean alternate);
-    oneway void turboActive(String sessionId, boolean active);
+    int protectAndBindFd(String sessionId, in ParcelFileDescriptor socketFd, boolean alternate);
+    // Order the lease transition before the synchronous bind of the next socket.
+    void turboActive(String sessionId, boolean active);
 }

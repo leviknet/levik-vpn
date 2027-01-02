@@ -125,6 +125,8 @@ data class TsubasaTelemetry(
     val module: TsubasaModule? = null,
     val update: CoreUpdateObservation? = null,
     val turbo: TurboDiagnostics? = null,
+    /** Local reference equality only. Never included in the wire format or persisted queue. */
+    val runMarker: Any? = null,
 )
 
 data class TelemetryClientInfo(
@@ -156,6 +158,7 @@ internal val TSUBASA_ABIS = setOf("arm64-v8a", "armeabi-v7a", "x86_64")
 /** The website accepts check times up to a minute. */
 private const val MAX_CHECK_MS = 60_000L
 private const val WHITELIST_SUMMARY_INTERVAL_MS = 5 * 60_000L
+private const val TSUBASA_TRANSIT_MUTATION_BYTES = 256L * 1024L
 private val WHITELIST_PROBES = setOf("ozon", "yandex", "avito", "vk", "cloudflare", "mozilla", "ovh", "github", "wikipedia")
 
 fun safeTelemetryCode(code: String): String = if (CODE.matches(code)) code else "other"
@@ -194,6 +197,7 @@ class SessionRecorder(
     private var attemptResultRecorded = false
     private var pendingWhitelistDiagnostic: WhitelistDetectionDiagnostic? = null
     private var tsubasaReport: TsubasaTelemetry? = null
+    private var lastMutatedTransitBytes = 0L
     private var mutations = 0L
 
     @get:Synchronized
@@ -346,25 +350,50 @@ class SessionRecorder(
         put("count", 1)
     }
 
+    internal val transitWireBytes: Long
+        @Synchronized get() = tsubasaReport?.turbo?.metrics?.let { it.transitUp + it.transitDown } ?: 0L
+
+    internal val tsubasaComparisons: Long
+        @Synchronized get() = tsubasaReport?.turbo?.metrics?.comparisons ?: 0L
+
     @Synchronized
     fun setTsubasa(report: TsubasaTelemetry, sampleOnly: Boolean = false): Boolean {
         if (ended != null) return false
         val previous = tsubasaReport?.takeIf {
             it.moduleVer == report.moduleVer && it.abi == report.abi && it.generation == report.generation &&
-                it.module == report.module
+                it.module == report.module && it.runMarker === report.runMarker
         }
         if (sampleOnly && previous == null) return false
         val cumulative = report.copy(
             stage = if (sampleOnly) previous!!.stage else report.stage,
             stages = previous?.stages.orEmpty() + report.stages + report.stage,
-            turbo = report.turbo ?: previous?.turbo,
+            turbo = report.turbo?.mergedWith(previous?.turbo) ?: previous?.turbo,
+            fecOverheadPct = report.fecOverheadPct ?: previous?.fecOverheadPct,
+            lossPct = report.lossPct ?: previous?.lossPct,
+            rttMs = report.rttMs ?: previous?.rttMs,
         )
         if (tsubasaReport == cumulative) return false
         tsubasaReport = cumulative
-        mutations++
-        return previous == null || previous.stage != cumulative.stage || previous.update != cumulative.update ||
-            previous.turbo?.state != cumulative.turbo?.state || previous.turbo?.reason != cumulative.turbo?.reason ||
-            previous.turbo?.secondaryInterface != cumulative.turbo?.secondaryInterface
+
+        val nextTransit = cumulative.turbo?.metrics?.let { it.transitUp + it.transitDown } ?: 0L
+        val urgentTransition = previous == null ||
+            previous.stage != cumulative.stage ||
+            previous.update != cumulative.update ||
+            previous.turbo?.secondaryInterface != cumulative.turbo?.secondaryInterface ||
+            (cumulative.turbo?.metrics?.pathFailures ?: 0L) > (previous.turbo?.metrics?.pathFailures ?: 0L) ||
+            (cumulative.turbo?.state == "active" && previous.turbo?.state != "active")
+        val newComparison = (cumulative.turbo?.metrics?.comparisons ?: 0L) > (previous?.turbo?.metrics?.comparisons ?: 0L)
+        val significantTransit = previous == null || nextTransit - lastMutatedTransitBytes >= TSUBASA_TRANSIT_MUTATION_BYTES
+        // Routine idle keepalive byte/RTT/loss ticks and benign Turbo state flips update in memory
+        // (captured at the 30m checkpoint, transitions, and session finish) without scheduling
+        // 30-second atomic queue.json disk rewrites.
+        if (!sampleOnly || urgentTransition || newComparison || significantTransit) {
+            mutations++
+            if (previous == null || nextTransit - lastMutatedTransitBytes >= TSUBASA_TRANSIT_MUTATION_BYTES) {
+                lastMutatedTransitBytes = nextTransit
+            }
+        }
+        return urgentTransition
     }
 
     fun pause() = push("pause") {}
@@ -468,8 +497,8 @@ internal fun tsubasaTelemetryObject(report: TsubasaTelemetry): JsonObject? {
         report.update?.writeTo(this)
         val stages = report.stages + report.stage
         if (TsubasaTelemetryStage.STARTED in stages || TsubasaTelemetryStage.VERIFIED in stages) {
-            report.module?.writeTo(this)
-            report.turbo?.writeTo(this)
+            val hasRuntime = report.module?.writeTo(this) == true
+            report.turbo?.writeTo(this, hasRuntime)
         }
         put("abi", report.abi)
         put("hostApi", report.hostApi)

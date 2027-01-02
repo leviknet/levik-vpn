@@ -11,10 +11,10 @@ import com.leviknet.vpn.core.network.InviteClaimResult
 import com.leviknet.vpn.core.network.InvitePreview
 import com.leviknet.vpn.core.network.ReferralLink
 import com.leviknet.vpn.data.AppRepository
+import com.leviknet.vpn.ui.awaitForegroundPollTurn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,6 +62,7 @@ class GrowthController(
     private val onAccessChanged: () -> Unit,
     /** Family help rides on the remote, which only Direct builds have. */
     val helpEnabled: Boolean = false,
+    private val appInForeground: StateFlow<Boolean> = MutableStateFlow(true),
 ) {
     private val mutableInvite = MutableStateFlow<InviteUiState?>(null)
     val invite: StateFlow<InviteUiState?> = mutableInvite.asStateFlow()
@@ -201,14 +202,18 @@ class GrowthController(
         }
     }
 
-    /** While help is on its way, the answers are fetched every few seconds. */
+    /** While help is on its way, the answers are fetched every few seconds while foregrounded. */
     private fun watchHelp() {
         if (helpJob?.isActive == true) return
+        val initial = mutableFamily.value
+        if (!initial.open || initial.help?.commands?.any { !it.final } != true) return
         helpJob = scope.launch {
             while (true) {
                 val state = mutableFamily.value
                 if (!state.open || state.help?.commands?.any { !it.final } != true) break
-                delay(HELP_POLL_MS)
+                awaitForegroundPollTurn(HELP_POLL_MS, appInForeground)
+                val current = mutableFamily.value
+                if (!current.open || current.help?.commands?.any { !it.final } != true) break
                 val help = runGrowth { repository.familyHelp() }.getOrNull() ?: continue
                 mutableFamily.update { if (it.open) it.copy(help = help) else it }
             }

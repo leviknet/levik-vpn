@@ -17,6 +17,11 @@ import (
 
 // One private loopback endpoint for Config.Also, one authenticated OpenUDP
 // flow per inner source port. B never receives an arbitrary destination.
+type ownerEntry struct {
+	raw        syscall.RawConn
+	verifiedAt atomic.Int64
+}
+
 type bridge struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -24,10 +29,11 @@ type bridge struct {
 	endpoint   netip.AddrPort
 	client     *relay.Client
 	expiry     atomic.Int64
+	renewCh    chan struct{}
 	stats      *turboState
 	bindFailed atomic.Bool
 	mu         sync.Mutex
-	owners     map[netip.AddrPort]syscall.RawConn
+	owners     map[netip.AddrPort]*ownerEntry
 	flows      map[netip.AddrPort]relay.DatagramFlow
 	wg         sync.WaitGroup
 	wireMu     sync.Mutex
@@ -88,12 +94,22 @@ func (s *session) openBridge(parent context.Context, o offer) (*bridge, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Transit B is short-lived and carries turbowire chunks <= 1030 B (well under PMTU
+	// and outside the drop window); skip periodic size-sweep calibration probes on B.
+	rc.Calibrate = false
 	protect := s.alternate
 	if protect == nil {
 		protect = s.protectFn
 	}
 	ctx, cancel := context.WithCancel(parent)
-	b := &bridge{stats: &s.turbo, ctx: ctx, cancel: cancel, owners: map[netip.AddrPort]syscall.RawConn{}, flows: map[netip.AddrPort]relay.DatagramFlow{}}
+	b := &bridge{
+		stats:   &s.turbo,
+		ctx:     ctx,
+		cancel:  cancel,
+		renewCh: make(chan struct{}, 1),
+		owners:  map[netip.AddrPort]*ownerEntry{},
+		flows:   map[netip.AddrPort]relay.DatagramFlow{},
+	}
 	b.renew(o.ExpiresAt)
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -104,7 +120,7 @@ func (s *session) openBridge(parent context.Context, o offer) (*bridge, error) {
 	b.socket = conn
 	b.endpoint = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(conn.LocalAddr().(*net.UDPAddr).Port))
 	io := newStreamsOnlyPacketIO()
-	rc.Control = b.protectWire(makeSocketControl(protect, nil, &s.stopping, nil, nil))
+	rc.Control = b.protectWire(makeSocketControl(&s.turbo.wire, true, protect, nil, &s.stopping, nil, nil))
 	b.client = relay.NewPacketClient(io, []*net.UDPAddr{net.UDPAddrFromAddrPort(o.endpoint())}, rc, cfg.Keepalive)
 	// An upstream startup may complete after cancellation. Keep the heap key
 	// private to that client; don't zero it beneath an in-progress handshake.
@@ -128,24 +144,59 @@ func (s *session) openBridge(parent context.Context, o offer) (*bridge, error) {
 		defer b.stopWrites()
 		defer conn.Close()
 		defer io.Close()
-		tick := time.NewTicker(250 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-				if !b.live() {
-					cancel()
-					return
-				}
-			}
-		}
+		b.watchExpiry()
 	}()
 	return b, nil
 }
-func (b *bridge) live() bool           { return b.ctx.Err() == nil && time.Now().Unix() < b.expiry.Load() }
-func (b *bridge) renew(deadline int64) { b.expiry.Store(deadline) }
+
+func (b *bridge) watchExpiry() {
+	wait := time.Until(time.Unix(b.expiry.Load(), 0))
+	if wait < 0 {
+		wait = 0
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		select {
+		case <-b.ctx.Done():
+			return
+		case <-b.renewCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			w := time.Until(time.Unix(b.expiry.Load(), 0))
+			if w < 0 {
+				w = 0
+			}
+			timer.Reset(w)
+		case <-timer.C:
+			if !b.live() {
+				b.cancel()
+				return
+			}
+			w := time.Until(time.Unix(b.expiry.Load(), 0))
+			if w <= 0 {
+				b.cancel()
+				return
+			}
+			timer.Reset(w)
+		}
+	}
+}
+
+func (b *bridge) live() bool { return b.ctx.Err() == nil && time.Now().Unix() < b.expiry.Load() }
+func (b *bridge) renew(deadline int64) {
+	b.expiry.Store(deadline)
+	if b.renewCh != nil {
+		select {
+		case b.renewCh <- struct{}{}:
+		default:
+		}
+	}
+}
 func (b *bridge) close() {
 	b.cancel()
 	b.socket.Close()
@@ -194,27 +245,10 @@ func localPort(raw syscall.RawConn, bind bool) (addr netip.AddrPort, err error) 
 type controlFn func(string, string, syscall.RawConn) error
 
 func (b *bridge) wrapControl(primary controlFn) controlFn {
-	// During Take the library races multiple UDP sockets to the primary.
-	// Keeping both winners on A can fill the two-path budget before B
-	// even receives its first measurement. Reserve one slot for B during
-	// warm-up, then allow normal probing and make-before-break recovery.
-	var opening sync.Mutex
-	var first syscall.RawConn
-	warmUntil := time.Now().Add(1500 * time.Millisecond)
+	// The relay reserves a slot for B after the race. Never reject a
+	// protected fallback A socket just because an earlier socket still exists.
 	return func(network, address string, raw syscall.RawConn) error {
 		if address != b.endpoint.String() {
-			if b.live() && time.Now().Before(warmUntil) {
-				opening.Lock()
-				defer opening.Unlock()
-				if first != nil && first.Control(func(uintptr) {}) == nil {
-					return errors.New("primary path already open")
-				}
-				if err := primary(network, address, raw); err != nil {
-					return err
-				}
-				first = raw
-				return nil
-			}
 			return primary(network, address, raw)
 		}
 		if !b.live() {
@@ -228,7 +262,7 @@ func (b *bridge) wrapControl(primary controlFn) controlFn {
 		defer b.mu.Unlock()
 		if len(b.owners) >= 32 {
 			for a, r := range b.owners {
-				if now, e := localPort(r, false); e != nil || now != a {
+				if now, e := localPort(r.raw, false); e != nil || now != a {
 					delete(b.owners, a)
 				}
 			}
@@ -236,40 +270,67 @@ func (b *bridge) wrapControl(primary controlFn) controlFn {
 		if len(b.owners) >= 32 || b.flows[addr] != nil {
 			return ErrProtectFailed
 		}
-		b.owners[addr] = raw
+		entry := &ownerEntry{raw: raw}
+		entry.verifiedAt.Store(time.Now().UnixNano())
+		b.owners[addr] = entry
 		return nil
 	}
 }
-func (b *bridge) owns(src netip.AddrPort) bool {
+
+const ownerVerifyInterval = time.Second
+
+func (b *bridge) owns(src netip.AddrPort, force bool) bool {
 	b.mu.Lock()
-	raw := b.owners[src]
+	entry := b.owners[src]
 	b.mu.Unlock()
-	if raw == nil {
+	if entry == nil {
 		return false
 	}
-	bound, e := localPort(raw, false)
-	return e == nil && bound == src
+	now := time.Now().UnixNano()
+	if !force && now-entry.verifiedAt.Load() < int64(ownerVerifyInterval) {
+		return true
+	}
+	bound, e := localPort(entry.raw, false)
+	if e == nil && bound == src {
+		entry.verifiedAt.Store(now)
+		return true
+	}
+	return false
 }
+
+const bridgeReadDeadline = 20 * time.Second
+const bridgeDeadlineRefresh = 2 * time.Second
+
 func (b *bridge) forward() {
 	defer b.wg.Done()
 	var seq uint32
 	var buf [turbowire.MaxPacket + 1]byte
+	var splitScratch [2][turbowire.MaxFrame]byte
+	var partsBuf [2][]byte
 	for b.live() {
 		n, src, e := b.socket.ReadFromUDPAddrPort(buf[:])
 		if e != nil {
 			return
 		}
-		if !b.live() || n == 0 || n > turbowire.MaxPacket || !b.owns(src) {
+		if !b.live() || n == 0 || n > turbowire.MaxPacket || !b.owns(src, false) {
 			continue
 		}
 		b.mu.Lock()
 		flow := b.flows[src]
 		if flow == nil && len(b.flows) < 32 {
-			flow, e = b.client.OpenUDP(transitTarget)
-			if e == nil {
-				b.flows[src] = flow
-				b.wg.Add(1)
-				go b.reverse(src, flow)
+			b.mu.Unlock()
+			if !b.owns(src, true) {
+				continue
+			}
+			b.mu.Lock()
+			flow = b.flows[src]
+			if flow == nil && len(b.flows) < 32 {
+				flow, e = b.client.OpenUDP(transitTarget)
+				if e == nil {
+					b.flows[src] = flow
+					b.wg.Add(1)
+					go b.reverse(src, flow)
+				}
 			}
 		}
 		b.mu.Unlock()
@@ -277,7 +338,7 @@ func (b *bridge) forward() {
 			continue
 		}
 		seq++
-		for _, part := range turbowire.Split(seq, buf[:n]) {
+		for _, part := range turbowire.SplitInto(partsBuf[:0], &splitScratch, seq, buf[:n]) {
 			if flow.SendDatagram(part) != nil {
 				break
 			}
@@ -294,10 +355,16 @@ func (b *bridge) reverse(src netip.AddrPort, f relay.DatagramFlow) {
 		f.Close()
 	}()
 	var dec turbowire.Decoder
+	defer dec.Reset()
+	var lastDeadline time.Time
 	for b.live() {
-		f.SetReadDeadline(time.Now().Add(20 * time.Second))
+		now := time.Now()
+		if lastDeadline.IsZero() || now.Sub(lastDeadline) >= bridgeDeadlineRefresh {
+			_ = f.SetReadDeadline(now.Add(bridgeReadDeadline))
+			lastDeadline = now
+		}
 		part, e := f.ReadDatagram()
-		if e != nil || !b.live() || !b.owns(src) {
+		if e != nil || !b.live() || !b.owns(src, false) {
 			return
 		}
 		if pkt := dec.Push(part); pkt != nil {

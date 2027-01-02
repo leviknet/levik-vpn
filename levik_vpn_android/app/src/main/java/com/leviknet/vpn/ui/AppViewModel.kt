@@ -140,6 +140,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 import com.leviknet.vpn.core.network.MobileApiClient
 import com.leviknet.vpn.core.telemetry.EndBy
@@ -167,6 +168,8 @@ class AppViewModel(
     private val mutableState = MutableStateFlow(AppUiState(
         yandexSupported = repository.supportsYandex(), deviceTrialUsed = settings.deviceTrialUsed,
     ))
+    private val mutableTrafficMetrics = MutableStateFlow(VpnTrafficMetrics())
+    private val appInForeground = MutableStateFlow(false)
     private val updateWelcome = appContext?.let(::UpdateWelcomeStore)
     private val effectChannel = Channel<AppEffect>(Channel.BUFFERED)
 
@@ -177,6 +180,7 @@ class AppViewModel(
         isAuthenticated = { mutableState.value.session == SessionStatus.Authenticated },
         onAccessChanged = { refreshSubscription(showErrors = false) },
         helpEnabled = appPlatform?.remote != null,
+        appInForeground = appInForeground,
     )
 
     /** The account's rules: the profile screen and links shared to the app (Direct builds). */
@@ -243,15 +247,19 @@ class AppViewModel(
     private var automaticSelectionEpoch = 0L
     private val appIconSelectionMutex = Mutex()
     private val perAppBaselineMutex = Mutex()
+    private var perAppBaselineJob: Job? = null
+    @Volatile
+    private var perAppBaselineSessionActive = false
     private val lteTrafficAccumulator = LteTrafficAccumulator()
     private val whitelistDetector = whitelistDetector ?: appContext?.let(::WhitelistDetector)
 
     /** uid -> (rx, tx) captured at VPN connect; per-app stats show deltas from it. */
     @Volatile
     private var perAppTrafficBaseline: Map<Int, Pair<Long, Long>> = emptyMap()
-    private val appInForeground = MutableStateFlow(false)
 
     val state: StateFlow<AppUiState> = mutableState.asStateFlow()
+    /** Volatile 1s session counters & speed history, collected only in Home/Stats leaves. */
+    val trafficMetrics: StateFlow<VpnTrafficMetrics> = mutableTrafficMetrics.asStateFlow()
     val effects = effectChannel.receiveAsFlow()
     internal val siteRepair = com.leviknet.vpn.ui.diagnosis.SiteRepairController(
         repository, appPlatform, viewModelScope, { state.value }, { whitelistDetector?.directNetwork()?.networkHandle },
@@ -293,7 +301,7 @@ class AppViewModel(
                 mutableState.update { current ->
                     val withAccount = current.copy(account = account)
                     withAccount.copy(
-                        lteTraffic = calculateLteTraffic(withAccount, current.vpn),
+                        lteTraffic = calculateLteTraffic(withAccount, vpnController.state.value),
                     )
                 }
             }
@@ -325,10 +333,17 @@ class AppViewModel(
         viewModelScope.launch {
             var previousState: VpnConnectionState? = null
             vpnController.state.collect { vpn ->
+                if (vpn.state == VpnConnectionState.DISCONNECTED || vpn.state == VpnConnectionState.ERROR) {
+                    perAppBaselineSessionActive = false
+                }
                 if (previousState != VpnConnectionState.CONNECTED &&
                     vpn.state == VpnConnectionState.CONNECTED
                 ) {
-                    capturePerAppTrafficBaseline()
+                    val shouldCaptureBaseline = !perAppBaselineSessionActive ||
+                        (appInForeground.value && perAppTrafficBaseline.isEmpty())
+                    if (shouldCaptureBaseline && settings.hasInstalledAppsConsent() && perAppBaselineJob?.isActive != true) {
+                        perAppBaselineJob = viewModelScope.launch { capturePerAppTrafficBaseline() }
+                    }
                     refreshConnectedProfile(vpn)
                 }
                 previousState = vpn.state
@@ -1123,12 +1138,19 @@ class AppViewModel(
         mutableState.update { it.copy(remoteDeviceId = deviceId) }
         remotePolling?.cancel()
         remotePolling = viewModelScope.launch {
-            // Live events bring the answer; polling covers a dropped stream.
+            // Live events bring the answer; polling covers a dropped stream while foregrounded.
             while (true) {
-                delay(REMOTE_POLL_MS)
+                awaitForegroundPollTurn(REMOTE_POLL_MS, appInForeground)
                 val current = mutableState.value
                 val waiting = current.remoteDeviceId?.let(current.remote::latestFor)?.state?.final == false
-                if (waiting) runCatching { appPlatform?.remote?.refresh(watch = false) }
+                if (waiting) {
+                    try {
+                        appPlatform?.remote?.refresh(watch = false)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Throwable) {
+                    }
+                }
             }
         }
     }
@@ -1234,22 +1256,8 @@ class AppViewModel(
         )
     }
 
-    private fun onlyVolatileVpnCountersChanged(previous: VpnSnapshot, next: VpnSnapshot): Boolean =
-        previous.copy(
-            downloadedBytes = next.downloadedBytes,
-            uploadedBytes = next.uploadedBytes,
-            downloadBytesPerSecond = next.downloadBytesPerSecond,
-            uploadBytesPerSecond = next.uploadBytesPerSecond,
-            connectedDurationSeconds = next.connectedDurationSeconds,
-            pausedRemainingSeconds = next.pausedRemainingSeconds,
-        ) == next
-
     private fun applyVpnSnapshot(vpn: VpnSnapshot, appendSpeedSample: Boolean) {
-        mutableState.update { current ->
-            val selected = confirmedServerSelection(
-                current.selectedServerId, vpn, current.profile?.subscriptionId,
-                current.profile?.servers.orEmpty().mapTo(mutableSetOf(), TunnelServer::id),
-            )
+        mutableTrafficMetrics.update { current ->
             val newHistory = if (appendSpeedSample) {
                 (current.liveSpeedHistory + SpeedSample(
                     downloadBps = vpn.downloadBytesPerSecond,
@@ -1258,19 +1266,35 @@ class AppViewModel(
             } else {
                 current.liveSpeedHistory
             }
-            val withVpn = current.copy(
-                trialReady = current.trialReady && vpn.state == VpnConnectionState.DISCONNECTED,
-                problem = if (vpn.failure != null &&
-                    (current.vpn.failure != vpn.failure || current.vpn.state != vpn.state)
-                ) vpn.failure.asProblem() else current.problem,
-                vpn = vpn,
-                selectedServerId = selected,
+            current.copy(
+                downloadedBytes = vpn.downloadedBytes,
+                uploadedBytes = vpn.uploadedBytes,
+                downloadBytesPerSecond = vpn.downloadBytesPerSecond,
+                uploadBytesPerSecond = vpn.uploadBytesPerSecond,
+                connectedDurationSeconds = vpn.connectedDurationSeconds,
+                pausedRemainingSeconds = vpn.pausedRemainingSeconds,
                 liveSpeedHistory = newHistory,
-                whitelistMode = if (vpn.state in ACTIVE_TUNNEL_STATES || current.vpn.state in ACTIVE_TUNNEL_STATES) {
-                    vpn.whitelistMode
+            )
+        }
+        val stableVpn = vpn.withoutVolatileCounters()
+        mutableState.update { current ->
+            val selected = confirmedServerSelection(
+                current.selectedServerId, stableVpn, current.profile?.subscriptionId,
+                current.profile?.servers.orEmpty().mapTo(mutableSetOf(), TunnelServer::id),
+            )
+            val withVpn = current.copy(
+                trialReady = current.trialReady && stableVpn.state == VpnConnectionState.DISCONNECTED,
+                problem = if (stableVpn.failure != null &&
+                    (current.vpn.failure != stableVpn.failure || current.vpn.state != stableVpn.state)
+                ) stableVpn.failure.asProblem() else current.problem,
+                vpn = stableVpn,
+                selectedServerId = selected,
+                whitelistMode = if (stableVpn.state in ACTIVE_TUNNEL_STATES || current.vpn.state in ACTIVE_TUNNEL_STATES) {
+                    stableVpn.whitelistMode
                 } else current.whitelistMode,
             )
-            withVpn.copy(lteTraffic = calculateLteTraffic(withVpn, vpn))
+            val updated = withVpn.copy(lteTraffic = calculateLteTraffic(withVpn, vpn))
+            if (updated == current) current else updated
         }
     }
 
@@ -2777,6 +2801,29 @@ class AppViewModel(
         mutableState.update { it.copy(pingingServers = true) }
         try {
             val limit = Semaphore(4)
+            val batchLock = Any()
+            val pendingUiBatch = mutableMapOf<String, Long?>()
+            var lastFlushMs = SystemClock.elapsedRealtime()
+            fun flushUiBatch(force: Boolean) {
+                if (request == null) return
+                val batch: Map<String, Long?> = synchronized(batchLock) {
+                    if (pendingUiBatch.isEmpty()) return
+                    val now = SystemClock.elapsedRealtime()
+                    if (!force && pendingUiBatch.size < SERVER_PING_UI_BATCH_SIZE &&
+                        now - lastFlushMs < SERVER_PING_UI_FLUSH_MS
+                    ) {
+                        return
+                    }
+                    lastFlushMs = now
+                    pendingUiBatch.toMap().also { pendingUiBatch.clear() }
+                }
+                if (network == pingNetworkKey()) {
+                    mutableState.update { current ->
+                        if (current.profile == request.profile) current.copy(serverPings = current.serverPings + batch)
+                        else current
+                    }
+                }
+            }
             val fresh = supervisorScope {
                 missing.map { server ->
                     async(Dispatchers.IO) {
@@ -2786,9 +2833,9 @@ class AppViewModel(
                             val result = server.id to value
                             if (network == pingNetworkKey()) {
                                 serverPingCache.store(network, fingerprints, mapOf(result), SystemClock.elapsedRealtime())
-                                if (request != null) mutableState.update { current ->
-                                    if (current.profile == request.profile) current.copy(serverPings = current.serverPings + result)
-                                    else current
+                                if (request != null) {
+                                    synchronized(batchLock) { pendingUiBatch[result.first] = result.second }
+                                    flushUiBatch(force = false)
                                 }
                             }
                             result
@@ -2796,6 +2843,7 @@ class AppViewModel(
                     }
                 }.awaitAll().toMap()
             }
+            flushUiBatch(force = true)
             if (network == pingNetworkKey()) known + fresh else emptyMap()
         } finally {
             mutableState.update { it.copy(pingingServers = false) }
@@ -2823,7 +2871,9 @@ class AppViewModel(
                         continue
                     }
                     mutableState.update { current ->
-                        if (current.profile == request.profile) current.copy(serverPings = pings) else current
+                        if (current.profile == request.profile && current.serverPings != pings) {
+                            current.copy(serverPings = pings)
+                        } else current
                     }
                     previousNetwork = network
                     delay(SERVER_PING_INTERVAL_MS)
@@ -3054,12 +3104,15 @@ class AppViewModel(
     }
 
     private suspend fun capturePerAppTrafficBaseline() {
-        val baseline = perAppBaselineMutex.withLock {
-            val snapshot = collectUidTraffic() ?: return@withLock emptyMap()
-            snapshot
+        if (!settings.hasInstalledAppsConsent()) return
+        val baseline = withContext(Dispatchers.IO) {
+            perAppBaselineMutex.withLock {
+                collectUidTraffic() ?: emptyMap()
+            }
         }
         if (baseline.isNotEmpty()) {
             perAppTrafficBaseline = baseline
+            perAppBaselineSessionActive = true
         }
     }
 
@@ -3139,8 +3192,10 @@ class AppViewModel(
     }
 
     fun resetPerAppTrafficBaseline(packageManager: PackageManager, context: Context) {
-        viewModelScope.launch(Dispatchers.IO) {
+        perAppBaselineJob?.cancel()
+        perAppBaselineJob = viewModelScope.launch(Dispatchers.IO) {
             perAppTrafficBaseline = emptyMap()
+            perAppBaselineSessionActive = false
             capturePerAppTrafficBaseline()
             mutableState.update { it.copy(perAppTraffic = emptyList()) }
         }
@@ -3195,11 +3250,13 @@ class AppViewModel(
                 it.copy(devicePairing = DevicePairingUiState(pairing, expiresAt, DevicePairingStatus.PENDING))
             }
             while (System.currentTimeMillis() < expiresAt) {
-                delay(DEVICE_PAIRING_POLL_MS)
+                awaitForegroundPollTurn(DEVICE_PAIRING_POLL_MS, appInForeground)
+                val expiredAfter = System.currentTimeMillis() >= expiresAt
                 val status = try {
                     repository.devicePairingStatus(pairing.id)
                 } catch (error: Throwable) {
                     if (error is CancellationException) throw error
+                    if (expiredAfter) break
                     // A dropped request is retried until the code expires.
                     continue
                 }
@@ -3215,6 +3272,7 @@ class AppViewModel(
                     }
                     "expired" -> break
                 }
+                if (expiredAfter) break
             }
             mutableState.update { it.copy(devicePairing = DevicePairingUiState(pairing, expiresAt, DevicePairingStatus.EXPIRED)) }
         }
@@ -3705,7 +3763,9 @@ class AppViewModel(
         private const val DEVICE_PAIRING_POLL_MS = 2_000L
         private const val DEVICE_PAIRING_FALLBACK_MS = 300_000L
         private const val MAX_POLL_SECONDS = 10
-        private const val SERVER_PING_INTERVAL_MS = 30_000L
+        private const val SERVER_PING_INTERVAL_MS = 60_000L
+        private const val SERVER_PING_UI_BATCH_SIZE = 4
+        private const val SERVER_PING_UI_FLUSH_MS = 250L
         private const val MAINTENANCE_MARK_INTERVAL_MS = 30_000L
         private const val REMOTE_POLL_MS = 5_000L
         private const val LTE_TRAFFIC_SYNC_INTERVAL_MS = 30_000L
@@ -3845,6 +3905,54 @@ data class SpeedSample(
     val timestamp: Long = System.currentTimeMillis(),
 )
 
+/**
+ * Volatile 1s VPN traffic counters & speed history kept out of [AppUiState] so root
+ * Compose screens do not recompose every second while connected.
+ */
+data class VpnTrafficMetrics(
+    val downloadedBytes: Long = 0L,
+    val uploadedBytes: Long = 0L,
+    val downloadBytesPerSecond: Long = 0L,
+    val uploadBytesPerSecond: Long = 0L,
+    val connectedDurationSeconds: Long = 0L,
+    val pausedRemainingSeconds: Long = 0L,
+    val liveSpeedHistory: List<SpeedSample> = emptyList(),
+)
+
+internal fun VpnSnapshot.withoutVolatileCounters(): VpnSnapshot = copy(
+    downloadedBytes = 0L,
+    uploadedBytes = 0L,
+    downloadBytesPerSecond = 0L,
+    uploadBytesPerSecond = 0L,
+    connectedDurationSeconds = 0L,
+    pausedRemainingSeconds = 0L,
+)
+
+internal fun onlyVolatileVpnCountersChanged(previous: VpnSnapshot, next: VpnSnapshot): Boolean =
+    previous.withoutVolatileCounters() == next.withoutVolatileCounters()
+
+/**
+ * Waits [intervalMs] while [appInForeground] is true, immediately cancelling the timer
+ * and suspending with zero wakeups if the app is backgrounded, and returning immediately
+ * as soon as the app returns to foreground.
+ */
+internal suspend fun awaitForegroundPollTurn(
+    intervalMs: Long,
+    appInForeground: StateFlow<Boolean>,
+) {
+    if (!appInForeground.value) {
+        appInForeground.first { it }
+        return
+    }
+    val wentBackground = withTimeoutOrNull(intervalMs) {
+        appInForeground.first { !it }
+        true
+    } == true
+    if (wentBackground || !appInForeground.value) {
+        appInForeground.first { it }
+    }
+}
+
 enum class ServerFilterType {
     ALL,
     REGULAR,
@@ -3926,6 +4034,7 @@ data class AppUiState(
     val gameCarrier: String? = null,
     val installedApps: List<InstalledAppItem> = emptyList(),
     val perAppTraffic: List<AppTrafficUsage> = emptyList(),
+    /** Unused by [AppViewModel]; live samples flow via [AppViewModel.trafficMetrics]. Kept for synthetic UI tests. */
     val liveSpeedHistory: List<SpeedSample> = emptyList(),
     val dnsProvider: DnsProvider = DnsProvider.CLOUDFLARE,
     val customDnsIpv4: String = "1.1.1.1",

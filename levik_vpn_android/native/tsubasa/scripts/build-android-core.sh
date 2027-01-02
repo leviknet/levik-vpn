@@ -11,7 +11,7 @@ source_dir="${tsubasa_native_dir}/source"
 pin_file="${tsubasa_native_dir}/UPSTREAM_PIN.json"
 
 output_dir="${OUTPUT_DIR:-${tsubasa_native_dir}/build/android/jniLibs}"
-levik_build="${LEVIK_BUILD:-direct-314.72-3}"
+levik_build="${LEVIK_BUILD:-direct-314.72-4}"
 build_marker="${BUILD_MARKER:-builtin}"
 routes="${TSUBASA_TURBO_ROUTES:-}"
 # Pin public A=B address:port pairs in the signed binary. Empty is opt-out.
@@ -106,6 +106,7 @@ readelf_bin="${toolchain}/bin/llvm-readelf"
 
 # Verify pinned upstream source tree before compiling.
 TSUBASA_GO_BIN="$go_bin" bash "${script_dir}/prepare-upstream.sh"
+source "${script_dir}/measured-source.sh"
 source_pin_digest="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sourceTree"]["treeSha256"])' "${pin_file}")"
 
 required_symbols=(
@@ -114,10 +115,12 @@ required_symbols=(
   levik_core_v1_self_test
   levik_core_v1_prepare
   levik_core_v1_prepare_with_paths
+  levik_core_v1_prepare_classified
   levik_core_v1_start
   levik_core_v1_stats
   levik_core_v1_network_changed
   levik_core_v1_wake
+  levik_core_v1_set_power_mode
   levik_core_v1_stop
   levik_core_v1_free_string
 )

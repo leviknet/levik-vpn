@@ -12,6 +12,9 @@ interface CoreUpdatePreferenceStore {
     var unmeteredOnly: Boolean
     val rolloutBucket: Int
     var lastHintTriggerEpochMs: Long
+    var lastReportedCurrentRevision: Long
+        get() = -1L
+        set(_) = Unit
     fun allowBackgroundDownloadOnCurrentNetwork(): Boolean
 }
 
@@ -49,6 +52,12 @@ internal class AndroidCoreUpdatePreferences(context: Context) : CoreUpdatePrefer
         get() = prefs.getLong(KEY_LAST_HINT_TRIGGER_MS, 0L)
         set(value) {
             prefs.edit().putLong(KEY_LAST_HINT_TRIGGER_MS, value).apply()
+        }
+
+    override var lastReportedCurrentRevision: Long
+        get() = prefs.getLong(KEY_LAST_REPORTED_CURRENT_REVISION, -1L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_REPORTED_CURRENT_REVISION, value).apply()
         }
 
     override fun allowBackgroundDownloadOnCurrentNetwork(): Boolean {
@@ -91,6 +100,7 @@ internal class AndroidCoreUpdatePreferences(context: Context) : CoreUpdatePrefer
         private const val KEY_UNMETERED_ONLY = "unmetered_only"
         private const val KEY_ROLLOUT_BUCKET = "rollout_bucket"
         private const val KEY_LAST_HINT_TRIGGER_MS = "last_hint_trigger_ms"
+        private const val KEY_LAST_REPORTED_CURRENT_REVISION = "last_reported_current_revision"
     }
 }
 

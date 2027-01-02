@@ -35,7 +35,26 @@ const (
 	stateStarting sessionState = "starting"
 	stateRunning  sessionState = "running"
 	stateStopped  sessionState = "stopped"
+
+	powerKnownMask = hostapi.PowerScreenOff | hostapi.PowerDozeOrSaver | hostapi.PowerPrimaryCell
 )
+
+var (
+	// idleKeepaliveRestAfter is how long a zero-stream, zero-UDP session stays
+	// quiet before keepalives suspend (matching Tsubasa's 24h server CapBack rest).
+	idleKeepaliveRestAfter = 30 * time.Second
+	// relaxedIdleKeepalive is the relaxed keepalive floor while screen is off or
+	// Doze/Battery Saver is active and at least one stream/UDP flow remains open.
+	relaxedIdleKeepalive = 40 * time.Second
+)
+
+// levikPowerClient is optionally implemented by relay.Client when built with
+// scripts/relay-overlay.py. Uninstrumented builds gracefully skip these hooks.
+type levikPowerClient interface {
+	SetLevikPower(idleCheck func() bool, relaxedBeat func() time.Duration)
+	LevikWakeKeepalive()
+	LevikKeepalivePaused() bool
+}
 
 // Manager owns the single live Tsubasa session permitted per CoreHostService process.
 type Manager struct {
@@ -60,8 +79,8 @@ type session struct {
 	cfg       *hostapi.ValidatedConfig
 	preset    hostapi.PresetSpec
 	relayCfg  relay.Config
-	protectFn ProtectFunc
-	alternate ProtectFunc
+	protectFn ClassifiedProtectFunc
+	alternate ClassifiedProtectFunc
 	turbo     turboState
 	eventFn   EventFunc
 
@@ -91,6 +110,62 @@ type session struct {
 	lastDialedEndpoint atomic.Value // string
 	lastErrorCode      atomic.Value // string
 	stopping           atomic.Bool
+
+	powerMode    atomic.Uint32
+	lastActivity atomic.Int64 // UnixNano
+	powerClient  atomic.Pointer[levikPowerClient]
+}
+
+func (s *session) noteActivity() {
+	s.lastActivity.Store(time.Now().UnixNano())
+	if s.turbo.sleeping.Load() {
+		s.turbo.wakeMonitor()
+	}
+	if pc := s.powerClient.Load(); pc != nil && (*pc).LevikKeepalivePaused() {
+		(*pc).LevikWakeKeepalive()
+	}
+}
+
+func (s *session) attachPowerHooks(client *relay.Client) {
+	pc, ok := any(client).(levikPowerClient)
+	if !ok {
+		return
+	}
+	pc.SetLevikPower(
+		func() bool {
+			if s.stopping.Load() {
+				return false
+			}
+			// Only suspend keepalives while screen is off or Doze/Battery Saver is active
+			// so interactive CGNAT bindings stay warm during active foreground/screen-on use.
+			if s.powerMode.Load()&(hostapi.PowerScreenOff|hostapi.PowerDozeOrSaver) == 0 {
+				return false
+			}
+			if s.socksSrv.ActiveStreams() > 0 || s.socksSrv.ActiveUDPAssociations() > 0 {
+				return false
+			}
+			last := s.lastActivity.Load()
+			return last > 0 && time.Since(time.Unix(0, last)) >= idleKeepaliveRestAfter
+		},
+		func() time.Duration {
+			if s.powerMode.Load()&(hostapi.PowerScreenOff|hostapi.PowerDozeOrSaver) != 0 {
+				return max(s.cfg.Keepalive, relaxedIdleKeepalive)
+			}
+			return 0
+		},
+	)
+	s.powerClient.Store(&pc)
+}
+
+// sessionTakePSK returns a single session-owned PSK copy reused across client.Take
+// calls so ownedPSKs remains O(1) while still being wiped cleanly on Stop.
+func (s *session) sessionTakePSK() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.ownedPSKs) == 0 {
+		s.ownedPSKs = append(s.ownedPSKs, slices.Clone(s.relayCfg.PSK))
+	}
+	return s.ownedPSKs[0]
 }
 
 func (s *session) setLastErrorCode(code string) {
@@ -177,6 +252,10 @@ func (m *Manager) Prepare(configJSON []byte, protectFn ProtectFunc, eventFn Even
 // PrepareWithPaths optionally routes authenticated transit sockets through a
 // second physical network. The original host ABI uses the primary protector.
 func (m *Manager) PrepareWithPaths(configJSON []byte, protectFn, alternate ProtectFunc, eventFn EventFunc) (uint64, hostapi.PrepareResponse, error) {
+	return m.PrepareClassified(configJSON, unclassified(protectFn), unclassified(alternate), eventFn)
+}
+
+func (m *Manager) PrepareClassified(configJSON []byte, protectFn, alternate ClassifiedProtectFunc, eventFn EventFunc) (uint64, hostapi.PrepareResponse, error) {
 	if protectFn == nil {
 		return 0, hostapi.PrepareResponse{}, hostapi.NewError(hostapi.CodeInvalidArg, "protect callback is required")
 	}
@@ -227,8 +306,13 @@ func (m *Manager) PrepareWithPaths(configJSON []byte, protectFn, alternate Prote
 		pktIO:         newStreamsOnlyPacketIO(),
 		state:         statePrepared,
 		protectFailCh: make(chan struct{}, 1),
+		turbo: turboState{
+			wakeCh:  make(chan struct{}, 1),
+			powerCh: make(chan struct{}, 1),
+		},
 	}
-	sess.relayCfg.Control = makeSocketControl(
+	sess.lastActivity.Store(time.Now().UnixNano())
+	sess.relayCfg.Control = makeSocketControl(&sess.turbo.wire, false,
 		protectFn,
 		&sess.protectFailures,
 		&sess.stopping,
@@ -380,6 +464,8 @@ func (m *Manager) Start(handle uint64, timeoutMs int) (hostapi.StartResponse, er
 	sess.socksDone = socksDone
 	sess.state = stateRunning
 	sess.startedAt = time.Now()
+	sess.lastActivity.Store(sess.startedAt.UnixNano())
+	sess.attachPowerHooks(client)
 	sess.startTurbo(sessionCtx, client)
 	sess.mu.Unlock()
 
@@ -478,6 +564,32 @@ func (m *Manager) Wake(handle uint64, timeoutMs int) error {
 	return m.rebindSession(handle, timeoutMs, "wake")
 }
 
+// SetPowerMode updates the session's host power/radio hint bitmask without blocking.
+func (m *Manager) SetPowerMode(handle uint64, modeFlags uint32) error {
+	sess, err := m.lookupActive(handle)
+	if err != nil {
+		return err
+	}
+	masked := modeFlags & powerKnownMask
+	prev := sess.powerMode.Swap(masked)
+	if masked&hostapi.PowerDozeOrSaver != 0 {
+		sess.turbo.cancelForPower()
+	}
+	if prev != masked {
+		sess.turbo.wakePower()
+		if pc := sess.powerClient.Load(); pc != nil {
+			// If keepalive is already idle-paused and we are only entering/remaining
+			// in low-power mode, keep it paused without an extra timer wakeup.
+			stayPaused := (*pc).LevikKeepalivePaused() &&
+				masked&(hostapi.PowerScreenOff|hostapi.PowerDozeOrSaver) != 0
+			if !stayPaused {
+				(*pc).LevikWakeKeepalive()
+			}
+		}
+	}
+	return nil
+}
+
 func (m *Manager) rebindSession(handle uint64, timeoutMs int, reason string) error {
 	sess, err := m.lookupActive(handle)
 	if err != nil {
@@ -489,6 +601,10 @@ func (m *Manager) rebindSession(handle uint64, timeoutMs int, reason string) err
 	if sess.stopping.Load() {
 		sess.rebindMu.Unlock()
 		return hostapi.NewError(hostapi.CodeWrongState, "session is stopping")
+	}
+	sess.noteActivity()
+	if pc := sess.powerClient.Load(); pc != nil {
+		(*pc).LevikWakeKeepalive()
 	}
 	sess.turbo.invalidate()
 
@@ -504,11 +620,9 @@ func (m *Manager) rebindSession(handle uint64, timeoutMs int, reason string) err
 		}
 		client := sess.client
 		relayCfg := sess.relayCfg
-		clonedPSK := slices.Clone(sess.relayCfg.PSK)
-		relayCfg.PSK = clonedPSK
-		sess.ownedPSKs = append(sess.ownedPSKs, clonedPSK)
 		keepalive := sess.cfg.Keepalive
 		sess.mu.Unlock()
+		relayCfg.PSK = sess.sessionTakePSK()
 
 		attempt = &rebindAttempt{done: make(chan struct{})}
 		sess.rebindInFlight = attempt
@@ -702,11 +816,12 @@ func (d *tsubasaDialer) OpenTCP(_ context.Context, target string) (net.Conn, err
 	if !running || client == nil || !client.StreamsAvailable() {
 		return nil, relay.ErrNoStreams
 	}
+	d.sess.noteActivity()
 	stream, err := client.OpenStream(target)
 	if err != nil {
 		return nil, err
 	}
-	return &meteredConn{Conn: stream, traffic: &d.sess.turbo.bytes}, nil
+	return &meteredConn{Conn: stream, traffic: &d.sess.turbo.bytes, onActivity: d.sess.noteActivity}, nil
 }
 
 func (d *tsubasaDialer) OpenUDP(_ context.Context, target string) (relay.DatagramFlow, error) {
@@ -720,11 +835,12 @@ func (d *tsubasaDialer) OpenUDP(_ context.Context, target string) (relay.Datagra
 	if !running || client == nil || !client.DatagramsAvailable() {
 		return nil, relay.ErrNoStreams
 	}
+	d.sess.noteActivity()
 	flow, err := client.OpenUDP(target)
 	if err != nil {
 		return nil, err
 	}
-	return &meteredDatagrams{DatagramFlow: flow, traffic: &d.sess.turbo.bytes}, nil
+	return &meteredDatagrams{DatagramFlow: flow, traffic: &d.sess.turbo.bytes, onActivity: d.sess.noteActivity}, nil
 }
 
 func verifyCapabilities(client *relay.Client, required []string) (negotiated []string, missing string) {

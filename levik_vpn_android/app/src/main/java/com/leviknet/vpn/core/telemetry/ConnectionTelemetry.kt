@@ -30,6 +30,8 @@ interface TelemetryTransport {
 data class InterruptedSessionEnd(val end: SessionEnd, val at: Long?)
 
 private const val PERSIST_DELAY_MS = 30_000L
+private const val TURBO_COMPARISON_INTERVAL_MS = 30_000L
+private const val MILESTONE_DELAY_MS = 1_000L
 private const val CHECKPOINT_INTERVAL_MS = 30 * 60_000L
 private const val FLUSH_INTERVAL_MS = 15 * 60_000L
 private const val NETWORK_TOKEN_REUSE_MS = 10 * 60_000L
@@ -57,6 +59,10 @@ class ConnectionTelemetry(
     private val flushMutex = Mutex()
     private val coreUpdatesMutex = Mutex()
     private var milestoneJob: Job? = null
+    private var comparisonDelayed = false
+    private var lastComparisonAt: Long? = null
+    private var lastTransitSnapshotAt: Long? = null
+    private var lastTransitBytes = 0L
     private val flushRequested = AtomicBoolean(false)
     private var enabled = false
     // Bumped when telemetry is switched off: work started earlier must not write again.
@@ -141,6 +147,9 @@ class ConnectionTelemetry(
         synchronized(lock) {
             if (!enabled || session?.finished == false) return
             session = SessionRecorder(client, trigger, settings, now)
+            lastComparisonAt = null
+            lastTransitSnapshotAt = null
+            lastTransitBytes = 0L
             checkpointJob?.cancel()
             checkpointJob = scope.launch {
                 while (isActive) {
@@ -169,6 +178,7 @@ class ConnectionTelemetry(
 
     /** Independent anonymous events have no session or installation identifier, even during a VPN session. */
     fun reportCoreUpdate(abi: String, event: CoreUpdateObservation) {
+        if (event.status == "checking" || event.status == "queued") return
         val started = synchronized(lock) {
             if (!enabled) return
             generation
@@ -188,18 +198,39 @@ class ConnectionTelemetry(
         }
     }
 
-    /** Coalesce nearby lifecycle transitions; byte-counter changes alone use ordinary checkpoints. */
+    /** Coalesce transitions. Refresh an active transfer without waiting for the half-hour checkpoint. */
     fun recordTsubasa(report: TsubasaTelemetry, sampleOnly: Boolean = false) {
         record { current ->
-            if (!current.setTsubasa(report, sampleOnly) || milestoneJob?.isActive == true) return@record
+            val previousCount = current.tsubasaComparisons
+            val transition = current.setTsubasa(report, sampleOnly)
+            val newComparison = current.tsubasaComparisons > previousCount
+            val refreshTraffic = current.transitWireBytes - lastTransitBytes >= 256 * 1024 &&
+                lastTransitSnapshotAt?.let { now() - it >= TURBO_COMPARISON_INTERVAL_MS } == true
+            if (!transition && !newComparison && !refreshTraffic) return@record
+            if (milestoneJob?.isActive == true) {
+                // A failure or activation must not wait behind a rate-limited speed comparison.
+                if (!transition || !comparisonDelayed) return@record
+                milestoneJob?.cancel()
+            }
+            val elapsed = lastComparisonAt?.let { now() - it }
+            val delayMs = if (!transition && elapsed != null && elapsed in 0 until TURBO_COMPARISON_INTERVAL_MS) {
+                maxOf(MILESTONE_DELAY_MS, TURBO_COMPARISON_INTERVAL_MS - elapsed)
+            } else {
+                MILESTONE_DELAY_MS
+            }
+            comparisonDelayed = delayMs > MILESTONE_DELAY_MS
             milestoneJob = scope.launch {
-                delay(1_000)
-                synchronized(lock) {
-                    if (session !== current || !enabled) return@launch
+                delay(delayMs)
+                val skipFlush = synchronized(lock) {
+                    if (session !== current || !enabled || milestoneJob !== coroutineContext[Job]) return@launch
                     milestoneJob = null
+                    lastTransitBytes = current.transitWireBytes
+                    lastTransitSnapshotAt = now()
+                    if (current.tsubasaComparisons > 0) lastComparisonAt = lastTransitSnapshotAt
+                    flushLoopJob?.isActive == true
                 }
                 persist()
-                flush()
+                if (!skipFlush) flush()
             }
         }
     }

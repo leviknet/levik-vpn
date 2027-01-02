@@ -80,6 +80,79 @@ class TelemetryBatteryOptimizationTest {
     }
 
     @Test
+    fun `idle Tsubasa keepalive samples update in memory without triggering 30s disk writes`() = scope.runTest {
+        val client = TelemetryClientInfo("2.8.50", "15", "google")
+        val settings = TelemetrySessionSettings(false, true, false, false)
+        val sentBodies = mutableListOf<String>()
+        val transport = object : TelemetryTransport {
+            override suspend fun send(body: String): SendOutcome {
+                sentBodies += body
+                return SendOutcome.SENT
+            }
+        }
+        val telemetry = ConnectionTelemetry(directory, client, transport, scope) { now }
+        telemetry.setEnabled(true)
+        telemetry.begin(SessionTrigger.USER, settings)
+        val marker = Any()
+        val module = TsubasaModule("direct-314.72-4", "builtin", 0L, false)
+        val baseMetrics = TurboMetrics(
+            directUp = 100, directDown = 200, transitUp = 0, transitDown = 0,
+            wifiUp = 100, wifiDown = 200, mobileUp = 0, mobileDown = 0, otherUp = 0, otherDown = 0,
+            mobileTransitUp = 0, mobileTransitDown = 0, comparisons = 0, pathFailures = 0,
+        )
+        val started = TsubasaTelemetry(
+            moduleVer = "314.72", abi = "arm64-v8a", hostApi = 1, generation = "gen2",
+            stage = TsubasaTelemetryStage.STARTED, module = module, runMarker = marker,
+            rttMs = 30, lossPct = 0, fecOverheadPct = 10,
+            turbo = TurboDiagnostics("waiting", "low_demand", 0, 0, 0, metrics = baseMetrics),
+        )
+        telemetry.recordTsubasa(started)
+        advanceTimeBy(2_000L)
+        runCurrent()
+        val queueFile = File(directory, "queue.json")
+        assertTrue(queueFile.exists())
+        assertTrue(queueFile.delete())
+
+        // Feed 10 idle keepalive samples with changing directUp/Down, wifiUp/Down, rttMs, and benign
+        // Turbo state flaps -> MUST NOT rewrite queue.json every 30s or fire extra uploads.
+        val beforeSent = sentBodies.size
+        repeat(10) { idx ->
+            val bumped = baseMetrics.copy(
+                directUp = 100L + (idx + 1) * 64L,
+                directDown = 200L + (idx + 1) * 64L,
+                wifiUp = 100L + (idx + 1) * 64L,
+                wifiDown = 200L + (idx + 1) * 64L,
+            )
+            val state = if (idx % 2 == 0) "waiting" else "cooldown"
+            val reason = if (idx % 2 == 0) "low_demand" else "no_gain"
+            telemetry.recordTsubasa(
+                started.copy(
+                    rttMs = 30 + idx,
+                    turbo = TurboDiagnostics(state, reason, 0, 0, idx.toLong(), metrics = bumped),
+                ),
+                sampleOnly = true,
+            )
+            advanceTimeBy(35_000L)
+            runCurrent()
+        }
+        assertFalse("Idle Tsubasa keepalive ticks must not rewrite queue.json", queueFile.exists())
+        assertEquals(beforeSent, sentBodies.size)
+
+        // Finalizing the session still captures the latest in-memory directUp/Down and rttMs.
+        telemetry.finish(EndBy.USER, "user")
+        runCurrent()
+        val finalTsubasa = Json.parseToJsonElement(sentBodies.last())
+            .jsonObject.getValue("sessions").jsonArray.single()
+            .jsonObject.getValue("tsubasa").jsonObject
+        assertEquals("39", finalTsubasa.getValue("rttMs").jsonPrimitive.content)
+        assertEquals(
+            "740",
+            finalTsubasa.getValue("turboMetrics").jsonObject.getValue("directUp").jsonPrimitive.content,
+        )
+        telemetry.setEnabled(false)
+    }
+
+    @Test
     fun `concurrent flush during in-flight upload does not strand final session report`() = scope.runTest {
         val client = TelemetryClientInfo("2.8.39", "15", "google")
         val settings = TelemetrySessionSettings(false, true, false, false)

@@ -21,7 +21,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -125,7 +125,7 @@ private fun CoreModuleAboutSection() {
     val coreHost = remember(context) {
         runCatching { CoreHostRuntime.get(context) }.getOrNull()
     } ?: return
-    val status by coreHost.observeStatus(CoreModuleId.TSUBASA).collectAsState()
+    val status by coreHost.observeStatus(CoreModuleId.TSUBASA).collectAsStateWithLifecycle()
     var bgEnabled by remember(status.backgroundDownloadsEnabled) {
         mutableStateOf(status.backgroundDownloadsEnabled)
     }

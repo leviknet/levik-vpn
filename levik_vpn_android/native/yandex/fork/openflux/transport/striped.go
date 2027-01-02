@@ -71,6 +71,15 @@ type StripedTransport struct {
 	pumpMu sync.Mutex
 	pumps  []chan struct{} // wake-ups of the lanes that cannot pull
 
+	ackWake   chan struct{}
+	lossWake  chan struct{}
+	scaleWake chan struct{}
+
+	// Wakeup counters for unit tests verifying 0 Hz idle behavior.
+	ackTicks   atomic.Uint64
+	lossTicks  atomic.Uint64
+	scaleTicks atomic.Uint64
+
 	stopOnce sync.Once
 	done     chan struct{}
 }
@@ -192,14 +201,31 @@ func NewStripedTransportAuto(lanes []Transport, src LaneSource, maxLanes int, au
 		maxLanes = maxStripeLanes
 	}
 	s := &StripedTransport{lanes: lanes, readyAt: make([]time.Time, len(lanes)), src: src,
-		maxLanes: maxLanes, scale: autoscale, done: make(chan struct{})}
+		maxLanes: maxLanes, scale: autoscale,
+		ackWake: make(chan struct{}, 1), lossWake: make(chan struct{}, 1), scaleWake: make(chan struct{}, 1),
+		done: make(chan struct{})}
 	s.snd.init()
 	s.ro = newReorderBuffer(s.deliverPiece)
+	s.ro.ackWake = s.ackWake
 	if src != nil {
 		src.SetGrowHook(func() { go s.addLane("peer lane appeared") })
 	}
 	return s
 }
+
+func wakeSignal(ch chan struct{}) {
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (s *StripedTransport) wakeAck()   { wakeSignal(s.ackWake) }
+func (s *StripedTransport) wakeLoss()  { wakeSignal(s.lossWake) }
+func (s *StripedTransport) wakeScale() { wakeSignal(s.scaleWake) }
 
 // laneWarmup keeps a fresh lane out of the send rotation until the far side
 // has had time to find and subscribe to it.
@@ -243,16 +269,22 @@ func (s *StripedTransport) attach(idx int, l Transport) {
 }
 
 // pump feeds a lane that has no send clock: whatever is ready goes out at once.
+// When nothing is queued or in flight, the 5 ms ticker stops and the goroutine
+// sleeps on wake until Send, ACK, or loss detection queues work.
 func (s *StripedTransport) pump(idx int, l Transport, wake chan struct{}) {
-	t := time.NewTicker(5 * time.Millisecond)
-	defer t.Stop()
-	for {
-		select {
-		case <-s.done:
-			return
-		case <-wake:
-		case <-t.C:
+	var (
+		ticker *time.Ticker
+		tickC  <-chan time.Time
+	)
+	stopTicker := func() {
+		if ticker != nil {
+			ticker.Stop()
+			ticker = nil
+			tickC = nil
 		}
+	}
+	defer stopTicker()
+	drain := func() {
 		for {
 			frames := s.pull(idx, 64)
 			for _, f := range frames {
@@ -260,6 +292,35 @@ func (s *StripedTransport) pump(idx int, l Transport, wake chan struct{}) {
 			}
 			if len(frames) < 64 {
 				break
+			}
+		}
+	}
+	for {
+		if ticker == nil {
+			select {
+			case <-s.done:
+				return
+			case <-wake:
+			}
+			drain()
+			if s.snd.hasPendingSend() {
+				ticker = time.NewTicker(5 * time.Millisecond)
+				tickC = ticker.C
+			}
+			continue
+		}
+		select {
+		case <-s.done:
+			return
+		case <-wake:
+			drain()
+			if !s.snd.hasPendingSend() {
+				stopTicker()
+			}
+		case <-tickC:
+			drain()
+			if !s.snd.hasPendingSend() {
+				stopTicker()
 			}
 		}
 	}
@@ -348,6 +409,10 @@ func (s *StripedTransport) Send(data []byte) error {
 	}
 	s.accepted.Add(uint64(len(data)))
 	s.wakePumps()
+	s.wakeLoss()
+	if s.scale {
+		s.wakeScale()
+	}
 	return nil
 }
 
@@ -444,6 +509,7 @@ func (s *StripedTransport) onLane(lane int, b []byte) {
 		s.ackRecv.Add(1)
 		if s.snd.onAck(b, time.Now()) {
 			s.wakePumps()
+			s.wakeLoss()
 		}
 		return
 	}
@@ -469,42 +535,106 @@ func (s *StripedTransport) onLane(lane int, b []byte) {
 
 // ackLoop sends the receiver's state to the sender: every ackInterval while
 // new pieces arrive, and at least every 4 intervals while a hole is open.
+// When idle (no new pieces and no open holes), the 10 ms ticker stops and the
+// goroutine blocks on ackWake with 0 Hz wakeups.
 func (s *StripedTransport) ackLoop() {
-	t := time.NewTicker(ackInterval)
-	defer t.Stop()
-	var lastGen uint64
-	var lastAt time.Time
-	for {
-		select {
-		case <-s.done:
-			return
-		case now := <-t.C:
-			gen, holes, ok := s.ro.ackState()
-			if !ok || (gen == lastGen && (!holes || now.Sub(lastAt) < 4*ackInterval)) {
-				continue
-			}
+	var (
+		ticker  *time.Ticker
+		tickC   <-chan time.Time
+		lastGen uint64
+		lastAt  time.Time
+	)
+	stopTicker := func() {
+		if ticker != nil {
+			ticker.Stop()
+			ticker = nil
+			tickC = nil
+		}
+	}
+	defer stopTicker()
+	step := func(now time.Time) bool {
+		gen, holes, ok := s.ro.ackState()
+		if !ok || (gen == lastGen && !holes) {
+			return false
+		}
+		if gen != lastGen || now.Sub(lastAt) >= 4*ackInterval {
 			lastGen, lastAt = gen, now
 			s.snd.setAck(s.ro.ackFrame())
 			s.ackSent.Add(1)
 			s.wakePumps()
 		}
+		return true
+	}
+	for {
+		if ticker == nil {
+			select {
+			case <-s.done:
+				return
+			case <-s.ackWake:
+			}
+			s.ackTicks.Add(1)
+			if !step(time.Now()) {
+				continue
+			}
+			ticker = time.NewTicker(ackInterval)
+			tickC = ticker.C
+			continue
+		}
+		select {
+		case <-s.done:
+			return
+		case now := <-tickC:
+			s.ackTicks.Add(1)
+			if !step(now) {
+				stopTicker()
+			}
+		}
 	}
 }
 
 // lossLoop catches what no ack reveals - the tail of a burst - by the
-// retransmission timeout, and keeps the lanes' figures.
+// retransmission timeout, and keeps the lanes' figures. When no pieces are
+// queued or in flight and all lane windows are quiet, the 10 ms ticker stops
+// and the goroutine blocks on lossWake with 0 Hz wakeups.
 func (s *StripedTransport) lossLoop() {
-	t := time.NewTicker(ackInterval)
-	defer t.Stop()
+	var (
+		ticker *time.Ticker
+		tickC  <-chan time.Time
+	)
+	stopTicker := func() {
+		if ticker != nil {
+			ticker.Stop()
+			ticker = nil
+			tickC = nil
+		}
+	}
+	defer stopTicker()
 	for {
+		if ticker == nil {
+			select {
+			case <-s.done:
+				return
+			case <-s.lossWake:
+			}
+			s.lossTicks.Add(1)
+			if !s.snd.needsLossTick() {
+				continue
+			}
+			ticker = time.NewTicker(ackInterval)
+			tickC = ticker.C
+			continue
+		}
 		select {
 		case <-s.done:
 			return
-		case now := <-t.C:
+		case now := <-tickC:
+			s.lossTicks.Add(1)
 			if s.snd.detectLoss(now) {
 				s.wakePumps()
 			}
-			s.snd.tickLanes(now)
+			if !s.snd.tickLanesAndCheckActive(now) {
+				stopTicker()
+			}
 		}
 	}
 }
@@ -537,30 +667,63 @@ func (s *StripedTransport) Stats() TransportStats {
 	return st
 }
 
-// watchLoop tells the far side, every second and on every lane, which of its
-// lanes we are subscribed to.
+// watchLoop tells the far side which of its lanes we are subscribed to:
+// every second while settling or changing, relaxing to every 2 seconds once
+// lanes are steady (well under the far side's 5 s watch expiry even with loss).
 func (s *StripedTransport) watchLoop() {
 	ws := s.src.(WatchSource)
-	t := time.NewTicker(time.Second)
-	defer t.Stop()
+	const (
+		fastInterval   = time.Second
+		steadyInterval = 2 * time.Second
+		steadyTicks    = 3
+	)
+	interval := fastInterval
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	var (
+		lastIDs []string
+		stable  int
+	)
 	for {
 		select {
 		case <-s.done:
 			return
-		case <-t.C:
+		case <-timer.C:
 		}
 		ids := ws.Watching()
-		if len(ids) == 0 {
-			continue
-		}
-		body, _ := json.Marshal(map[string][]string{"watch": ids})
-		frame := append([]byte{stripeCtlMagic}, body...)
 		lanes, _ := s.snapshotLanes()
-		for _, l := range lanes {
-			if l.IsConnected() {
-				_ = l.Send(frame)
+		if len(ids) > 0 {
+			body, _ := json.Marshal(map[string][]string{"watch": ids})
+			frame := append([]byte{stripeCtlMagic}, body...)
+			for _, l := range lanes {
+				if l.IsConnected() {
+					_ = l.Send(frame)
+				}
 			}
 		}
+		same := len(ids) > 0 && len(ids) == len(lanes) && len(ids) == len(lastIDs)
+		if same {
+			for i := range ids {
+				if ids[i] != lastIDs[i] {
+					same = false
+					break
+				}
+			}
+		}
+		if same {
+			if stable < steadyTicks {
+				stable++
+			}
+		} else {
+			stable = 0
+			lastIDs = append(lastIDs[:0], ids...)
+		}
+		if stable >= steadyTicks {
+			interval = steadyInterval
+		} else {
+			interval = fastInterval
+		}
+		timer.Reset(interval)
 	}
 }
 
@@ -572,6 +735,9 @@ func (s *StripedTransport) statsLoop() {
 		case <-s.done:
 			return
 		case <-t.C:
+		}
+		if utils.Level() < utils.LevelPackets {
+			continue
 		}
 		up := 0
 		lanes, _ := s.snapshotLanes()
@@ -661,9 +827,9 @@ func (s *StripedTransport) autoscaleLoop() {
 		minGain    = 1.15
 		reprobeAge = 10 * time.Minute
 	)
-	t := time.NewTicker(sample)
-	defer t.Stop()
 	var (
+		ticker          *time.Ticker
+		tickC           <-chan time.Time
 		backed, samples int
 		busy, secs      int
 		hist            [5]uint64 // pieces delivered per second
@@ -674,13 +840,39 @@ func (s *StripedTransport) autoscaleLoop() {
 		ceilingAt       time.Time
 		rateBefore      float64
 	)
+	stopTicker := func() {
+		if ticker != nil {
+			ticker.Stop()
+			ticker = nil
+			tickC = nil
+		}
+	}
+	defer stopTicker()
 	kbs := func(pieces float64) float64 { return pieces * float64(stripePieceBytes) / 1000 }
 	for {
+		if ticker == nil {
+			select {
+			case <-s.done:
+				return
+			case <-s.scaleWake:
+			}
+			s.scaleTicks.Add(1)
+			if !probing && busy == 0 && !s.snd.needsLossTick() {
+				continue
+			}
+			backed, samples, secs = 0, 0, 0
+			hist = [5]uint64{}
+			last = s.snd.deliveredCount()
+			ticker = time.NewTicker(sample)
+			tickC = ticker.C
+			continue
+		}
 		select {
 		case <-s.done:
 			return
-		case <-t.C:
+		case <-tickC:
 		}
+		s.scaleTicks.Add(1)
 		samples++
 		if s.snd.backlogged() {
 			backed++
@@ -729,6 +921,9 @@ func (s *StripedTransport) autoscaleLoop() {
 		if !probing && !atCeiling && busy >= busySecs && len(lanes) < s.maxLanes {
 			rateBefore, probing, addedAt, watchedAt, busy = rate, true, now, time.Time{}, 0
 			s.addLane(fmt.Sprintf("saturated at %.0f KB/s", kbs(rate)))
+		}
+		if !probing && busy == 0 && !s.snd.needsLossTick() {
+			stopTicker()
 		}
 	}
 }
@@ -921,9 +1116,20 @@ func (q *sender) pull(i, max int, now time.Time) [][]byte {
 	if len(out) < max && !dead && dupOn {
 		out = q.duplicates(i, max, now, out)
 	}
+	// Reset stale idle pacing/stat windows before recording new traffic so an
+	// idle sleep in lossLoop does not skew the first window's rate calculation.
+	sent := len(out) - start
+	if sent > 0 && ls.started {
+		if ls.wSent == 0 && now.Sub(ls.wAt) >= paceWindow {
+			ls.wAt = now
+		}
+		if ls.sent == 0 && now.Sub(ls.statAt) >= time.Second {
+			ls.statAt = now
+		}
+	}
 	// Held back: everything the tick allowed went out - by the pace or, at
 	// the ceiling, by the lane's clock.
-	ls.sentN(len(out)-start, len(out) >= max, now)
+	ls.sentN(sent, len(out) >= max, now)
 	return out
 }
 
@@ -1261,6 +1467,41 @@ func (q *sender) tickLanes(now time.Time) {
 	}
 }
 
+func (q *sender) hasPendingSend() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.ack != nil || len(q.queue) > 0 || q.cur != nil || len(q.rtxQ) > 0 || seqBefore(q.low, q.seq+1)
+}
+
+func (q *sender) needsLossTick() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if seqBefore(q.low, q.seq+1) || len(q.queue) > 0 || q.cur != nil || len(q.rtxQ) > 0 {
+		return true
+	}
+	for i := range q.lane {
+		if q.lane[i].started && (q.lane[i].wSent > 0 || q.lane[i].sent > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// tickLanesAndCheckActive rolls the lanes' loss figures and reports whether
+// lossLoop still has unacked/queued pieces or unclosed lane windows to track.
+func (q *sender) tickLanesAndCheckActive(now time.Time) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	active := seqBefore(q.low, q.seq+1) || len(q.queue) > 0 || q.cur != nil || len(q.rtxQ) > 0
+	for i := range q.lane {
+		q.lane[i].tick(now)
+		if q.lane[i].started && (q.lane[i].wSent > 0 || q.lane[i].sent > 0) {
+			active = true
+		}
+	}
+	return active
+}
+
 // backlogged reports whether new data is waiting longer than CoDel's target.
 // deliveredCount is how many pieces the far end has acked so far.
 func (q *sender) deliveredCount() uint64 {
@@ -1345,6 +1586,10 @@ type reorderBuffer struct {
 	out     chan reorderOut
 	gapNext bool
 
+	holeWake  chan struct{}
+	ackWake   chan struct{}
+	holeTicks atomic.Uint64
+
 	delivered, skipped, late uint64
 	gaps                     [8]uint64 // runs of seqs jumped over on arrival: 1, 2-3, 4-7, ... 128+
 }
@@ -1365,7 +1610,11 @@ type reorderOut struct {
 }
 
 func newReorderBuffer(deliver func([]byte, bool)) *reorderBuffer {
-	r := &reorderBuffer{ring: make([]reorderSlot, reorderWindow), out: make(chan reorderOut, 8192)}
+	r := &reorderBuffer{
+		ring:     make([]reorderSlot, reorderWindow),
+		out:      make(chan reorderOut, 8192),
+		holeWake: make(chan struct{}, 1),
+	}
 	go func() {
 		for o := range r.out {
 			deliver(o.b, o.gap)
@@ -1379,7 +1628,6 @@ func seqBefore(a, b uint32) bool { return int32(a-b) < 0 }
 // push files piece seq; low is the sender's lowest unacknowledged seq.
 func (r *reorderBuffer) push(seq, low uint32, data []byte) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	now := time.Now()
 	if !r.started {
 		r.started = true
@@ -1393,6 +1641,12 @@ func (r *reorderBuffer) push(seq, low uint32, data []byte) {
 	}
 	if seqBefore(seq, r.next) {
 		r.late++
+		hasHoles := r.count > 0
+		r.mu.Unlock()
+		wakeSignal(r.ackWake)
+		if hasHoles {
+			wakeSignal(r.holeWake)
+		}
 		return
 	}
 	// Too far ahead for the window: give up on the oldest holes.
@@ -1401,6 +1655,12 @@ func (r *reorderBuffer) push(seq, low uint32, data []byte) {
 	}
 	sl := &r.ring[seq%reorderWindow]
 	if sl.ok && sl.seq == seq {
+		hasHoles := r.count > 0
+		r.mu.Unlock()
+		wakeSignal(r.ackWake)
+		if hasHoles {
+			wakeSignal(r.holeWake)
+		}
 		return // duplicate
 	}
 	*sl = reorderSlot{seq: seq, data: data, at: now, ok: true}
@@ -1417,6 +1677,12 @@ func (r *reorderBuffer) push(seq, low uint32, data []byte) {
 		r.hi = seq
 	}
 	r.drainLocked()
+	hasHoles := r.count > 0
+	r.mu.Unlock()
+	wakeSignal(r.ackWake)
+	if hasHoles {
+		wakeSignal(r.holeWake)
+	}
 }
 
 func (r *reorderBuffer) resyncLocked(seq, low uint32) {
@@ -1471,30 +1737,59 @@ func (r *reorderBuffer) skipToLocked(s uint32) {
 		r.gapNext = true
 		r.next = s
 		r.gen++
+		wakeSignal(r.ackWake)
 	}
 	r.drainLocked()
 }
 
 func (r *reorderBuffer) run(done chan struct{}) {
-	t := time.NewTicker(5 * time.Millisecond)
-	defer t.Stop()
-	for {
-		select {
-		case <-done:
-			return
-		case <-t.C:
+	var timer *time.Timer
+	stopTimer := func() {
+		if timer != nil {
+			timer.Stop()
+			timer = nil
 		}
+	}
+	defer stopTimer()
+	for {
 		r.mu.Lock()
+		var wait time.Duration
 		for r.count > 0 {
 			low := r.lowestLocked(r.next + reorderWindow)
 			waited := time.Since(r.ring[low%reorderWindow].at)
 			if waited <= holeDeadline {
+				wait = holeDeadline - waited
 				break
 			}
 			utils.Infof("[STRIPE] gave up on %d piece(s) from seq %d after %s", low-r.next, r.next, waited.Round(time.Millisecond))
 			r.skipToLocked(low)
 		}
+		hasHoles := r.count > 0
 		r.mu.Unlock()
+		if !hasHoles {
+			stopTimer()
+			select {
+			case <-done:
+				return
+			case <-r.holeWake:
+				r.holeTicks.Add(1)
+			}
+			continue
+		}
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		if timer == nil {
+			timer = time.NewTimer(wait)
+		} else {
+			timer.Reset(wait)
+		}
+		select {
+		case <-done:
+			return
+		case <-timer.C:
+			r.holeTicks.Add(1)
+		}
 	}
 }
 

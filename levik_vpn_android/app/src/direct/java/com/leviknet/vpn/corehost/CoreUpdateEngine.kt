@@ -121,6 +121,31 @@ class CoreUpdateEngine(
             return CoreSyncOutcome.UpToDate(verifiedPointer.pointer.releaseNumber, outsideRollout = true)
         }
 
+        // Pointer is already verified and denylist applied. If the exact (releaseNumber, manifestSha256)
+        // is already active or staged+probed, skip re-downloading manifest.json + .sig.
+        val pointerRelease = verifiedPointer.pointer.releaseNumber
+        val pointerManifestSha = verifiedPointer.pointer.manifestSha256
+        if (afterPointerState.activeEntry != null &&
+            afterPointerState.activeEntry.releaseNumber == pointerRelease &&
+            afterPointerState.activeEntry.manifestSha256 == pointerManifestSha
+        ) {
+            runCatching { store.garbageCollect(moduleId, journal.referencedHashes()) }
+            return CoreSyncOutcome.UpToDate(pointerRelease)
+        }
+        val stagedForPointer = afterPointerState.stagedCandidate
+        if (stagedForPointer != null &&
+            stagedForPointer.module.releaseNumber == pointerRelease &&
+            stagedForPointer.module.manifestSha256 == pointerManifestSha
+        ) {
+            return if (stagedForPointer.stage == CandidateStage.PROBED ||
+                stagedForPointer.stage == CandidateStage.TRIAL
+            ) {
+                CoreSyncOutcome.StagedAndProbed(stagedForPointer.module)
+            } else {
+                probeStagedCandidateIfAllowed(stagedForPointer.module)
+            }
+        }
+
         val manifestPath = verifiedPointer.pointer.manifestRelativePath
         val manifestBytes = try {
             transport.fetchBytes(manifestPath, CoreManifestVerifier.MAX_MANIFEST_BYTES)
@@ -206,6 +231,7 @@ class CoreUpdateEngine(
             minApi = verifiedRelease.artifact.minApi,
             releaseNumber = verifiedRelease.pointer.releaseNumber,
             isBuiltIn = false,
+            manifestSha256 = verifiedRelease.pointer.manifestSha256,
         )
 
         selector.markCandidateDownloaded(entry)

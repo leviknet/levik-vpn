@@ -152,6 +152,9 @@ func BuildRelayConfig(cfg *ValidatedConfig) (relay.Config, PresetSpec, error) {
 		ConnWindow:     cfg.ConnWindowBytes,
 		ClientToClient: false,
 	}
+	// Android physical network changes already call NetworkChanged() -> Take(),
+	// restarting calibration on the new network. Avoid 5-minute background probes.
+	rc.Calib.Interval = 30 * time.Minute
 	if err := rc.Validate(); err != nil {
 		WipeBytes(rc.PSK)
 		return relay.Config{}, PresetSpec{}, NewError(CodeInvalidConfig, "relay preset validation failed: "+err.Error())

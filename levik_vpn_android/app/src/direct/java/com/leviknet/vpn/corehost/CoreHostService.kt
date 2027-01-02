@@ -137,19 +137,20 @@ abstract class CoreHostService : Service() {
                 // Holder allows callbacks fired during prepare/start to validate ownership immediately.
                 val sessionActive = AtomicBoolean(true)
                 val callbacks = object : CoreNativeCallbacks {
-                    override fun onProtectFd(fd: Int): Boolean = protectSocket(fd, false)
+                    override fun onProtectFd(fd: Int): Boolean = onProtectClassifiedFd(fd, false) != 0
 
-                    override fun onProtectAlternateFd(fd: Int): Boolean = protectSocket(fd, true)
+                    override fun onProtectAlternateFd(fd: Int): Boolean = onProtectClassifiedFd(fd, true) != 0
 
-                    private fun protectSocket(fd: Int, alternate: Boolean): Boolean {
-                        if (!sessionActive.get() || fd < 0) return false
+                    override fun onProtectClassifiedFd(fd: Int, alternate: Boolean): Int {
+                        if (!sessionActive.get() || fd < 0) return 0
                         var dupPfd: ParcelFileDescriptor? = null
                         return try {
                             // ParcelFileDescriptor.fromFd duplicates fd; closing dupPfd never closes Go's fd.
                             dupPfd = ParcelFileDescriptor.fromFd(fd)
                             protector.protectAndBindFd(sessionId, dupPfd, alternate)
+                                .takeIf { sessionActive.get() && it in 1..3 } ?: 0
                         } catch (_: Throwable) {
-                            false
+                            0
                         } finally {
                             runCatching { dupPfd?.close() }
                         }
@@ -292,6 +293,14 @@ abstract class CoreHostService : Service() {
                 activeSession?.takeIf { it.sessionId == sessionId && !it.stopped }
             } ?: return false
             return driver.wake(session.handle, CONTROL_TIMEOUT_MS).code == CoreNativeBridge.ERR_OK
+        }
+
+        override fun setPowerMode(sessionId: String?, modeFlags: Int): Boolean {
+            enforceSameUid()
+            val session = synchronized(stateLock) {
+                activeSession?.takeIf { it.sessionId == sessionId && !it.stopped }
+            } ?: return false
+            return driver.setPowerMode(session.handle, modeFlags) == CoreNativeBridge.ERR_OK
         }
 
         override fun stopSession(sessionId: String?): Boolean {

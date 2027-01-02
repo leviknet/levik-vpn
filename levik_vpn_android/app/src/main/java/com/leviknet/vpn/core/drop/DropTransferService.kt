@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -20,6 +21,7 @@ import com.leviknet.vpn.MainActivity
 import com.leviknet.vpn.R
 import com.leviknet.vpn.core.logger.AppLogger
 import com.leviknet.vpn.core.notification.AppIconArtwork
+import com.leviknet.vpn.data.AppIcon
 import com.leviknet.vpn.data.AppIconManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +40,18 @@ import kotlinx.coroutines.launch
 class DropTransferService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var foreground = false
+    private var cachedIcon: AppIcon? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        DropNotifications.ensureChannels(this)
+        cachedIcon = currentIcon()
+    }
+
+    private fun currentIcon(): AppIcon =
+        (application as? LevikVpnApplication)?.initializedContainer?.settings?.appIcon?.value
+            ?: cachedIcon
+            ?: AppIconManager(this).current().also { cachedIcon = it }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -49,11 +63,15 @@ class DropTransferService : Service() {
         }
         if (!foreground) {
             // The system wants the notification within seconds of the start.
-            if (!show(DropNotifications.progress(this, engine.snapshot.value.transfers.firstOrNull { it.held }))) {
+            val initial = engine.snapshot.value.transfers.firstOrNull { it.held }
+            if (!show(DropNotifications.progress(this, initial, ensureChannels = false, icon = currentIcon()))) {
                 stopSelf()
                 return START_NOT_STICKY
             }
             foreground = true
+            var lastNotifyAtMs = SystemClock.elapsedRealtime()
+            var lastPercent = dropProgressPercent(initial)
+            var lastStateKey = initial?.let { Triple(it.id, it.state, it.link) }
             scope.launch {
                 engine.snapshot.map { snapshot -> snapshot.transfers.firstOrNull { it.held } }
                     .distinctUntilChanged()
@@ -62,7 +80,26 @@ class DropTransferService : Service() {
                             stopForegroundCompat()
                             stopSelf()
                         } else {
-                            runCatching { NotificationManagerCompat.from(this@DropTransferService).notify(NOTIFICATION_ID, DropNotifications.progress(this@DropTransferService, transfer)) }
+                            val nowMs = SystemClock.elapsedRealtime()
+                            val nextPercent = dropProgressPercent(transfer)
+                            val nextStateKey = Triple(transfer.id, transfer.state, transfer.link)
+                            val stateChanged = nextStateKey != lastStateKey
+                            if (shouldNotifyDropProgress(nowMs, lastNotifyAtMs, lastPercent, nextPercent, stateChanged)) {
+                                lastNotifyAtMs = nowMs
+                                lastPercent = nextPercent
+                                lastStateKey = nextStateKey
+                                runCatching {
+                                    NotificationManagerCompat.from(this@DropTransferService).notify(
+                                        NOTIFICATION_ID,
+                                        DropNotifications.progress(
+                                            this@DropTransferService,
+                                            transfer,
+                                            ensureChannels = false,
+                                            icon = currentIcon(),
+                                        ),
+                                    )
+                                }
+                            }
                         }
                     }
             }
@@ -131,7 +168,7 @@ object DropNotifications {
     private const val PROGRESS_CHANNEL_ID = "levik_drop_progress"
     private const val NOTICE_ID_BASE = 5710
 
-    private fun ensureChannels(context: Context) {
+    internal fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, context.getString(R.string.drop_channel), NotificationManager.IMPORTANCE_HIGH).apply {
@@ -157,15 +194,20 @@ object DropNotifications {
     /** The app was opened from a LevikDrop notification: the profile shows the transfer. */
     const val ACTION_OPEN = "com.leviknet.vpn.action.OPEN_DROP"
 
-    fun progress(context: Context, transfer: DropTransferView?): Notification {
-        ensureChannels(context)
+    fun progress(
+        context: Context,
+        transfer: DropTransferView?,
+        ensureChannels: Boolean = true,
+        icon: AppIcon? = null,
+    ): Notification {
+        if (ensureChannels) ensureChannels(context)
         val title = when {
             transfer == null -> context.getString(R.string.drop_title)
             transfer.sender -> context.getString(R.string.drop_progress_sending, transfer.peerName)
             else -> context.getString(R.string.drop_progress_receiving, transfer.peerName)
         }
         val builder = NotificationCompat.Builder(context, PROGRESS_CHANNEL_ID)
-            .setSmallIcon(AppIconArtwork.smallIcon(context, AppIconManager(context).current()))
+            .setSmallIcon(AppIconArtwork.smallIcon(context, icon ?: AppIconManager(context).current()))
             .setContentTitle(title)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
@@ -234,3 +276,33 @@ object DropFormat {
     fun fileCount(context: Context, count: Int): String =
         context.resources.getQuantityString(R.plurals.drop_file_count, count, count)
 }
+
+internal fun dropProgressPercent(transfer: DropTransferView?): Int =
+    if (transfer != null && transfer.totalBytes > 0L) {
+        ((transfer.doneBytes * 100L) / transfer.totalBytes).toInt().coerceIn(0, 100)
+    } else {
+        -1
+    }
+
+internal fun shouldNotifyDropProgress(
+    nowMs: Long,
+    lastNotifyAtMs: Long,
+    previousPercent: Int,
+    nextPercent: Int,
+    stateChanged: Boolean,
+): Boolean {
+    if (stateChanged || lastNotifyAtMs == 0L) return true
+    val elapsedMs = (nowMs - lastNotifyAtMs).coerceAtLeast(0L)
+    if (elapsedMs >= DROP_PROGRESS_NOTIFY_INTERVAL_MS) return true
+    if (nextPercent == 100 && previousPercent != 100 && elapsedMs >= DROP_PROGRESS_COMPLETE_MIN_MS) return true
+    if (previousPercent >= 0 && nextPercent >= 0 &&
+        kotlin.math.abs(nextPercent - previousPercent) >= DROP_PROGRESS_MIN_PERCENT_DELTA &&
+        elapsedMs >= DROP_PROGRESS_FAST_MIN_MS
+    ) return true
+    return false
+}
+
+private const val DROP_PROGRESS_NOTIFY_INTERVAL_MS = 1_000L
+private const val DROP_PROGRESS_FAST_MIN_MS = 500L
+private const val DROP_PROGRESS_COMPLETE_MIN_MS = 250L
+private const val DROP_PROGRESS_MIN_PERCENT_DELTA = 2

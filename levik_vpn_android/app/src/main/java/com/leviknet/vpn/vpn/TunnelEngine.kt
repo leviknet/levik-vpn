@@ -182,6 +182,7 @@ data class TunnelEngineEnvironment(
     val listenerSocketProtector: ((Long) -> Boolean)? = null,
     /** Owned only by a real Tsubasa session. Probes and other transports receive no radio lease. */
     val tsubasaPath: ((suspend () -> Boolean) -> TsubasaSecondaryPath)? = null,
+    val tsubasaTransport: TsubasaTransport = TsubasaTransport.OTHER,
 )
 
 /** Opaque engine-owned result of prepare. It may contain a live native handshake/session token. */
@@ -313,6 +314,22 @@ interface TunnelEngineAdapter {
         owner: Long,
         prepared: PreparedTunnelEngineSession?,
     ): TsubasaSessionTelemetry? = null
+
+    /** Notifies an active session of power/screen/transport state so native keepalives and Turbo can adapt. */
+    fun onPowerStateChanged(
+        owner: Long,
+        prepared: PreparedTunnelEngineSession?,
+        interactive: Boolean,
+        deviceIdle: Boolean,
+        powerSave: Boolean,
+        primaryCellular: Boolean,
+    ) = Unit
+
+    /** Retires idle isolated helper processes when no longer needed (disconnect, pause, engine switch). */
+    fun retireIdleProcesses() = Unit
+
+    /** Returns true while this adapter currently has an active Turbo secondary path. */
+    fun hasActiveTurbo(): Boolean = false
 }
 
 interface NativeRouteProbe : AutoCloseable {

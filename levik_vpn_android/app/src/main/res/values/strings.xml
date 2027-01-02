@@ -555,9 +555,9 @@
     <string name="censorship_radar_desc">Anonymously monitor service availability (YouTube, Discord, Telegram) to help map blocks on leviknet.org.</string>
 
     <string name="connection_telemetry_title">Connection quality statistics</string>
-    <string name="connection_telemetry_desc">Anonymously report connection failures and drops. No IP addresses, websites or account data.</string>
+    <string name="connection_telemetry_desc">Anonymous connection diagnostics. Tsubasa reports speed and data volume by path and network.</string>
     <string name="connection_telemetry_notice_title">Help make connections more stable</string>
-    <string name="connection_telemetry_notice_body">Levik VPN can anonymously report when a connection fails or drops: the server, protocol, error code, network type and network operator. The server derives the operator from the request address and does not store the address. Websites you visit, traffic and account or device identifiers are never sent. You can change this at any time in Settings.</string>
+    <string name="connection_telemetry_notice_body">Levik VPN can send anonymous reports about connections and failures. Reports include the server, protocol, error code, network type and carrier. Tsubasa also reports the core version and status, speed and data volume by path, Wi-Fi and mobile network. The server derives the carrier from the request address and discards the address. Traffic contents, visited websites, account details and device identifiers are never sent. You can turn reporting off in Settings.</string>
     <string name="connection_telemetry_details">Learn more</string>
     <string name="connection_telemetry_accept">OK</string>
     <string name="connection_telemetry_allow">Allow</string>

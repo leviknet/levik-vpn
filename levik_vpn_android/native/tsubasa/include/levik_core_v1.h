@@ -88,6 +88,32 @@ int32_t levik_core_v1_prepare(
     char** out_err
 );
 
+/* Optional v1 extensions. Legacy callbacks return 1 for a successful bind.
+ * Classified callbacks return 1 (unknown), 2 (Wi-Fi) or 3 (mobile) only
+ * after a successful bind. All other results must reject the socket. */
+int32_t levik_core_v1_prepare_with_paths(
+    const char* config_json,
+    levik_core_protect_fd_fn protect_cb,
+    levik_core_protect_fd_fn alternate_cb,
+    void* protect_ctx,
+    levik_core_event_fn event_cb,
+    void* event_ctx,
+    uint64_t* out_handle,
+    char** out_json,
+    char** out_err
+);
+int32_t levik_core_v1_prepare_classified(
+    const char* config_json,
+    levik_core_protect_fd_fn protect_cb,
+    levik_core_protect_fd_fn alternate_cb,
+    void* protect_ctx,
+    levik_core_event_fn event_cb,
+    void* event_ctx,
+    uint64_t* out_handle,
+    char** out_json,
+    char** out_err
+);
+
 /*
  * Performs transport handshake over protected sockets, verifies required capabilities,
  * and opens the SOCKS5 accept loop. Bounded by timeout_ms (default 15000).
@@ -118,6 +144,21 @@ int32_t levik_core_v1_wake(
     uint64_t handle,
     int32_t timeout_ms,
     char** out_err
+);
+
+/* Optional Host API v1 power-mode hint flags for levik_core_v1_set_power_mode. */
+#define LEVIK_CORE_V1_POWER_INTERACTIVE   0u
+#define LEVIK_CORE_V1_POWER_SCREEN_OFF    1u
+#define LEVIK_CORE_V1_POWER_DOZE_OR_SAVER 2u
+#define LEVIK_CORE_V1_POWER_PRIMARY_CELL  4u
+
+/*
+ * Optional v1 extension: informs the active session of host power/radio state
+ * (bitmask of LEVIK_CORE_V1_POWER_* flags). Safe to call repeatedly; non-blocking.
+ */
+int32_t levik_core_v1_set_power_mode(
+    uint64_t handle,
+    uint32_t mode_flags
 );
 
 /* Idempotent bounded shutdown; closes listeners, relays, wire, and zeroes in-memory secrets. */

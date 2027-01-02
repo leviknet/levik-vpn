@@ -603,6 +603,7 @@ class DropEngine(
                 wake = presenceWake,
                 interactive = interactive,
                 waitForInteractive = wait == PRESENCE_SCREEN_OFF_MS,
+                minInteractiveDelayMs = if (wait == PRESENCE_SCREEN_OFF_MS) PRESENCE_MS else 0L,
             )
         }
     }

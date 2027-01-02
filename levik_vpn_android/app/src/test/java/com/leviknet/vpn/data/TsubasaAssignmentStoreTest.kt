@@ -242,4 +242,27 @@ class TsubasaAssignmentStoreTest {
         )
         assertNull(afterDeny)
     }
+
+    @Test
+    fun `revisionCache returns bound lastConfirmedRevision and invalidates cleanly`() {
+        val revisionCache = TsubasaAssignmentRevisionCache()
+        assertNull(revisionCache.get(ownerA, deviceA, subA))
+        revisionCache.recordAbsent(ownerA, deviceA, subA)
+        assertEquals(0L, revisionCache.get(ownerA, deviceA, subA))
+        assertNull(revisionCache.get(ownerB, deviceA, subA))
+
+        val stored = TsubasaAssignmentCache(
+            owner = ownerA,
+            deviceId = deviceA,
+            subscriptionId = subA,
+            lastConfirmedRevision = 42L,
+        )
+        revisionCache.record(stored)
+        assertEquals(42L, revisionCache.get(ownerA, deviceA, subA))
+        assertNull(revisionCache.get(ownerA, deviceB, subA))
+        assertNull(revisionCache.get(ownerA, deviceA, "other-sub"))
+
+        revisionCache.invalidate()
+        assertNull(revisionCache.get(ownerA, deviceA, subA))
+    }
 }

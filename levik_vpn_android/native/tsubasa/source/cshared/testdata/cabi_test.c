@@ -22,6 +22,7 @@ typedef int32_t (*prepare_fn)(
 typedef int32_t (*start_fn)(uint64_t handle, int32_t timeout_ms, char** out_json, char** out_err);
 typedef int32_t (*stats_fn)(uint64_t handle, char** out_json, char** out_err);
 typedef int32_t (*control_fn)(uint64_t handle, int32_t timeout_ms, char** out_err);
+typedef int32_t (*set_power_mode_fn)(uint64_t handle, uint32_t mode_flags);
 typedef void (*free_string_fn)(char* ptr);
 
 static int32_t allow_protect_cb(int32_t fd, void* ctx) {
@@ -85,6 +86,7 @@ int main(int argc, char** argv) {
     stats_fn stats = (stats_fn)must_sym(lib, "levik_core_v1_stats");
     control_fn net_changed = (control_fn)must_sym(lib, "levik_core_v1_network_changed");
     control_fn wake = (control_fn)must_sym(lib, "levik_core_v1_wake");
+    set_power_mode_fn set_power_mode = (set_power_mode_fn)must_sym(lib, "levik_core_v1_set_power_mode");
     control_fn stop = (control_fn)must_sym(lib, "levik_core_v1_stop");
     free_string_fn free_str = (free_string_fn)must_sym(lib, "levik_core_v1_free_string");
 
@@ -199,6 +201,26 @@ int main(int argc, char** argv) {
         fprintf(stderr, "wake failed: rc=%d before=%d after=%d err=%s\n",
                 rc, before_wake, allow_calls, out_err ? out_err : "(null)");
         return 14;
+    }
+
+    if (set_power_mode(0, LEVIK_CORE_V1_POWER_SCREEN_OFF) != LEVIK_CORE_ERR_INVALID_HANDLE) {
+        fprintf(stderr, "expected INVALID_HANDLE for handle 0 in set_power_mode\n");
+        return 17;
+    }
+    rc = set_power_mode(handle, LEVIK_CORE_V1_POWER_SCREEN_OFF | LEVIK_CORE_V1_POWER_PRIMARY_CELL);
+    if (rc != LEVIK_CORE_OK) {
+        fprintf(stderr, "set_power_mode(screen_off|primary_cell) failed: rc=%d\n", rc);
+        return 18;
+    }
+    rc = set_power_mode(handle, LEVIK_CORE_V1_POWER_DOZE_OR_SAVER);
+    if (rc != LEVIK_CORE_OK) {
+        fprintf(stderr, "set_power_mode(doze_or_saver) failed: rc=%d\n", rc);
+        return 19;
+    }
+    rc = set_power_mode(handle, LEVIK_CORE_V1_POWER_INTERACTIVE);
+    if (rc != LEVIK_CORE_OK) {
+        fprintf(stderr, "set_power_mode(interactive) failed: rc=%d\n", rc);
+        return 20;
     }
 
     rc = stop(handle, 3000, &out_err);

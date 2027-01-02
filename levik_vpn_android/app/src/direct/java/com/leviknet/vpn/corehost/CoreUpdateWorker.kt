@@ -43,7 +43,7 @@ class CoreUpdateWorker(
             if (fromHint) AndroidCoreUpdatePreferences(applicationContext).lastHintTriggerEpochMs = System.currentTimeMillis()
             val outcomes = controller.syncEnabledModulesInBackground(fromHint = fromHint)
             val retryable = outcomes.values.any { outcome ->
-                outcome.retryable()
+                outcome.retryable(fromHint = fromHint)
             }
             if (retryable && runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
@@ -76,7 +76,12 @@ class CoreUpdateWorker(
         internal fun hintDelayMs(last: Long, now: Long): Long =
             if (last > 0 && now - last in 0 until MIN_HINT_INTERVAL_MS) MIN_HINT_INTERVAL_MS - (now - last) else 0L
 
-        fun enqueuePeriodic(context: Context, rolloutBucket: Int, unmeteredOnly: Boolean) {
+        fun enqueuePeriodic(
+            context: Context,
+            rolloutBucket: Int,
+            unmeteredOnly: Boolean,
+            replaceExisting: Boolean = false,
+        ) {
             if (!LevikVpnApplication.isMainProcess(context)) return
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(if (unmeteredOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
@@ -90,7 +95,7 @@ class CoreUpdateWorker(
                 .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 PERIODIC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.UPDATE,
+                if (replaceExisting) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP,
                 request,
             )
         }
@@ -132,6 +137,6 @@ class CoreUpdateWorker(
     }
 }
 
-internal fun CoreSyncOutcome.retryable(): Boolean =
-    this == CoreSyncOutcome.SkippedNetworkPolicy || this is CoreSyncOutcome.StagedProbeDeferred ||
+internal fun CoreSyncOutcome.retryable(fromHint: Boolean = true): Boolean =
+    (fromHint && this == CoreSyncOutcome.SkippedNetworkPolicy) ||
         this is CoreSyncOutcome.Failed && reason.endsWith("_fetch_failed")

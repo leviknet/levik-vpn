@@ -16,7 +16,7 @@ type ProtectFunc func(fd int32) bool
 var ErrProtectFailed = errors.New("outbound socket protectAndBind failed")
 
 func makeSocketControl(
-	protect ProtectFunc,
+	wire *wireCounters, transit bool, protect ClassifiedProtectFunc,
 	failures *atomic.Uint64,
 	stopping *atomic.Bool,
 	onDialed func(address string),
@@ -44,7 +44,11 @@ func makeSocketControl(
 				ok = false
 				return
 			}
-			ok = protect(int32(fd))
+			network := protect(int32(fd))
+			ok = network >= OtherNetwork && network <= MobileNetwork
+			if ok {
+				wire.attach(c, transit, network)
+			}
 		})
 		if ctrlErr != nil {
 			recordFail()

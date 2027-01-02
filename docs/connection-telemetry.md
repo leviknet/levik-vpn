@@ -167,6 +167,35 @@ every platform.
   example `handshake` / `reality_auth` or `auth_failed`. macOS restarts the
   same server after a failure; it does not fail over automatically.
 
+### Android Direct Tsubasa Turbo
+
+With connection diagnostics enabled, a Tsubasa session can include a
+`tsubasa.turboMetrics` snapshot. It contains cumulative counters for this
+run of the core. Use the latest snapshot, never the sum of snapshots.
+
+- `directUp/Down` and `transitUp/Down` count outer UDP payloads on the
+  direct path to A and the path through B. Each direction includes transport
+  overhead and excludes IP and UDP headers. Local loopback is excluded.
+- `wifiUp/Down`, `mobileUp/Down` and `otherUp/Down` partition those same
+  bytes by the network selected when the OS bound each socket. Unknown
+  bindings count as other. `mobileTransitUp/Down` is the part of mobile
+  traffic carried through B. Carrier billing may count additional bytes.
+- `beforeBps` and `afterBps` measure combined application upload and
+  download in bits per second. The latest valid comparison covers 1–3
+  seconds on A and the first five seconds of sustained load with a
+  contributing B. The change is `100 × (afterBps / beforeBps − 1)`.
+  Short, stalled or interrupted observations can leave `comparisons`
+  at zero and the two rates absent. A change in application demand can
+  change this result. The phone generates no extra speed-test traffic.
+- `pathFailures` and `pathError` track failed path changes, including
+  transient failures followed by successful recovery. The last error is
+  a fixed category. No exception text, interface names or endpoints enter
+  these metrics.
+
+State changes and failures can trigger an early checkpoint. During sustained
+traffic, another 256 KiB via B can refresh a snapshot after 30 seconds.
+The app coalesces updates and uses the existing consent and queue controls.
+
 ### Android allowlist diagnostics
 
 With connection statistics enabled, a fresh detector scan can record only

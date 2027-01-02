@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.leviknet.vpn.R
 import com.leviknet.vpn.ui.theme.levikLayout
 import com.leviknet.vpn.vpn.*
+import kotlinx.coroutines.flow.StateFlow
 import java.util.Date
 import java.util.Locale
 
@@ -54,6 +56,7 @@ internal fun ConnectionOverview(
     onStats: () -> Unit,
     notices: @Composable ColumnScope.() -> Unit = {},
     details: @Composable ColumnScope.() -> Unit = {},
+    trafficMetrics: StateFlow<VpnTrafficMetrics>? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val vpn = state.vpn
@@ -92,7 +95,7 @@ internal fun ConnectionOverview(
         }
         val controls: @Composable () -> Unit = {
             Spacer(Modifier.height(layout.gap))
-            ConnectionStatus(state, Modifier.padding(horizontal = layout.inset))
+            ConnectionStatus(state, trafficMetrics, Modifier.padding(horizontal = layout.inset))
             ConnectionDial(
                 state = vpn.state,
                 onClick = toggle,
@@ -139,7 +142,7 @@ internal fun ConnectionOverview(
             ) {
                 RouteOverview(state, onServers, onMode)
                 if (vpn.state != VpnConnectionState.ERROR && vpn.state != VpnConnectionState.LOCKDOWN) {
-                    SpeedOverview(state, onStats, Modifier.padding(top = layout.gap))
+                    SpeedOverview(state, trafficMetrics, onStats, Modifier.padding(top = layout.gap))
                 }
                 details()
             }
@@ -170,7 +173,11 @@ internal fun ConnectionOverview(
 }
 
 @Composable
-private fun ConnectionStatus(state: AppUiState, modifier: Modifier) {
+private fun ConnectionStatus(
+    state: AppUiState,
+    trafficMetrics: StateFlow<VpnTrafficMetrics>?,
+    modifier: Modifier,
+) {
     val vpn = state.vpn
     val check = if (vpn.state == VpnConnectionState.RECONNECTING && vpn.internetCheck == InternetCheck.OFFLINE) {
         InternetCheck.OFFLINE
@@ -194,28 +201,6 @@ private fun ConnectionStatus(state: AppUiState, modifier: Modifier) {
         else -> R.string.ui_off
     }
     val duration = connected && check?.title == null && progress == null
-    val caption = when {
-        progress != null -> stringResource(R.string.external_pool_checking_hint)
-        connected && !vpn.mainSelectionCertain -> stringResource(
-            if (vpn.hotSwitch?.phase == HotSwitchPhase.PREPARING) R.string.hot_switch_preparing_unknown_desc
-            else R.string.hot_switch_uncertain_desc,
-        )
-        check == InternetCheck.OFFLINE -> stringResource(R.string.internet_network_hint)
-        check?.title != null -> stringResource(R.string.internet_still_on)
-        duration -> vpn.connectedDurationSeconds.coerceAtLeast(0L).let {
-            String.format(Locale.ROOT, "%02d:%02d:%02d", it / 3600, it / 60 % 60, it % 60)
-        }
-        vpn.state == VpnConnectionState.PAUSED -> {
-            vpn.pausedAtHome?.let { stringResource(R.string.home_sleep_desc, it) } ?: run {
-                val until = System.currentTimeMillis() + vpn.pausedRemainingSeconds * 1_000L
-                stringResource(R.string.ui_resumes_at, DateFormat.getTimeFormat(LocalContext.current).format(Date(until)))
-            }
-        }
-        vpn.state == VpnConnectionState.STOPPING -> stringResource(R.string.status_stopping_desc)
-        failed -> null
-        state.refreshing || vpn.state != VpnConnectionState.DISCONNECTED -> stringResource(R.string.ui_wait)
-        else -> stringResource(R.string.ui_direct)
-    }
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -234,16 +219,62 @@ private fun ConnectionStatus(state: AppUiState, modifier: Modifier) {
                 textAlign = TextAlign.Center,
             )
         }
-        if (caption != null) {
-            Text(
-                caption, Modifier.padding(top = 5.dp), color = colors.onSurfaceVariant,
-                style = if (duration) MaterialTheme.typography.titleMedium.copy(
-                    fontFeatureSettings = "tnum", letterSpacing = 1.4.sp,
-                ) else MaterialTheme.typography.bodyLarge,
-                textAlign = TextAlign.Center,
-            )
-        }
+        ConnectionStatusCaption(
+            state = state,
+            trafficMetrics = trafficMetrics,
+            duration = duration,
+            failed = failed,
+            check = check,
+        )
         if (progress != null) ExternalPoolCheck(progress)
+    }
+}
+
+@Composable
+private fun ConnectionStatusCaption(
+    state: AppUiState,
+    trafficMetrics: StateFlow<VpnTrafficMetrics>?,
+    duration: Boolean,
+    failed: Boolean,
+    check: InternetCheck?,
+) {
+    val vpn = state.vpn
+    val progress = vpn.externalPoolProgress
+    val connected = vpn.state == VpnConnectionState.CONNECTED
+    val caption = when {
+        progress != null -> stringResource(R.string.external_pool_checking_hint)
+        connected && !vpn.mainSelectionCertain -> stringResource(
+            if (vpn.hotSwitch?.phase == HotSwitchPhase.PREPARING) R.string.hot_switch_preparing_unknown_desc
+            else R.string.hot_switch_uncertain_desc,
+        )
+        check == InternetCheck.OFFLINE -> stringResource(R.string.internet_network_hint)
+        check?.title != null -> stringResource(R.string.internet_still_on)
+        duration -> {
+            val seconds = (trafficMetrics?.collectAsStateWithLifecycle()?.value?.connectedDurationSeconds
+                ?: vpn.connectedDurationSeconds).coerceAtLeast(0L)
+            String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        }
+        vpn.state == VpnConnectionState.PAUSED -> {
+            vpn.pausedAtHome?.let { stringResource(R.string.home_sleep_desc, it) } ?: run {
+                val remaining = trafficMetrics?.collectAsStateWithLifecycle()?.value?.pausedRemainingSeconds
+                    ?: vpn.pausedRemainingSeconds
+                val until = System.currentTimeMillis() + remaining * 1_000L
+                stringResource(R.string.ui_resumes_at, DateFormat.getTimeFormat(LocalContext.current).format(Date(until)))
+            }
+        }
+        vpn.state == VpnConnectionState.STOPPING -> stringResource(R.string.status_stopping_desc)
+        failed -> null
+        state.refreshing || vpn.state != VpnConnectionState.DISCONNECTED -> stringResource(R.string.ui_wait)
+        else -> stringResource(R.string.ui_direct)
+    }
+    if (caption != null) {
+        Text(
+            caption, Modifier.padding(top = 5.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = if (duration) MaterialTheme.typography.titleMedium.copy(
+                fontFeatureSettings = "tnum", letterSpacing = 1.4.sp,
+            ) else MaterialTheme.typography.bodyLarge,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -343,24 +374,36 @@ private fun RouteOverview(state: AppUiState, onServers: () -> Unit, onMode: () -
 }
 
 @Composable
-private fun SpeedOverview(state: AppUiState, onStats: () -> Unit, modifier: Modifier) {
+private fun SpeedOverview(
+    state: AppUiState,
+    trafficMetrics: StateFlow<VpnTrafficMetrics>?,
+    onStats: () -> Unit,
+    modifier: Modifier,
+) {
     val vpn = state.vpn
     val scale = LocalDensity.current.fontScale
     val connected = vpn.state == VpnConnectionState.CONNECTED
+    val metrics = if (connected && trafficMetrics != null) {
+        trafficMetrics.collectAsStateWithLifecycle().value
+    } else null
+    val liveSpeedHistory = metrics?.liveSpeedHistory ?: state.liveSpeedHistory
+    val connectedDurationSeconds = metrics?.connectedDurationSeconds ?: vpn.connectedDurationSeconds
+    val downloadBytesPerSecond = metrics?.downloadBytesPerSecond ?: vpn.downloadBytesPerSecond
+    val uploadBytesPerSecond = metrics?.uploadBytesPerSecond ?: vpn.uploadBytesPerSecond
     val colors = MaterialTheme.colorScheme
     val locale = LocalConfiguration.current.locales[0]
-    val samples = remember(state.liveSpeedHistory, vpn.connectedDurationSeconds, vpn.downloadBytesPerSecond, vpn.uploadBytesPerSecond) {
-        speedWindow(state.liveSpeedHistory, vpn.connectedDurationSeconds,
-            SpeedSample(vpn.downloadBytesPerSecond, vpn.uploadBytesPerSecond)).takeLast(28)
+    val samples = remember(liveSpeedHistory, connectedDurationSeconds, downloadBytesPerSecond, uploadBytesPerSecond) {
+        speedWindow(liveSpeedHistory, connectedDurationSeconds,
+            SpeedSample(downloadBytesPerSecond, uploadBytesPerSecond)).takeLast(28)
     }
     BoxWithConstraints(modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable(role = Role.Button, onClick = onStats)) {
         val stack = maxWidth < 244.dp * scale
         val showChart = !stack && maxWidth >= 356.dp * scale && connected && samples.size > 1
-        val mbps = !connected || maxOf(vpn.downloadBytesPerSecond, vpn.uploadBytesPerSecond) >= 125_000L
+        val mbps = !connected || maxOf(downloadBytesPerSecond, uploadBytesPerSecond) >= 125_000L
         val unit = stringResource(if (mbps) R.string.rate_unit_mbps else R.string.rate_unit_kbps)
         val metric: @Composable (Boolean, Modifier) -> Unit = { download, itemModifier ->
             val accent = if (download) colors.primary else colors.tertiary
-            val speed = if (download) vpn.downloadBytesPerSecond else vpn.uploadBytesPerSecond
+            val speed = if (download) downloadBytesPerSecond else uploadBytesPerSecond
             val rate = if (!connected) "—" else String.format(locale, "%.1f", speed * 8.0 / if (mbps) 1_000_000 else 1000)
             Row(itemModifier.padding(horizontal = 9.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,

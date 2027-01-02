@@ -183,8 +183,11 @@ class LevikVpnService : VpnService() {
     private var transitionWakeLock: PowerManager.WakeLock? = null
     private var transitionWakeLockRefs = 0
     private val autoHealingWake = Channel<Unit>(Channel.CONFLATED)
+    private val sharingHostWake = Channel<Unit>(Channel.CONFLATED)
+    private val sharingGuestWake = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var lastRxProgressAtMs = 0L
     @Volatile private var totalRxBytesForPassiveHealth = 0L
+    @Volatile private var totalTxBytesForPassiveHealth = 0L
     @Volatile private var lastFreezeSuspectedAtMs = 0L
     @Volatile private var reconnectJob: Job? = null
     private var statsJob: Job? = null
@@ -250,12 +253,6 @@ class LevikVpnService : VpnService() {
     @Volatile
     private var nextAttemptCause = AttemptCause.INITIAL
     private val telemetryNetworks = ConcurrentHashMap.newKeySet<Network>()
-    private val idleReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            val idle = getSystemService(PowerManager::class.java)?.isDeviceIdleMode ?: return
-            telemetry.record { it.power(if (idle) PowerState.DOZE_ON else PowerState.DOZE_OFF) }
-        }
-    }
     private val pauseResumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != ACTION_PAUSE_RESUME_ALARM) return
@@ -339,6 +336,18 @@ class LevikVpnService : VpnService() {
         }
     }
 
+    // The protector is bound to this exact physical network for the lifetime of the engine.
+    private fun tsubasaTransport(network: Network, server: TunnelServer): TsubasaTransport {
+        if (server.engine != TunnelEngineKind.LEVIK_TSUBASA) return TsubasaTransport.OTHER
+        val caps = getSystemService(ConnectivityManager::class.java).getNetworkCapabilities(network)
+            ?: return TsubasaTransport.OTHER
+        return TsubasaTransport.physical(
+            wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            mobile = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+            vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+        )
+    }
+
     private fun turboPathFactory(
         network: Network,
         server: TunnelServer,
@@ -370,6 +379,9 @@ class LevikVpnService : VpnService() {
                 },
                 rebind = rebind,
                 onDisableFailed = { onTunnelEngineTerminalFailure("tsubasa_network_changed", engineAttempt) },
+                powerSave = container.powerState.powerSave,
+                deviceIdle = container.powerState.deviceIdle,
+                interactive = container.powerState.interactive,
             )
         }
     }
@@ -491,15 +503,29 @@ class LevikVpnService : VpnService() {
 
     private fun startHostSharingMonitor(host: SharingHostSession) {
         sharingMonitorJob?.cancel()
+        sharingHostWake.tryReceive()
         val deadline = sharingHostDeadlineMs
         sharingMonitorJob = serviceScope.launch {
             while (sharingHost === host && isActive) {
-                delay(1_000)
-                if (SystemClock.elapsedRealtime() >= deadline || host.invitation.host !in SharingNetworks.localAddresses()) {
+                val now = SystemClock.elapsedRealtime()
+                val remainingMs = (deadline - now).coerceAtLeast(0L)
+                if (remainingMs == 0L || host.invitation.host !in SharingNetworks.localAddresses()) {
                     handleSharingCommand(SharingController.STOP_HOST, null)
                     SharingStateStore.update { it.copy(error = getString(R.string.sharing_host_ended)) }
                     return@launch
                 }
+                val screenOff = !container.powerState.interactive.value
+                val checkInterval = if (screenOff) SHARING_HOST_SCREEN_OFF_CHECK_INTERVAL_MS else SHARING_HOST_CHECK_INTERVAL_MS
+                val waitMs = minOf(remainingMs, checkInterval)
+                awaitDelayOrWake(
+                    timeoutMs = waitMs,
+                    wake = sharingHostWake,
+                    interactive = container.powerState.interactive,
+                    waitForInteractive = screenOff && waitMs > SHARING_HOST_CHECK_INTERVAL_MS,
+                    minInteractiveDelayMs = if (screenOff && waitMs > SHARING_HOST_CHECK_INTERVAL_MS) {
+                        minOf(remainingMs, SHARING_HOST_CHECK_INTERVAL_MS)
+                    } else 0L,
+                )
             }
         }
     }
@@ -591,7 +617,10 @@ class LevikVpnService : VpnService() {
 
     private fun startGuestMonitor(invite: SharingInvitation) {
         sharingMonitorJob?.cancel()
+        sharingGuestWake.tryReceive()
         sharingMonitorJob = serviceScope.launch {
+            var lastNotifiedState: VpnConnectionState? = null
+            var steadyConnectedRounds = 0
             while (sharingGuest === invite && isActive) {
                 val expired = SystemClock.elapsedRealtime() >= sharingGuestDeadlineMs
                 val network = if (expired) null else guestWifiNetwork(invite.host)
@@ -607,15 +636,30 @@ class LevikVpnService : VpnService() {
                 }
                 val connected = !expired && coreRunning && guestProbe()
                 if (sharingGuest !== invite) return@launch
+                steadyConnectedRounds = if (connected) (steadyConnectedRounds + 1).coerceAtMost(10) else 0
                 SharingStateStore.update { it.copy(guest = it.guest?.copy(connected = connected), error = when {
                     expired -> getString(R.string.sharing_guest_expired)
                     connected -> null
                     else -> getString(R.string.sharing_guest_waiting_protected)
                 }) }
-                VpnStateStore.update(coreOwner) { it.copy(state = if (connected) VpnConnectionState.CONNECTED else VpnConnectionState.LOCKDOWN, serverName = invite.name) }
-                showForeground(if (connected) VpnConnectionState.CONNECTED else VpnConnectionState.LOCKDOWN, invite.name)
+                val nextState = if (connected) VpnConnectionState.CONNECTED else VpnConnectionState.LOCKDOWN
+                VpnStateStore.update(coreOwner) { it.copy(state = nextState, serverName = invite.name) }
+                if (nextState != lastNotifiedState) {
+                    lastNotifiedState = nextState
+                    showForeground(nextState, invite.name)
+                }
                 if (expired) return@launch
-                delay(5_000)
+                val interactive = container.powerState.interactive.value
+                val waitMs = sharingGuestProbeIntervalMs(connected, steadyConnectedRounds, interactive)
+                val screenOffSteady = connected && steadyConnectedRounds >= 2 && !interactive
+                val interactiveWaitMs = sharingGuestProbeIntervalMs(connected, steadyConnectedRounds, interactive = true)
+                awaitDelayOrWake(
+                    timeoutMs = waitMs,
+                    wake = sharingGuestWake,
+                    interactive = container.powerState.interactive,
+                    waitForInteractive = screenOffSteady,
+                    minInteractiveDelayMs = if (screenOffSteady) interactiveWaitMs else 0L,
+                )
             }
         }
     }
@@ -637,12 +681,6 @@ class LevikVpnService : VpnService() {
         VpnStateStore.claim(coreOwner)
         ServerPinger.registerSocketProtector(coreOwner, ::protectPingSocket, ::protectPingDatagramSocket)
         createNotificationChannel()
-        ContextCompat.registerReceiver(
-            this,
-            idleReceiver,
-            IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
         ContextCompat.registerReceiver(
             this,
             pauseResumeReceiver,
@@ -670,30 +708,87 @@ class LevikVpnService : VpnService() {
         deviceWakeObserverJob?.cancel()
         deviceWakeObserverJob = serviceScope.launch(Dispatchers.IO) {
             val wakeEvents = Channel<Unit>(Channel.CONFLATED)
+            val pendingDozeExit = AtomicBoolean(false)
+            val pendingScreenOffMs = AtomicLong(0L)
+            val screenOffSinceMs = AtomicLong(
+                if (container.powerState.interactive.value) 0L else SystemClock.elapsedRealtime(),
+            )
             coroutineScope {
                 val screenJob = launch {
                     container.powerState.interactive.drop(1).collect { interactive ->
-                        if (interactive) wakeEvents.trySend(Unit)
+                        notifyCurrentEnginePowerState()
+                        if (!interactive) {
+                            screenOffSinceMs.set(SystemClock.elapsedRealtime())
+                        } else {
+                            val offAt = screenOffSinceMs.getAndSet(0L)
+                            val offDurationMs = if (offAt > 0L) {
+                                (SystemClock.elapsedRealtime() - offAt).coerceAtLeast(0L)
+                            } else 0L
+                            pendingScreenOffMs.updateAndGet { maxOf(it, offDurationMs) }
+                            wakeEvents.trySend(Unit)
+                        }
                     }
                 }
                 val dozeJob = launch {
                     container.powerState.deviceIdle.drop(1).collect { idle ->
-                        if (!idle) wakeEvents.trySend(Unit)
+                        telemetry.record { it.power(if (idle) PowerState.DOZE_ON else PowerState.DOZE_OFF) }
+                        notifyCurrentEnginePowerState()
+                        if (!idle) {
+                            pendingDozeExit.set(true)
+                            wakeEvents.trySend(Unit)
+                        }
+                    }
+                }
+                val powerSaveJob = launch {
+                    container.powerState.powerSave.drop(1).collect {
+                        notifyCurrentEnginePowerState()
                     }
                 }
                 try {
                     for (ignored in wakeEvents) {
+                        val dozeExit = pendingDozeExit.getAndSet(false)
+                        val offDurationMs = pendingScreenOffMs.getAndSet(0L)
                         if (destroyed.get() || sharingGuest != null) continue
                         recoverLostNetwork(waking = true)
                         if (!coreRunning || currentNetwork == null || networkChanges.isExecuting()) continue
-                        runCatching { currentEngine?.onDeviceWake(coreOwner, currentPreparedSession) }
-                        smartAutoNativeProbes.forEach { probe -> runCatching { probe.onDeviceWake() } }
+                        if (shouldTriggerEngineDeviceWake(dozeExit, offDurationMs)) {
+                            runCatching { currentEngine?.onDeviceWake(coreOwner, currentPreparedSession) }
+                            smartAutoNativeProbes.forEach { probe -> runCatching { probe.onDeviceWake() } }
+                        }
                     }
                 } finally {
                     screenJob.cancel()
                     dozeJob.cancel()
+                    powerSaveJob.cancel()
                     wakeEvents.close()
                 }
+            }
+        }
+    }
+
+    private fun notifyCurrentEnginePowerState(
+        engine: TunnelEngineAdapter? = currentEngine,
+        prepared: PreparedTunnelEngineSession? = currentPreparedSession,
+        network: Network? = currentNetwork,
+    ) {
+        if (!coreRunning || engine == null || prepared == null || destroyed.get()) return
+        val primaryCellular = network != null && networkMonitor.isCellular(network)
+        runCatching {
+            engine.onPowerStateChanged(
+                owner = coreOwner,
+                prepared = prepared,
+                interactive = container.powerState.interactive.value,
+                deviceIdle = container.powerState.deviceIdle.value,
+                powerSave = container.powerState.powerSave.value,
+                primaryCellular = primaryCellular,
+            )
+        }
+    }
+
+    private fun retireIdleEngineProcesses(except: TunnelEngineKind? = null) {
+        container.tunnelEngineRegistry.supportedProfileEngines.forEach { kind ->
+            if (kind != except) {
+                runCatching { container.tunnelEngineRegistry.require(kind).retireIdleProcesses() }
             }
         }
     }
@@ -788,10 +883,17 @@ class LevikVpnService : VpnService() {
                 clearSharing()
                 retireHotSwitch()
                 val endBy = EndBy.entries.firstOrNull { it.wire == intent?.getStringExtra(EXTRA_END_BY) }
-                if (endBy == null) {
-                    telemetry.finish(EndBy.USER, "user")
-                } else {
-                    telemetry.finish(endBy, intent?.getStringExtra(EXTRA_END_CODE)?.let(::safeTelemetryCode))
+                val finalEndBy = endBy ?: EndBy.USER
+                val finalEndCode = if (endBy == null) "user" else intent?.getStringExtra(EXTRA_END_CODE)?.let(::safeTelemetryCode)
+                val finalTsubasaEngine = currentEngine?.takeIf {
+                    !serviceCommands.isStopping &&
+                        it.kind == TunnelEngineKind.LEVIK_TSUBASA &&
+                        coreRunning &&
+                        telemetry.active
+                }
+                val finalTsubasaPrepared = currentPreparedSession.takeIf { finalTsubasaEngine != null }
+                if (finalTsubasaEngine == null && !serviceCommands.isStopping) {
+                    telemetry.finish(finalEndBy, finalEndCode)
                 }
                 automaticRollbackServerId = null
                 automaticTargetServerId = null
@@ -819,6 +921,15 @@ class LevikVpnService : VpnService() {
                 cancelPauseResumeAlarm()
                 container.settings.setPausedUntilMs(0L)
                 serviceCommands.enqueueStop(STOP_STUCK_AFTER_MS, ::abandonStuckStop) {
+                    if (finalTsubasaEngine != null && telemetry.active) {
+                        try {
+                            withTimeoutOrNull(FINAL_TSUBASA_SAMPLE_TIMEOUT_MS) {
+                                recordTsubasaTelemetry(finalTsubasaEngine, finalTsubasaPrepared)
+                            }
+                        } finally {
+                            telemetry.finish(finalEndBy, finalEndCode)
+                        }
+                    }
                     stopConnection(stopService = true, stopStartId = startId)
                 }
             }
@@ -868,7 +979,8 @@ class LevikVpnService : VpnService() {
                 serviceRouteRuntime?.close()
                 serviceRouteRuntime = null
                 if (pauseJob != null) telemetry.record { it.unpause() }
-                beginOrContinueTelemetry(SessionTrigger.USER, AttemptCause.SERVER_SWITCH)
+                val deferTelemetry = serviceCommands.isStopping
+                if (!deferTelemetry) beginOrContinueTelemetry(SessionTrigger.USER, AttemptCause.SERVER_SWITCH)
                 pauseJob?.cancel()
                 pauseJob = null
                 cancelPauseResumeAlarm()
@@ -891,7 +1003,13 @@ class LevikVpnService : VpnService() {
                 connectionJob?.cancel()
                 connectionJob = serviceScope.launch {
                     stopConnection(stopService = false)
-                    connect(required, userSelected = action == ACTION_SWITCH_SERVER && newServerId != null)
+                    connect(
+                        required = required,
+                        userSelected = action == ACTION_SWITCH_SERVER && newServerId != null,
+                        onStartTelemetry = if (deferTelemetry) {
+                            { beginOrContinueTelemetry(SessionTrigger.USER, AttemptCause.SERVER_SWITCH) }
+                        } else null,
+                    )
                 }
             }
             else -> {
@@ -921,15 +1039,22 @@ class LevikVpnService : VpnService() {
                     return START_STICKY
                 }
                 smartLadder.reset()
+                val trigger = sessionTrigger(intent)
+                val deferTelemetry = serviceCommands.isStopping && !(wasPaused && telemetry.active)
                 if (wasPaused && telemetry.active) {
                     telemetry.record { it.unpause() }
                     nextAttemptCause = AttemptCause.RESUME
-                } else {
-                    beginOrContinueTelemetry(sessionTrigger(intent), AttemptCause.RECONNECT)
+                } else if (!deferTelemetry) {
+                    beginOrContinueTelemetry(trigger, AttemptCause.RECONNECT)
                 }
                 showForeground(VpnConnectionState.CONNECTING, null)
                 connectionJob = serviceScope.launch {
-                    connect(userSelected = sessionTrigger(intent) == SessionTrigger.USER)
+                    connect(
+                        userSelected = trigger == SessionTrigger.USER,
+                        onStartTelemetry = if (deferTelemetry) {
+                            { beginOrContinueTelemetry(trigger, AttemptCause.RECONNECT) }
+                        } else null,
+                    )
                 }
             }
         }
@@ -988,7 +1113,6 @@ class LevikVpnService : VpnService() {
         container.repository.serviceRoutesStopped()
         AppLogger.i(LOG_TAG, "LevikVpnService onDestroy")
         telemetry.finish(EndBy.SYSTEM, null)
-        runCatching { unregisterReceiver(idleReceiver) }
         runCatching { unregisterReceiver(pauseResumeReceiver) }
         cancelPauseResumeAlarm()
         releaseAllWakeLocks()
@@ -1020,6 +1144,7 @@ class LevikVpnService : VpnService() {
         container.nativeCleanupScope.launch {
             try {
                 releaseNative(cleanup)
+                retireIdleEngineProcesses()
             } finally {
                 container.tunnelEngineRegistry.retireOwner(coreOwner)
             }
@@ -1184,12 +1309,17 @@ class LevikVpnService : VpnService() {
         } finally { VpnStateStore.update(coreOwner) { it.copy(externalPoolProgress = null) } }
     }
 
-    private suspend fun connect(required: RequiredConnectionTarget? = null, userSelected: Boolean = false) {
+    private suspend fun connect(
+        required: RequiredConnectionTarget? = null,
+        userSelected: Boolean = false,
+        onStartTelemetry: (() -> Unit)? = null,
+    ) {
         // A quick OFF/ON must wait for the old core and TUN to finish closing. The stop job
         // belongs to the service, so cancelling this connection cannot cancel that cleanup.
         serviceCommands.awaitPendingStop()
         coroutineContext.ensureActive()
         if (serviceCommands.connectionGeneration == null) return
+        onStartTelemetry?.invoke()
         connectAfterStop(required, userSelected)
     }
 
@@ -1645,6 +1775,7 @@ class LevikVpnService : VpnService() {
                     network = network,
                     protector = fileDescriptorProtector(network, selected),
                     tsubasaPath = turboPathFactory(network, selected, engineAttempt),
+                    tsubasaTransport = tsubasaTransport(network, selected),
                     dnsServer = bootstrapDnsServer,
                     unboundSocketProtector = { fd -> protectUnboundTunnelSocket(fd, ::protect) },
                     terminalFailureHandler = { code -> onTunnelEngineTerminalFailure(code, engineAttempt) },
@@ -1710,6 +1841,8 @@ class LevikVpnService : VpnService() {
                 coreBoundNetwork = network
                 coreRunning = true
             }
+            notifyCurrentEnginePowerState(engine, prepared, network)
+            retireIdleEngineProcesses(except = engine.kind)
             sharingHost?.let { sharingTrafficControl = SharingTrafficControl(it.controlPath) }
             startHotSwitchOwner(network, generation)
             if (routes != null) {
@@ -2021,6 +2154,7 @@ class LevikVpnService : VpnService() {
         if (!preserveNetworkMonitoring) networkMonitor.stop(releaseCellular = false)
         stopCoreAndTun()
         if (stopService) {
+            retireIdleEngineProcesses()
             handoverServer = null
             runCatching { handoverTun.getAndSet(null)?.close() }
         }
@@ -2480,6 +2614,14 @@ class LevikVpnService : VpnService() {
                     serviceRouteRuntime?.automaticMainHealth(healthy)
                 }
             },
+            sharedControl = hotSwitchControl,
+            uidTrafficBytes = {
+                val uid = Process.myUid()
+                supportedUidTrafficTotalOrNull(
+                    rx = TrafficStats.getUidRxBytes(uid),
+                    tx = TrafficStats.getUidTxBytes(uid),
+                )
+            },
             install = install@ { candidate, _, canSwitch ->
                 val source = config.originals.firstOrNull { it.id == candidate.id }
                 val previous = currentServer
@@ -2718,6 +2860,7 @@ class LevikVpnService : VpnService() {
                     wake = allowlistProbeWake,
                     interactive = container.powerState.interactive,
                     waitForInteractive = screenOffSteady,
+                    minInteractiveDelayMs = if (screenOffSteady) waitMs else 0L,
                 )
             }
         }
@@ -2961,7 +3104,12 @@ class LevikVpnService : VpnService() {
     }
 
     private fun onNetworkAvailable(network: Network) {
-        if (destroyed.get() || sharingGuest != null) return
+        if (destroyed.get()) return
+        if (sharingHost != null) sharingHostWake.trySend(Unit)
+        if (sharingGuest != null) {
+            sharingGuestWake.trySend(Unit)
+            return
+        }
         // Capability updates repeat this callback; only a newly usable network is an event.
         if (telemetryNetworks.add(network)) {
             val type = telemetryNetworkType(networkMonitor.reportedCapabilities(network))
@@ -2971,7 +3119,12 @@ class LevikVpnService : VpnService() {
     }
 
     private fun onNetworkLost(network: Network) {
-        if (destroyed.get() || sharingGuest != null) return
+        if (destroyed.get()) return
+        if (sharingHost != null) sharingHostWake.trySend(Unit)
+        if (sharingGuest != null) {
+            sharingGuestWake.trySend(Unit)
+            return
+        }
         if (telemetryNetworks.remove(network)) {
             telemetry.record { it.network(NetworkType.UNKNOWN, NetworkState.LOST) }
         }
@@ -3190,6 +3343,7 @@ class LevikVpnService : VpnService() {
                             currentEngine?.onNetworkChanged(coreOwner, currentPreparedSession) == true
                         }.getOrDefault(false)
                         if (notified) {
+                            notifyCurrentEnginePowerState(currentEngine, currentPreparedSession, replacement)
                             tunnelHealthPolicy.onUnderlyingNetworkChanged(SystemClock.elapsedRealtime())
                             telemetry.record { it.network(networkType(replacement), NetworkState.CHANGED) }
                             return@withLock
@@ -3585,6 +3739,7 @@ class LevikVpnService : VpnService() {
                             network = network,
                             protector = fileDescriptorProtector(network, server),
                             tsubasaPath = turboPathFactory(network, server, engineAttempt),
+                            tsubasaTransport = tsubasaTransport(network, server),
                             dnsServer = bootstrapDnsServer,
                             unboundSocketProtector = { fd -> protectUnboundTunnelSocket(fd, ::protect) },
                             terminalFailureHandler = { code -> onTunnelEngineTerminalFailure(code, engineAttempt) },
@@ -3655,6 +3810,7 @@ class LevikVpnService : VpnService() {
                         coreBoundNetwork = network
                         coreRunning = true
                     }
+                    notifyCurrentEnginePowerState(engine, prepared, network)
                     startHotSwitchOwner(network, generation)
                     startServiceRouteRuntime()
                     startSmartAutoLive(network, generation)
@@ -3786,6 +3942,11 @@ class LevikVpnService : VpnService() {
             activeProfileDeadline = null
             admittedYandexAuth = null
             AppLogger.w(LOG_TAG, "Connection authorization expired, tearing down tunnel")
+            if (currentEngine?.kind == TunnelEngineKind.LEVIK_TSUBASA && coreRunning && telemetry.active) {
+                withTimeoutOrNull(FINAL_TSUBASA_SAMPLE_TIMEOUT_MS) {
+                    recordTsubasaTelemetry(currentEngine, currentPreparedSession)
+                }
+            }
             VpnStateStore.set(
                 coreOwner,
                 VpnSnapshot(
@@ -4344,36 +4505,71 @@ class LevikVpnService : VpnService() {
         if (currentServer?.engine == TunnelEngineKind.LEVIK_GAME) return
         autoHealingJob = serviceScope.launch {
             var failedRounds = 0
+            var steadyHealthyRounds = 0
             var lastObservedRxBytes = totalRxBytesForPassiveHealth
+            var lastObservedTxBytes = totalTxBytesForPassiveHealth
+            var lastHealthyProbeAtMs = 0L
             var consecutivePassiveSkips = 0
             while (coreRunning) {
+                val metered = isNetworkMetered(currentNetwork)
+                val normalWaitMs = autoHealingDelayMs(
+                    failedRounds = failedRounds,
+                    healthyRounds = steadyHealthyRounds,
+                    metered = metered,
+                )
                 val screenOffSteady = failedRounds == 0 &&
                     !container.powerState.interactive.value &&
                     pendingAutoFallback == null
-                val waitMs = if (screenOffSteady) AUTO_HEALING_SCREEN_OFF_MAX_WAIT_MS else autoHealingDelayMs(failedRounds)
+                val waitMs = if (screenOffSteady) maxOf(normalWaitMs, AUTO_HEALING_SCREEN_OFF_MAX_WAIT_MS) else normalWaitMs
                 awaitDelayOrWake(
                     timeoutMs = waitMs,
                     wake = autoHealingWake,
                     interactive = container.powerState.interactive,
                     waitForInteractive = screenOffSteady,
+                    minInteractiveDelayMs = if (screenOffSteady) autoHealingScreenOnMinDelayMs(normalWaitMs) else 0L,
                 )
                 if (!coreRunning) break
                 if (VpnStateStore.state.value.hotSwitch?.phase == HotSwitchPhase.PREPARING || hotSwitchOwner?.certain == false) continue
                 val beforeProbeMs = SystemClock.elapsedRealtime()
                 val currentRxBytes = totalRxBytesForPassiveHealth
+                val currentTxBytes = totalTxBytesForPassiveHealth
                 val rxSinceLastCheck = (currentRxBytes - lastObservedRxBytes).coerceAtLeast(0L)
-                val passiveHealthy = failedRounds == 0 &&
-                    pendingAutoFallback == null &&
-                    consecutivePassiveSkips < AUTO_HEALING_MAX_PASSIVE_SKIPS &&
-                    rxSinceLastCheck >= AUTO_HEALING_PASSIVE_MIN_RX_BYTES &&
-                    lastRxProgressAtMs > lastFreezeSuspectedAtMs &&
-                    beforeProbeMs - lastRxProgressAtMs <= AUTO_HEALING_PASSIVE_WINDOW_MS
-                if (passiveHealthy) {
-                    lastObservedRxBytes = currentRxBytes
-                    consecutivePassiveSkips += 1
-                    continue
+                val txSinceLastCheck = (currentTxBytes - lastObservedTxBytes).coerceAtLeast(0L)
+                val passiveResult = evaluateAutoHealingPassiveHealth(
+                    failedRounds = failedRounds,
+                    pendingAutoFallback = pendingAutoFallback != null,
+                    consecutiveActiveRxSkips = consecutivePassiveSkips,
+                    rxSinceLastCheck = rxSinceLastCheck,
+                    txSinceLastCheck = txSinceLastCheck,
+                    lastRxProgressAtMs = lastRxProgressAtMs,
+                    lastHealthyProbeAtMs = lastHealthyProbeAtMs,
+                    lastFreezeSuspectedAtMs = lastFreezeSuspectedAtMs,
+                    nowMs = beforeProbeMs,
+                    networkValidated = currentNetwork?.let(networkMonitor::isValidated) == true,
+                    steadyHealthyRounds = steadyHealthyRounds,
+                    passiveWindowMs = AUTO_HEALING_PASSIVE_WINDOW_MS,
+                    passiveMinRxBytes = AUTO_HEALING_PASSIVE_MIN_RX_BYTES,
+                    maxActiveRxSkips = AUTO_HEALING_MAX_PASSIVE_SKIPS,
+                )
+                when (passiveResult) {
+                    AutoHealingPassiveResult.PASSIVE_ACTIVE_RX -> {
+                        lastObservedRxBytes = currentRxBytes
+                        lastObservedTxBytes = currentTxBytes
+                        consecutivePassiveSkips += 1
+                        steadyHealthyRounds = nextAutoHealingSteadyHealthyRounds(steadyHealthyRounds, passiveResult)
+                        continue
+                    }
+                    AutoHealingPassiveResult.PASSIVE_IDLE_ZERO_TX -> {
+                        lastObservedRxBytes = currentRxBytes
+                        lastObservedTxBytes = currentTxBytes
+                        consecutivePassiveSkips = 0
+                        steadyHealthyRounds = nextAutoHealingSteadyHealthyRounds(steadyHealthyRounds, passiveResult)
+                        continue
+                    }
+                    AutoHealingPassiveResult.ACTIVE_PROBE_REQUIRED -> Unit
                 }
                 lastObservedRxBytes = currentRxBytes
+                lastObservedTxBytes = currentTxBytes
                 consecutivePassiveSkips = 0
                 val checkedServer = currentServer
                 val checkedNetwork = currentNetwork
@@ -4388,6 +4584,12 @@ class LevikVpnService : VpnService() {
                 val nowMs = SystemClock.elapsedRealtime()
                 val decision = tunnelHealthPolicy.evaluateProbe(probe.isAlive, nowMs)
                 failedRounds = if (decision.assessment == TunnelHealthAssessment.DEGRADED) decision.consecutiveFailures else 0
+                if (probe.isAlive) {
+                    lastHealthyProbeAtMs = nowMs
+                    steadyHealthyRounds = (steadyHealthyRounds + 1).coerceAtMost(10)
+                } else if (decision.assessment != TunnelHealthAssessment.GRACE_PERIOD) {
+                    steadyHealthyRounds = 0
+                }
                 when {
                     probe.isAlive -> telemetry.record { it.probeSucceeded() }
                     // Failures right after a network change are expected and not counted.
@@ -4866,7 +5068,13 @@ class LevikVpnService : VpnService() {
         networkMonitor.stop(releaseCellular = false)
         val serverNameBeforePause = currentServerName
         val serverBeforePause = currentServer
+        if (currentEngine?.kind == TunnelEngineKind.LEVIK_TSUBASA && coreRunning && telemetry.active) {
+            withTimeoutOrNull(FINAL_TSUBASA_SAMPLE_TIMEOUT_MS) {
+                recordTsubasaTelemetry(currentEngine, currentPreparedSession)
+            }
+        }
         stopCoreAndTun()
+        retireIdleEngineProcesses()
 
         val pauseDurationMs = minutes * 60_000L
         val pauseEndsAt = System.currentTimeMillis() + pauseDurationMs
@@ -5061,6 +5269,7 @@ class LevikVpnService : VpnService() {
     private fun startStats() {
         statsJob?.cancel()
         totalRxBytesForPassiveHealth = 0L
+        totalTxBytesForPassiveHealth = 0L
         lastRxProgressAtMs = 0L
         lastFreezeSuspectedAtMs = 0L
         statsJob = serviceScope.launch {
@@ -5078,6 +5287,7 @@ class LevikVpnService : VpnService() {
             var lastSampleAt = startedAt
             var lastTsubasaSampleAt = startedAt
             var lastHotSwitchRefreshAt = startedAt
+            val idleScreenOff = AtomicBoolean(false)
 
             coroutineScope {
                 val statsWake = Channel<Unit>(Channel.CONFLATED)
@@ -5088,14 +5298,17 @@ class LevikVpnService : VpnService() {
                     ) { foreground, interactive ->
                         foreground to interactive
                     }.distinctUntilChanged().drop(1).collect { (foreground, interactive) ->
-                        if (foreground || interactive) statsWake.trySend(Unit)
+                        if (foreground || interactive) {
+                            idleScreenOff.set(false)
+                            statsWake.trySend(Unit)
+                        }
                     }
                 }
                 try {
                     while (isActive) {
                         val foreground = container.appPlatform.foregroundState.value
                         val interactive = container.powerState.interactive.value
-                        val intervalMs = statsSampleIntervalMs(foreground, interactive)
+                        val intervalMs = statsSampleIntervalMs(foreground, interactive, idle = idleScreenOff.get())
                         withTimeoutOrNull(intervalMs) { statsWake.receive() }
                         recoverLostNetwork(waking = false)
                         if (!coreRunning || currentNetwork == null || coreBoundNetwork != currentNetwork) continue
@@ -5105,28 +5318,40 @@ class LevikVpnService : VpnService() {
                         val sample = counters() ?: continue
                         val rx = sample.first
                         val tx = sample.second
-                        if (now - lastTsubasaSampleAt >= 10_000 && currentEngine?.kind == TunnelEngineKind.LEVIK_TSUBASA &&
-                            telemetry.active
-                        ) {
-                            lastTsubasaSampleAt = now
-                            val engine = currentEngine
-                            val prepared = currentPreparedSession
-                            launch { recordTsubasaTelemetry(engine, prepared) }
-                        }
                         val elapsedMs = (now - lastSampleAt).coerceAtLeast(1)
                         val rxDelta = (rx - lastRx).coerceAtLeast(0)
                         val txDelta = (tx - lastTx).coerceAtLeast(0)
                         val rxRate = (rxDelta * 1000L) / elapsedMs
                         val txRate = (txDelta * 1000L) / elapsedMs
+                        val currentForeground = container.appPlatform.foregroundState.value
+                        val currentInteractive = container.powerState.interactive.value
+                        idleScreenOff.set(!currentInteractive && rxDelta == 0L && txDelta == 0L)
+                        val activeEngine = currentEngine
+                        if (activeEngine?.kind == TunnelEngineKind.LEVIK_TSUBASA && telemetry.active) {
+                            val tsubasaIntervalMs = tsubasaTelemetrySampleIntervalMs(
+                                foreground = currentForeground,
+                                interactive = currentInteractive,
+                                hasTraffic = rxDelta > 0L || txDelta > 0L,
+                                turboActive = activeEngine.hasActiveTurbo(),
+                            )
+                            if (tsubasaIntervalMs != null && now - lastTsubasaSampleAt >= tsubasaIntervalMs) {
+                                lastTsubasaSampleAt = now
+                                val prepared = currentPreparedSession
+                                launch { recordTsubasaTelemetry(activeEngine, prepared) }
+                            }
+                        }
                         if (rxDelta > 0) {
                             totalRxBytesForPassiveHealth += rxDelta
                             lastRxProgressAtMs = now
+                        }
+                        if (txDelta > 0) {
+                            totalTxBytesForPassiveHealth += txDelta
                         }
                         if (rxDelta > 0 || txDelta > 0) {
                             container.trafficHistoryStore.recordTraffic(rxDelta, txDelta)
                         }
                         if (freezeDetector.record(rx, tx, now)) onFreezeSuspected()
-                        val shouldRefreshHotSwitchIds = container.appPlatform.foregroundState.value &&
+                        val shouldRefreshHotSwitchIds = currentForeground &&
                             now - lastHotSwitchRefreshAt >= HOT_SWITCH_IDS_REFRESH_MS
                         val nextHotSwitchIds = if (shouldRefreshHotSwitchIds) {
                             lastHotSwitchRefreshAt = now
@@ -5153,6 +5378,13 @@ class LevikVpnService : VpnService() {
                 }
             }
         }
+    }
+
+    private fun isNetworkMetered(network: Network?): Boolean {
+        if (network == null) return false
+        val capabilities = networkMonitor.reportedCapabilities(network)
+            ?: getSystemService(ConnectivityManager::class.java)?.getNetworkCapabilities(network)
+        return capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
     }
 
     private fun supportedTrafficValue(value: Long): Long =
@@ -5427,10 +5659,13 @@ class LevikVpnService : VpnService() {
         private const val AUTO_HEALING_NETWORK_GRACE_MS = 20_000L
         private const val AUTO_HEALING_RECOVERY_COOLDOWN_MS = 5 * 60_000L
         private const val AUTO_HEALING_CANDIDATE_BACKOFF_MS = 15 * 60_000L
-        private const val AUTO_HEALING_SCREEN_OFF_MAX_WAIT_MS = 10 * 60_000L
+        private const val AUTO_HEALING_SCREEN_OFF_MAX_WAIT_MS = 25 * 60_000L
         private const val AUTO_HEALING_PASSIVE_WINDOW_MS = 45_000L
         private const val AUTO_HEALING_PASSIVE_MIN_RX_BYTES = 4 * 1024L
         private const val AUTO_HEALING_MAX_PASSIVE_SKIPS = 4
+        private const val FINAL_TSUBASA_SAMPLE_TIMEOUT_MS = 750L
+        private const val SHARING_HOST_CHECK_INTERVAL_MS = 15_000L
+        private const val SHARING_HOST_SCREEN_OFF_CHECK_INTERVAL_MS = 60_000L
         private const val HEALTH_CHECK_TIMEOUT_MS = 4_000
         private const val RELAY_HEALTH_CHECK_TIMEOUT_MS = 12_000
         private const val MAX_HEALTH_FAILURE_SUMMARY_LENGTH = 220
@@ -5475,10 +5710,48 @@ internal suspend fun <T : Any> awaitVpnNetwork(lookup: () -> T?): T? {
     return null
 }
 
-internal fun statsSampleIntervalMs(foreground: Boolean, interactive: Boolean): Long = when {
-    !interactive -> 30_000L
+internal fun statsSampleIntervalMs(
+    foreground: Boolean,
+    interactive: Boolean,
+    idle: Boolean = false,
+): Long = when {
+    !interactive -> if (idle) 120_000L else 30_000L
     foreground -> 1_000L
     else -> 5_000L
+}
+
+internal fun tsubasaTelemetrySampleIntervalMs(
+    foreground: Boolean,
+    interactive: Boolean,
+    hasTraffic: Boolean,
+    turboActive: Boolean,
+): Long? = when {
+    !interactive && !hasTraffic && !turboActive -> null
+    interactive && (hasTraffic || turboActive) -> 10_000L
+    interactive -> 60_000L
+    else -> 60_000L
+}
+
+internal fun shouldTriggerEngineDeviceWake(
+    dozeExit: Boolean,
+    screenOffDurationMs: Long,
+    minScreenOffMs: Long = 15_000L,
+): Boolean = dozeExit || screenOffDurationMs >= minScreenOffMs
+
+internal fun sharingGuestProbeIntervalMs(
+    connected: Boolean,
+    steadyConnectedRounds: Int,
+    interactive: Boolean,
+): Long = when {
+    !connected || steadyConnectedRounds < 2 -> 5_000L
+    !interactive -> 60_000L
+    else -> 30_000L
+}
+
+internal fun supportedUidTrafficTotalOrNull(rx: Long, tx: Long): Long? {
+    val unsupported = TrafficStats.UNSUPPORTED.toLong()
+    if (rx == unsupported || tx == unsupported || rx < 0L || tx < 0L) return null
+    return rx + tx
 }
 
 internal fun resolveActiveTsubasaServerForReconnect(

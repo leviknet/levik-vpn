@@ -1,5 +1,7 @@
 package com.leviknet.vpn.core.telemetry
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -34,14 +36,16 @@ data class TsubasaModule(
     val revision: Long,
     val candidateTrial: Boolean,
 ) {
-    internal fun writeTo(json: JsonObjectBuilder) {
-        if (!BUILD.matches(build) || SENSITIVE_BUILD.matches(build)) return
+    internal fun writeTo(json: JsonObjectBuilder): Boolean {
+        if (!BUILD.matches(build) || SENSITIVE_BUILD.matches(build)) return false
         if (source == "builtin" && revision == 0L && !candidateTrial || source == "downloaded" && revision > 0) {
             json.put("levikBuild", build)
             json.put("moduleSource", source)
             json.put("moduleRevision", revision)
             json.put("candidateTrial", candidateTrial)
+            return true
         }
+        return false
     }
 }
 
@@ -64,6 +68,53 @@ data class CoreUpdateObservation(val status: String, val reason: String?, val ca
     }
 }
 
+private const val MAX_SAFE_COUNTER = 9_007_199_254_740_991L
+private val PATH_ERRORS = setOf("config", "closed", "unsupported", "protect", "timeout", "network", "handshake", "stale")
+
+/** Two views of the same outer datagrams since this native session started, excluding IP/UDP headers. */
+@Serializable
+data class TurboMetrics(
+    val directUp: Long,
+    val directDown: Long,
+    val transitUp: Long,
+    val transitDown: Long,
+    val wifiUp: Long,
+    val wifiDown: Long,
+    val mobileUp: Long,
+    val mobileDown: Long,
+    val otherUp: Long,
+    val otherDown: Long,
+    val mobileTransitUp: Long,
+    val mobileTransitDown: Long,
+    val comparisons: Long,
+    val pathFailures: Long,
+    val pathError: String? = null,
+    val beforeBps: Long? = null,
+    val afterBps: Long? = null,
+) {
+    private fun counters() = longArrayOf(
+        directUp, directDown, transitUp, transitDown, wifiUp, wifiDown, mobileUp, mobileDown,
+        otherUp, otherDown, mobileTransitUp, mobileTransitDown, comparisons, pathFailures,
+    )
+
+    internal fun validAfter(previous: TurboMetrics? = null): Boolean {
+        val prior = previous?.counters()
+        val values = counters()
+        if (values.indices.any { values[it] !in (prior?.get(it) ?: 0L)..MAX_SAFE_COUNTER }) return false
+        if (wifiUp + mobileUp + otherUp != directUp + transitUp ||
+            wifiDown + mobileDown + otherDown != directDown + transitDown ||
+            mobileTransitUp > minOf(mobileUp, transitUp) || mobileTransitDown > minOf(mobileDown, transitDown) ||
+            mobileUp - mobileTransitUp > directUp || mobileDown - mobileTransitDown > directDown
+        ) return false
+        if (pathError != null && (pathFailures == 0L || pathError !in PATH_ERRORS)) return false
+        return if (comparisons == 0L) {
+            beforeBps == null && afterBps == null
+        } else {
+            beforeBps != null && beforeBps in 1..MAX_SAFE_COUNTER && afterBps != null && afterBps in 0..MAX_SAFE_COUNTER
+        }
+    }
+}
+
 data class TurboDiagnostics(
     val state: String,
     val reason: String?,
@@ -71,11 +122,29 @@ data class TurboDiagnostics(
     val bytesDown: Long,
     val attempts: Long,
     val secondaryInterface: Boolean = false,
+    val metrics: TurboMetrics? = null,
 ) {
-    internal fun writeTo(json: JsonObjectBuilder) {
-        if (state !in TURBO_STATES || bytesUp < 0 || bytesDown < 0 || attempts < 0) return
-        val contributing = state == "active" && (bytesUp > 0 || bytesDown > 0)
-        if (state == "active" && !contributing) return
+    private fun valid() = state in TURBO_STATES && bytesUp in 0..MAX_SAFE_COUNTER &&
+        bytesDown in 0..MAX_SAFE_COUNTER && attempts in 0..MAX_SAFE_COUNTER &&
+        (state != "active" || bytesUp > 0 || bytesDown > 0)
+
+    /** A torn, delayed or incomplete native sample cannot roll a cumulative counter backwards. */
+    internal fun mergedWith(previous: TurboDiagnostics?): TurboDiagnostics? {
+        if (!valid()) return previous
+        return copy(
+            bytesUp = maxOf(bytesUp, previous?.bytesUp ?: 0),
+            bytesDown = maxOf(bytesDown, previous?.bytesDown ?: 0),
+            attempts = maxOf(attempts, previous?.attempts ?: 0),
+            metrics = metrics?.takeIf { it.validAfter(previous?.metrics) } ?: previous?.metrics,
+        )
+    }
+
+    internal fun writeTo(json: JsonObjectBuilder, hasRuntime: Boolean) {
+        if (!valid()) return
+        val contributing = state == "active"
+        if (hasRuntime && metrics?.validAfter() == true) {
+            json.put("turboMetrics", Json.encodeToJsonElement(TurboMetrics.serializer(), metrics))
+        }
         json.put("turboState", state)
         reason?.takeIf { it in TURBO_REASONS }?.let { json.put("turboReason", it) }
         json.put("turboBytesUp", bytesUp)

@@ -1,6 +1,7 @@
 package com.leviknet.vpn.corehost
 
 import com.leviknet.vpn.vpn.TsubasaSecondaryPath
+import com.leviknet.vpn.vpn.TsubasaTransport
 import com.leviknet.vpn.vpn.LocalProxyEndpoint
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -167,6 +168,7 @@ class CoreHostLifecycleAndExperimentATest {
             configSchema: Int,
             configJson: String,
             protectAndBind: (FileDescriptor) -> Boolean,
+            primaryTransport: TsubasaTransport,
             alternatePath: TsubasaSecondaryPath?,
             onTerminalFailure: (String) -> Unit,
         ): HostStartOutcome {
@@ -758,7 +760,7 @@ class CoreHostLifecycleAndExperimentATest {
                     override val loadedModuleSha256: String? = null
                     override val isAlive = true
                     override suspend fun describeAndSelfTest(moduleId: CoreModuleId, libraryPath: String, expectedSha256: String, hostApiVersion: Int): HostProbeOutcome = error("unused")
-                    override suspend fun startSession(sessionId: String, moduleId: CoreModuleId, libraryPath: String, expectedSha256: String, hostApiVersion: Int, configSchema: Int, configJson: String, protectAndBind: (FileDescriptor) -> Boolean, alternatePath: TsubasaSecondaryPath?, onTerminalFailure: (String) -> Unit): HostStartOutcome {
+                    override suspend fun startSession(sessionId: String, moduleId: CoreModuleId, libraryPath: String, expectedSha256: String, hostApiVersion: Int, configSchema: Int, configJson: String, protectAndBind: (FileDescriptor) -> Boolean, primaryTransport: TsubasaTransport, alternatePath: TsubasaSecondaryPath?, onTerminalFailure: (String) -> Unit): HostStartOutcome {
                         throw kotlinx.coroutines.CancellationException("User cancelled prepare")
                     }
                     override suspend fun getStats(sessionId: String): NativeStatsOutput? = null
@@ -842,7 +844,7 @@ class CoreHostLifecycleAndExperimentATest {
                         probeRelease.await()
                         error("unreachable")
                     }
-                    override suspend fun startSession(sessionId: String, moduleId: CoreModuleId, libraryPath: String, expectedSha256: String, hostApiVersion: Int, configSchema: Int, configJson: String, protectAndBind: (FileDescriptor) -> Boolean, alternatePath: TsubasaSecondaryPath?, onTerminalFailure: (String) -> Unit): HostStartOutcome = error("unused")
+                    override suspend fun startSession(sessionId: String, moduleId: CoreModuleId, libraryPath: String, expectedSha256: String, hostApiVersion: Int, configSchema: Int, configJson: String, protectAndBind: (FileDescriptor) -> Boolean, primaryTransport: TsubasaTransport, alternatePath: TsubasaSecondaryPath?, onTerminalFailure: (String) -> Unit): HostStartOutcome = error("unused")
                     override suspend fun getStats(sessionId: String): NativeStatsOutput? = null
                     override suspend fun notifyNetworkChanged(sessionId: String) = false
                     override suspend fun notifyWake(sessionId: String) = false
@@ -967,6 +969,7 @@ class CoreHostLifecycleAndExperimentATest {
                         configSchema: Int,
                         configJson: String,
                         protectAndBind: (FileDescriptor) -> Boolean,
+                        primaryTransport: TsubasaTransport,
                         alternatePath: TsubasaSecondaryPath?,
                         onTerminalFailure: (String) -> Unit,
                     ): HostStartOutcome {
@@ -1072,5 +1075,150 @@ class CoreHostLifecycleAndExperimentATest {
             )
         }.exceptionOrNull() as CoreHostException
         assertEquals("module_denied", deniedErr.code)
+    }
+
+    @Test
+    fun `idle warm slots retire after timeout and immediately on retireIdleSlots while deduplicating standby`() = runTest {
+        val nowSec = 1_800_000_000L
+        val rootDir = tempFolder.newFolder("idle-reap-root")
+        val nativeDir = tempFolder.newFolder("idle-reap-native")
+        val elfA = CoreHostTestFixtures.buildSyntheticElf(abi = "arm64-v8a", payloadMarker = "idle-A")
+        val shaA = CoreManifestVerifier.sha256Hex(elfA)
+        File(nativeDir, "liblevik_core_tsubasa.so").writeBytes(elfA)
+
+        val behaviors = mutableMapOf(shaA to ModuleBehavior("314.72-A", "A"))
+        val connector = FakeSlotConnector(behaviors)
+        val store = CoreStore(rootDir, usableSpaceProvider = { 512L * 1024 * 1024 })
+        val journal = CoreLaunchJournal(File(rootDir, "journal/tsubasa.json"), CoreModuleId.TSUBASA)
+        val builtInA = StoredModuleEntry("tsubasa", "arm64-v8a", shaA, elfA.size.toLong(), "liblevik_core_tsubasa.so", "314.72-A", "314.72", 1, listOf(1), listOf("gen2"), listOf("streams", "datagrams"), 130, 130, 26, 0L, isBuiltIn = true)
+        val selector = CoreVersionSelector(CoreModuleId.TSUBASA, journal, { builtInA }, 130, 34, "arm64-v8a")
+        val controller = CoreHostController(
+            featureConfig = CoreHostFeatureConfig(idleSlotTimeoutMs = 45_000L),
+            store = store,
+            slotPool = CoreProcessSlotPool(connector) { false },
+            preferences = FakePreferences(),
+            journals = mapOf(CoreModuleId.TSUBASA to journal),
+            selectors = mapOf(CoreModuleId.TSUBASA to selector),
+            builtInNativeLibraryDir = nativeDir,
+            apkVersionCode = 130,
+            apiLevel = 34,
+            abi = "arm64-v8a",
+            scope = this,
+            nowMs = { nowSec * 1000L },
+        )
+
+        // 1. Voluntary stop keeps slot warm briefly, then reaps it after idleSlotTimeoutMs.
+        val s1 = controller.startSession(
+            CoreSessionRequest(
+                attemptId = "idle-1",
+                configJson = validConfigJson("idle-s1"),
+                serverGeneration = "gen2",
+                requiredCapabilities = setOf("streams", "datagrams"),
+                protectAndBind = { true },
+            ),
+        )
+        val pid1 = connector.bindHistory.last().second
+        s1.stop(voluntary = true)
+        advanceTimeBy(10_000L)
+        assertTrue("Slot should stay warm briefly for rapid reconnect", connector.shutdownHistory.none { it.second == pid1 })
+        advanceTimeBy(36_000L)
+        assertTrue("Idle slot must shut down after idleSlotTimeoutMs", connector.shutdownHistory.any { it.second == pid1 })
+
+        // 2. Explicit retireIdleSlots() shuts down immediately on disconnect/engine switch.
+        val s2 = controller.startSession(
+            CoreSessionRequest(
+                attemptId = "idle-2",
+                configJson = validConfigJson("idle-s2"),
+                serverGeneration = "gen2",
+                requiredCapabilities = setOf("streams", "datagrams"),
+                protectAndBind = { true },
+            ),
+        )
+        val pid2 = connector.bindHistory.last().second
+        s2.stop(voluntary = true)
+        controller.retireIdleSlots()
+        advanceTimeBy(1L)
+        assertTrue("Explicit retireIdleSlots must retire immediately without 45s wait", connector.shutdownHistory.any { it.second == pid2 })
+    }
+
+    @Test
+    fun `unchanged pointer skips manifest fetch and journal fsync and retryable rules avoid retry storms`() = runTest {
+        val nowSec = 1_800_000_000L
+        val nowMs = AtomicLong(nowSec * 1000L)
+        val rootDir = tempFolder.newFolder("manifest-skip-root")
+        val nativeDir = tempFolder.newFolder("manifest-skip-native")
+        val elfA = CoreHostTestFixtures.buildSyntheticElf(abi = "arm64-v8a", payloadMarker = "skip-A")
+        val shaA = CoreManifestVerifier.sha256Hex(elfA)
+        File(nativeDir, "liblevik_core_tsubasa.so").writeBytes(elfA)
+        val elfB = CoreHostTestFixtures.buildSyntheticElf(abi = "arm64-v8a", payloadMarker = "skip-B")
+        val shaB = CoreManifestVerifier.sha256Hex(elfB)
+
+        val keyRing = CoreTrustedKeyRing(
+            primaryRoot = CoreRootKey("root-1", publicKeyBase64 = CoreHostTestFixtures.publicKeyBase64(rootKp)),
+            initialReleaseKeys = listOf(
+                CorePublicKeyEntry("ptr-1", publicKeyBase64 = CoreHostTestFixtures.publicKeyBase64(ptrKp), roles = setOf(CoreKeyRole.CHANNEL_POINTER), notBeforeEpochSeconds = nowSec - 3600, notAfterEpochSeconds = nowSec + 86_400),
+                CorePublicKeyEntry("rel-1", publicKeyBase64 = CoreHostTestFixtures.publicKeyBase64(relKp), roles = setOf(CoreKeyRole.MANIFEST_RELEASE), notBeforeEpochSeconds = nowSec - 3600, notAfterEpochSeconds = nowSec + 86_400),
+            ),
+        )
+        val journalFile = File(rootDir, "journal/tsubasa.json")
+        val journal = CoreLaunchJournal(journalFile, CoreModuleId.TSUBASA)
+        val store = CoreStore(rootDir, usableSpaceProvider = { 512L * 1024 * 1024 })
+        val builtInA = StoredModuleEntry("tsubasa", "arm64-v8a", shaA, elfA.size.toLong(), "liblevik_core_tsubasa.so", "314.72-A", "314.72", 1, listOf(1), listOf("gen2"), listOf("streams", "datagrams"), 130, 130, 26, 0L, isBuiltIn = true)
+        val selector = CoreVersionSelector(CoreModuleId.TSUBASA, journal, { builtInA }, 130, 34, "arm64-v8a", nowMs = nowMs::get)
+        val connector = FakeSlotConnector(mutableMapOf(shaA to ModuleBehavior("314.72-A", "A"), shaB to ModuleBehavior("314.72-B", "B")))
+        val slotPool = CoreProcessSlotPool(connector) { false }
+        val prefs = FakePreferences()
+        val transport = InMemoryChannelTransport()
+        val verifier = CoreManifestVerifier(keyRing, CoreHostTestFixtures.TEST_PACKAGE, CoreModuleId.TSUBASA, "stable", 130, 34, "arm64-v8a", 10)
+        val updateEngine = CoreUpdateEngine(CoreModuleId.TSUBASA, "stable", verifier, keyRing, transport, store, journal, selector, slotPool, prefs, nowMs = nowMs::get)
+
+        val updates = mutableListOf<String>()
+        val controller = CoreHostController(
+            featureConfig = CoreHostFeatureConfig(remoteCoreUpdatesEnabled = true),
+            store = store,
+            slotPool = slotPool,
+            preferences = prefs,
+            journals = mapOf(CoreModuleId.TSUBASA to journal),
+            selectors = mapOf(CoreModuleId.TSUBASA to selector),
+            updateEngines = mapOf(CoreModuleId.TSUBASA to updateEngine),
+            builtInNativeLibraryDir = nativeDir,
+            apkVersionCode = 130,
+            apiLevel = 34,
+            abi = "arm64-v8a",
+            scope = this,
+            nowMs = nowMs::get,
+            onUpdate = { updates += "${it.status}:${it.reason}" },
+        )
+
+        // Metered network skip must NOT emit "checking" before network policy check.
+        prefs.networkAllowed = false
+        val meteredOutcome = controller.syncEnabledModulesInBackground()[CoreModuleId.TSUBASA]
+        assertEquals(CoreSyncOutcome.SkippedNetworkPolicy, meteredOutcome)
+        assertFalse("Metered skip must not report checking", updates.any { it.startsWith("checking:") })
+        // Periodic SkippedNetworkPolicy and StagedProbeDeferred must not trigger retry storms.
+        assertFalse(CoreSyncOutcome.SkippedNetworkPolicy.retryable(fromHint = false))
+        assertTrue(CoreSyncOutcome.SkippedNetworkPolicy.retryable(fromHint = true))
+        assertFalse(CoreSyncOutcome.StagedProbeDeferred(builtInA).retryable(fromHint = true))
+        assertFalse(CoreSyncOutcome.StagedProbeDeferred(builtInA).retryable(fromHint = false))
+
+        // Sync release 2, promote to active, then remove manifest from transport and re-sync same pointer.
+        prefs.networkAllowed = true
+        publishSignedRelease(transport, releaseNumber = 2L, elfBytes = elfB, levikBuild = "314.72-B", nowSec = nowSec)
+        assertTrue(controller.syncEnabledModulesInBackground()[CoreModuleId.TSUBASA] is CoreSyncOutcome.StagedAndProbed)
+        assertTrue(selector.promoteCandidate(shaB))
+        assertNotEquals(null, journal.snapshot().activeEntry?.manifestSha256)
+
+        // Remove manifest & sig so any manifest download would fail; re-checking same pointer must succeed via pointer match!
+        transport.files.remove("stable/tsubasa/manifests/rel-2.json")
+        transport.files.remove("stable/tsubasa/manifests/rel-2.json.sig")
+        val beforeMtime = journalFile.lastModified()
+        assertTrue(journalFile.setLastModified(beforeMtime - 10_000L))
+        val pinnedMtime = journalFile.lastModified()
+        nowMs.addAndGet(60_000L)
+
+        val recheck = controller.syncEnabledModulesInBackground()[CoreModuleId.TSUBASA]
+        assertEquals(CoreSyncOutcome.UpToDate(2L), recheck)
+        assertEquals("Unchanged pointer check must not rewrite/fsync journal", pinnedMtime, journalFile.lastModified())
+        assertEquals(nowMs.get(), journal.snapshot().lastCheckedAtEpochMs)
     }
 }

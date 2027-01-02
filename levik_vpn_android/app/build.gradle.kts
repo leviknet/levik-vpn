@@ -198,7 +198,7 @@ android {
         applicationId = "com.leviknet.vpn"
         minSdk = 26
         targetSdk = 36
-        versionCode = 137
+        versionCode = 138
         versionName = rootProject.version.toString()
 
         buildConfigField("String", "CABINET_BASE_URL", "\"${cabinetBaseUrl.trimEnd('/')}\"")
@@ -582,7 +582,7 @@ val buildDirectTsubasa by tasks.registering(Exec::class) {
     environment("OUTPUT_DIR", tsubasaNativeJniDir)
     environment("ABIS", relayNativeAbis.keys.joinToString(" "))
     environment("BUILD_MARKER", "builtin")
-    val tsubasaBuild = "direct-314.72-3"
+    val tsubasaBuild = "direct-314.72-5"
     inputs.property("tsubasaBuild", tsubasaBuild)
     environment("LEVIK_BUILD", tsubasaBuild)
     inputs.file(tsubasaNativeProjectDir.resolve("UPSTREAM_PIN.json"))

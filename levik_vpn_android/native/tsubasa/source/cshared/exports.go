@@ -123,6 +123,35 @@ func levik_core_v1_prepare_with_paths(
 	out_json **C.char,
 	out_err **C.char,
 ) C.int32_t {
+	return preparePaths(false, config_json, protect_cb, alternate_cb, protect_ctx, event_cb, event_ctx, out_handle, out_json, out_err)
+}
+
+//export levik_core_v1_prepare_classified
+func levik_core_v1_prepare_classified(
+	config_json *C.char,
+	protect_cb C.levik_core_protect_fd_fn,
+	alternate_cb C.levik_core_protect_fd_fn,
+	protect_ctx unsafe.Pointer,
+	event_cb C.levik_core_event_fn,
+	event_ctx unsafe.Pointer,
+	out_handle *C.uint64_t,
+	out_json **C.char,
+	out_err **C.char,
+) C.int32_t {
+	return preparePaths(true, config_json, protect_cb, alternate_cb, protect_ctx, event_cb, event_ctx, out_handle, out_json, out_err)
+}
+
+func preparePaths(classified bool,
+	config_json *C.char,
+	protect_cb C.levik_core_protect_fd_fn,
+	alternate_cb C.levik_core_protect_fd_fn,
+	protect_ctx unsafe.Pointer,
+	event_cb C.levik_core_event_fn,
+	event_ctx unsafe.Pointer,
+	out_handle *C.uint64_t,
+	out_json **C.char,
+	out_err **C.char,
+) C.int32_t {
 	clearOutString(out_json)
 	clearOutString(out_err)
 	if out_handle != nil {
@@ -135,10 +164,18 @@ func levik_core_v1_prepare_with_paths(
 	rawConfig := []byte(C.GoString(config_json))
 	defer hostapi.WipeBytes(rawConfig)
 
-	protectFn := func(fd int32) bool {
-		return C.levik_invoke_protect_cb(protect_cb, C.int32_t(fd), protect_ctx) == 1
+	bind := func(fn C.levik_core_protect_fd_fn) core.ClassifiedProtectFunc {
+		if fn == nil {
+			return nil
+		}
+		return func(fd int32) int32 {
+			code := int32(C.levik_invoke_protect_cb(fn, C.int32_t(fd), protect_ctx))
+			if !classified && code != 1 {
+				return 0
+			}
+			return code
+		}
 	}
-
 	var eventFn core.EventFunc
 	if event_cb != nil {
 		eventFn = func(handle uint64, eventJSON string) {
@@ -148,13 +185,7 @@ func levik_core_v1_prepare_with_paths(
 		}
 	}
 
-	var alternateFn core.ProtectFunc
-	if alternate_cb != nil {
-		alternateFn = func(fd int32) bool {
-			return C.levik_invoke_protect_cb(alternate_cb, C.int32_t(fd), protect_ctx) == 1
-		}
-	}
-	handle, resp, err := globalManager.PrepareWithPaths(rawConfig, protectFn, alternateFn, eventFn)
+	handle, resp, err := globalManager.PrepareClassified(rawConfig, bind(protect_cb), bind(alternate_cb), eventFn)
 	if err != nil {
 		return writeError(out_err, err)
 	}
@@ -210,6 +241,14 @@ func levik_core_v1_wake(handle C.uint64_t, timeout_ms C.int32_t, out_err **C.cha
 	clearOutString(out_err)
 	if err := globalManager.Wake(uint64(handle), int(timeout_ms)); err != nil {
 		return writeError(out_err, err)
+	}
+	return C.int32_t(hostapi.CodeOK)
+}
+
+//export levik_core_v1_set_power_mode
+func levik_core_v1_set_power_mode(handle C.uint64_t, mode_flags C.uint32_t) C.int32_t {
+	if err := globalManager.SetPowerMode(uint64(handle), uint32(mode_flags)); err != nil {
+		return C.int32_t(hostapi.AsHostError(err).Code)
 	}
 	return C.int32_t(hostapi.CodeOK)
 }

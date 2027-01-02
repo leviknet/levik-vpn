@@ -8,7 +8,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,17 +40,24 @@ internal class SmartAutoLiveRuntime(
     private val refreshLoad: suspend () -> Unit,
     private val readTraffic: suspend (ServiceRouteControl?) -> SmartAutoTrafficCounters?,
     private val mainHealth: suspend (Boolean) -> Unit,
+    private val sharedControl: ServiceRouteControl? = null,
+    private val uidTrafficBytes: (() -> Long?)? = null,
     private val install: suspend (SmartRouteProbeConfig.Candidate, ServiceRouteControl?, suspend () -> Boolean) -> Boolean,
 ) : AutoCloseable {
-    private val control = if (config.ownsControl) ServiceRouteControl(config) else null
+    private val ownsControlClient = config.ownsControl && sharedControl == null
+    private val control = if (config.ownsControl) (sharedControl ?: ServiceRouteControl(config)) else null
     private val policy = SmartAutoLivePolicy()
     private val evidence = SmartAutoLiveEvidence(smartAuto.routeMeasurements(config.originals, network), smartAuto.routeResources(config.originals), System.currentTimeMillis())
     private val dataFailed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val statsWake = Channel<Unit>(Channel.CONFLATED)
     private val closed = AtomicBoolean(false)
     private var job: Job? = null
     private var statsJob: Job? = null
     private val activity = SmartAutoActivityGuard()
+    @Volatile private var nextRoundAtElapsedMs = 0L
+    @Volatile private var lastCounters: SmartAutoTrafficCounters? = null
+    @Volatile private var lastUidBytes: Long? = null
     private var cursor = 0
     private var lastSpeedMs = System.currentTimeMillis()
     private var failedHealthRounds = 0
@@ -68,8 +74,16 @@ internal class SmartAutoLiveRuntime(
                     interactive.first { it }
                     continue
                 }
-                refreshActivity()
-                delay(5_000L)
+                val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                val scheduledNext = nextRoundAtElapsedMs
+                val leadWindowMs = SmartAutoActivityGuard.QUIET_MS + STATS_PREWARM_MARGIN_MS
+                val sleepUntilPrewarm = if (scheduledNext > 0L) scheduledNext - leadWindowMs - nowElapsed else 0L
+                if (sleepUntilPrewarm > STATS_SAMPLE_INTERVAL_MS) {
+                    withTimeoutOrNull(sleepUntilPrewarm) { statsWake.receiveCatching() }
+                    continue
+                }
+                refreshActivity(forceRpc = false)
+                withTimeoutOrNull(STATS_SAMPLE_INTERVAL_MS) { statsWake.receiveCatching() }
             }
         }
         job = scope.launch(Dispatchers.IO) {
@@ -105,12 +119,21 @@ internal class SmartAutoLiveRuntime(
             unconfirmedHealthRounds == 0 &&
             !failureSuspected
         val timeoutMs = if (screenOffSteady) maxOf(next, SCREEN_OFF_MAX_INTERVAL_MS) else next
-        awaitDelayOrWake(
-            timeoutMs = timeoutMs,
-            wake = wake,
-            interactive = interactive,
-            waitForInteractive = screenOffSteady,
-        )
+        // statsJob only runs while interactive; waking on screen-on resumes at start + next.
+        nextRoundAtElapsedMs = android.os.SystemClock.elapsedRealtime() + next
+        statsWake.trySend(Unit)
+        try {
+            awaitDelayOrWake(
+                timeoutMs = timeoutMs,
+                wake = wake,
+                interactive = interactive,
+                waitForInteractive = screenOffSteady,
+                minInteractiveDelayMs = if (screenOffSteady) next else 0L,
+            )
+        } finally {
+            nextRoundAtElapsedMs = 0L
+            statsWake.trySend(Unit)
+        }
     }
 
     private fun prober(candidates: List<SmartRouteProbeConfig.Candidate>) =
@@ -174,10 +197,23 @@ internal class SmartAutoLiveRuntime(
 
     fun trafficFailed(id: String) { evidence.failed(id); dataFailed += id; wake.trySend(Unit) }
 
-    private suspend fun refreshActivity(): Boolean {
-        val counters = try { readTraffic(control) } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
-        currentCoroutineContext().ensureActive()
+    private suspend fun refreshActivity(forceRpc: Boolean = true): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
+        val uidBytes = uidTrafficBytes?.invoke()
+        val cached = lastCounters
+        val counters = if (!forceRpc && uidBytes != null && cached != null && uidBytes == lastUidBytes) {
+            // Zero UID traffic delta means zero outbound TUN traffic; reuse the cached counters
+            // without waking the local gRPC/OkHttp control channel.
+            cached
+        } else {
+            val fresh = try { readTraffic(control) } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
+            currentCoroutineContext().ensureActive()
+            if (fresh != null) {
+                lastCounters = fresh
+                lastUidBytes = uidBytes
+            }
+            fresh
+        }
         activity.observe(counters, now)
         return enabled() && activity.allowed(now)
     }
@@ -346,7 +382,8 @@ internal class SmartAutoLiveRuntime(
         closed.set(true)
         job?.cancel()
         statsJob?.cancel()
-        control?.close()
+        statsWake.close()
+        if (ownsControlClient) control?.close()
     }
 
     private companion object {
@@ -354,5 +391,7 @@ internal class SmartAutoLiveRuntime(
         const val INITIAL_ROUND_MS = 6_000L
         const val BANDWIDTH_INTERVAL_MS = 30 * 60_000L
         const val SCREEN_OFF_MAX_INTERVAL_MS = 15 * 60_000L
+        const val STATS_SAMPLE_INTERVAL_MS = 5_000L
+        const val STATS_PREWARM_MARGIN_MS = 15_000L
     }
 }

@@ -409,8 +409,14 @@ def make_inventory(
     tsubasa_refs: list[str] = []
     if tsubasa_artifacts is not None:
         upstream = "github.com/AFK-in-RL/tsubasa"
+        tsubasa_root = pathlib.Path(__file__).resolve().parents[2] / "levik_vpn_android/native/tsubasa"
+        pin_bytes = (tsubasa_root / "UPSTREAM_PIN.json").read_bytes()
+        pin = json.loads(pin_bytes)
+        recipe = (tsubasa_root / "scripts/relay-overlay.py").read_bytes()
+        expected = "../tsubasa-" + hashlib.sha256(pin_bytes + recipe).hexdigest()
         versions = [v for path, v, checksum, replacement in tsubasa_modules or []
-                    if path == upstream and checksum and not replacement]
+                    if path == upstream and v == "v1." + pin["upstreamVersion"]
+                    and ((checksum and not replacement) or replacement == expected)]
         if len(versions) != 1 or {abi for abi, _, _ in tsubasa_artifacts} != set(RELAY_ABIS):
             raise SystemExit("Tsubasa inventory requires pinned upstream and complete ABI coverage")
         dependency_refs = add_go_modules(tsubasa_modules or [])

@@ -11,7 +11,7 @@ an isolated `CoreHostService` process and an authenticated loopback SOCKS5 bridg
   16 KiB ELF `PT_LOAD` page alignment (`-Wl,-z,max-page-size=16384`). Never calls
   `os.Exit`. Loaded dynamically from a verified, read-only (`0444`) internal path via
   `dlopen(RTLD_NOW | RTLD_LOCAL)` inside the isolated `CoreHostService` process.
-- **Host API v1 C-ABI ([levik_core_v1.h](include/levik_core_v1.h))**: Exports 10 stable C
+- **Host API v1 C-ABI ([levik_core_v1.h](include/levik_core_v1.h))**: Exports 11 stable C
   symbols (`levik_core_v1_{abi_version,describe,self_test,prepare,start,stats,network_changed,wake,stop,free_string}`).
   TUIC and TrustTunnel also implement this ABI through the optional adapters in
   [socks-core](../socks-core). The bundled helpers remain available as fallback.
@@ -41,6 +41,25 @@ an isolated `CoreHostService` process and an authenticated loopback SOCKS5 bridg
   integrity-locked by [UPSTREAM_PIN.json](UPSTREAM_PIN.json).
 - Go toolchain: `1.27.5` (`TSUBASA_GO_BIN` / `GO_BIN`).
 - Android NDK: `29.0.14206865` (`ANDROID_NDK_HOME` or `levik_vpn_android/local.properties`).
+
+## Turbo accounting and recovery
+
+The native build and Experiment B use `scripts/measured-source.sh` after
+checking the source pin. A private temporary copy of the relay counts
+connected UDP reads, writes and batches per socket. Its route selection
+keeps the successful primary socket while reserving a second path for
+the declared loopback bridge. A new dial plan excludes stale alternates.
+The Go module cache stays unchanged. The SBOM checks the local replacement
+against a digest of the upstream pin and the overlay recipe. A plain build
+inside `source/` skips instrumentation and omits the optional metrics.
+
+The JNI bridge prefers `levik_core_v1_prepare_classified`, then falls back
+to `levik_core_v1_prepare_with_paths` and ordinary prepare. Hosts that
+cannot classify the bound network count its traffic as unknown. Every
+retry still requires successful protection. Failed transitions retain the
+current session, retry transient errors once after 750 ms and abandon
+outdated attempts on a network change. An idle B waits for renewed demand
+without a fixed cooldown.
 
 ## Commands
 

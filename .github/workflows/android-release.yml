@@ -312,7 +312,7 @@ jobs:
         working-directory: levik_vpn_android
         env:
           TSUBASA_TURBO_ROUTES: ${{ secrets[format('TSUBASA_TURBO_ROUTES_{0}', inputs.version_code)] || secrets.TSUBASA_TURBO_ROUTES }}
-          TSUBASA_REQUIRE_TURBO: ${{ inputs.version_code == '137' && '1' || vars.TSUBASA_REQUIRE_TURBO }}
+          TSUBASA_REQUIRE_TURBO: ${{ (inputs.version_code == '137' || inputs.version_code == '138') && '1' || vars.TSUBASA_REQUIRE_TURBO }}
           LEVIK_CORE_MODULE_ROOT_PUBLIC_KEY: ${{ vars.LEVIK_CORE_MODULE_ROOT_PUBLIC_KEY }}
           LEVIK_CORE_MODULE_BACKUP_ROOT_PUBLIC_KEY: ${{ vars.LEVIK_CORE_MODULE_BACKUP_ROOT_PUBLIC_KEY }}
           LEVIK_DIRECT_SIGNING_STORE_FILE: ${{ runner.temp }}/levik-release-secrets/direct-release.keystore
@@ -343,7 +343,7 @@ jobs:
         working-directory: levik_vpn_android
         env:
           TSUBASA_TURBO_ROUTES: ${{ secrets[format('TSUBASA_TURBO_ROUTES_{0}', inputs.version_code)] || secrets.TSUBASA_TURBO_ROUTES }}
-          TSUBASA_REQUIRE_TURBO: ${{ inputs.version_code == '137' && '1' || vars.TSUBASA_REQUIRE_TURBO }}
+          TSUBASA_REQUIRE_TURBO: ${{ (inputs.version_code == '137' || inputs.version_code == '138') && '1' || vars.TSUBASA_REQUIRE_TURBO }}
           RELEASE_SCOPE: ${{ inputs.release_scope }}
         run: |
           set -euo pipefail

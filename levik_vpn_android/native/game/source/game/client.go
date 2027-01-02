@@ -16,14 +16,22 @@ import (
 
 const (
 	pingTimeout = 1500 * time.Millisecond
-	// Below the relay's 60 s session idle timeout with room for two lost pings.
-	idlePing      = 20 * time.Second
-	idleFresh     = 65 * time.Second
+	// Below the relay's 60 s session idle timeout with room for multiple lost pings when idle.
+	idlePing = 35 * time.Second
+	// Tighter keepalive while flows exist between packets.
+	flowPing = 20 * time.Second
+	// Retry interval if an idle ping gets no reply before relay session timeout.
+	idlePingRetry = 5 * time.Second
+	// Silence duration after which a relay may have expired the session without restarting.
+	relaySessionSilent = 55 * time.Second
+	idleFresh          = 65 * time.Second
 	activeSilence = 6 * time.Second
 	playingWindow = 5 * time.Second
 	fastPing      = 200 * time.Millisecond
 	activePing    = time.Second
 	idleTick      = 5 * time.Second
+	// One-time startup warmup window so a match launched right after connect has two copies.
+	startupWarmWindow = 10 * time.Second
 	// A pinned exit with no reply on any of its paths for this long is gone: the socket re-decides.
 	deadExit  = 15 * time.Second
 	flowIdle  = 60 * time.Second
@@ -80,6 +88,7 @@ type path struct {
 	misses        int
 	active        bool
 	authKey       string
+	authAckedKey  string
 	firstReplies  uint64
 }
 
@@ -131,6 +140,7 @@ type Client struct {
 	flowCount  int
 	pingSeq    uint32
 	controlSeq uint32
+	startedAt  time.Time
 	lastPacket time.Time
 	lastAll    time.Time
 	lastAuth   time.Time
@@ -227,7 +237,7 @@ func (c *Client) tickInterval(now time.Time) time.Duration {
 		if p.removed {
 			continue
 		}
-		if p.opening || p.transport == nil || p.transport.Closed() || !p.hasInstance || hasPendingPing(p, now) {
+		if p.opening || p.transport == nil || p.transport.Closed() || !p.hasInstance || !p.awaitingSince.IsZero() || hasPendingPing(p, now) {
 			return time.Second
 		}
 	}
@@ -294,6 +304,9 @@ func (c *Client) fresh(p *path) bool {
 
 func (c *Client) tick() {
 	now := c.now()
+	if c.startedAt.IsZero() {
+		c.startedAt = now
+	}
 	for _, p := range c.paths {
 		if p.removed || p.opening {
 			continue
@@ -337,7 +350,14 @@ func (c *Client) tick() {
 	c.warmMesh(now)
 	c.selectActive()
 	playing := c.playing()
-	all := now.Sub(c.lastAll) >= idlePing || (playing && now.Sub(c.lastAll) >= activePing)
+	idle := c.flowCount == 0 && !playing
+	pingCadence := flowPing
+	if playing {
+		pingCadence = activePing
+	} else if idle {
+		pingCadence = idlePing
+	}
+	all := c.lastAll.IsZero() || now.Sub(c.lastAll) >= pingCadence
 	if all {
 		c.lastAll = now
 	}
@@ -345,17 +365,26 @@ func (c *Client) tick() {
 		if p.removed || p.transport == nil || p.transport.Closed() {
 			continue
 		}
+		retrySilent := !p.awaitingSince.IsZero() && now.Sub(p.lastPing) >= idlePingRetry
 		// A path that never answered is asked every second until it does.
-		if all || (playing && p.active) || (!p.hasInstance && now.Sub(p.lastPing) >= activePing) {
+		if all || (playing && p.active) || (!p.hasInstance && now.Sub(p.lastPing) >= activePing) || retrySilent {
 			c.ping(p)
 		}
 	}
-	if c.cfg.RelayToken != "" && now.Sub(c.lastAuth) >= authEvery {
-		c.lastAuth = now
+	if c.cfg.RelayToken != "" && (c.lastAuth.IsZero() || now.Sub(c.lastAuth) >= authEvery) {
+		sentAuth := false
 		for _, p := range c.paths {
-			if c.usable(p) {
-				c.authenticate(p)
+			if !c.usable(p) {
+				continue
 			}
+			if idle && c.pathAuthenticated(p) {
+				continue
+			}
+			c.authenticate(p)
+			sentAuth = true
+		}
+		if sentAuth {
+			c.lastAuth = now
 		}
 	}
 	for _, e := range c.exits {
@@ -397,6 +426,7 @@ func (c *Client) open(p *path) {
 	}
 	p.transport, p.opening, p.active = nil, true, false
 	p.awaitingSince, p.lastReply = time.Time{}, time.Time{}
+	p.authKey, p.authAckedKey = "", ""
 	clear(p.sent)
 	p.epoch++
 	epoch, port, password := p.epoch, p.route.Port, c.cfg.Password
@@ -477,13 +507,25 @@ func (c *Client) control(p *path, kind wire.Kind, body any) {
 	c.send(p, &packet)
 }
 
+func (c *Client) pathSessionKey(p *path) string {
+	e := c.exitOf(p.exit)
+	return hex.EncodeToString(p.instance[:]) + ":" + hex.EncodeToString(e.session[:8])
+}
+
+func (c *Client) pathAuthenticated(p *path) bool {
+	e := c.exits[p.exit]
+	if e == nil || e.auth != "ok" || !p.hasInstance {
+		return false
+	}
+	return p.authAckedKey == c.pathSessionKey(p)
+}
+
 // authenticate hands the profile's token to the exit for this path's session.
 func (c *Client) authenticate(p *path) {
 	if c.cfg.RelayToken == "" {
 		return
 	}
-	e := c.exitOf(p.exit)
-	p.authKey = hex.EncodeToString(p.instance[:]) + ":" + hex.EncodeToString(e.session[:8])
+	p.authKey = c.pathSessionKey(p)
 	c.control(p, wire.KindAuth, map[string]string{"token": c.cfg.RelayToken})
 }
 
@@ -589,14 +631,25 @@ func (c *Client) chooseExit() string {
 // carry or will carry a match, and closes them for exits gone cold.
 func (c *Client) warmMesh(now time.Time) {
 	warm := map[string]bool{}
-	// Before the first socket the likely exit is warmed too: a match has a copy from its first packet.
-	for _, id := range []string{c.current, c.chooseExit()} {
-		if id != "" {
-			c.exitOf(id).warmAt = now
+	if c.flowCount > 0 || c.playing() {
+		for _, id := range []string{c.current, c.chooseExit()} {
+			if id != "" {
+				c.exitOf(id).warmAt = now
+			}
 		}
-	}
-	for _, w := range c.wires {
-		c.exitOf(w.exit).warmAt = now
+		for _, w := range c.wires {
+			c.exitOf(w.exit).warmAt = now
+		}
+	} else if !c.startedAt.IsZero() && now.Sub(c.startedAt) < startupWarmWindow {
+		// Warm the initial likely exit once at startup so an immediate match has two copies
+		// from packet #1; idle ticks do not refresh warmAt, so backup mesh paths cool down
+		// after warmFor and re-warm immediately on the first game packet.
+		if id := c.chooseExit(); id != "" {
+			e := c.exitOf(id)
+			if e.warmAt.IsZero() {
+				e.warmAt = now
+			}
+		}
 	}
 	for id, e := range c.exits {
 		warm[id] = !e.warmAt.IsZero() && now.Sub(e.warmAt) < warmFor
@@ -854,8 +907,12 @@ func (c *Client) receive(p *path, epoch int, data []byte) {
 		} else {
 			p.rttMs = p.rttMs*0.8 + sample*0.2
 		}
+		wasSilent := !p.lastReply.IsZero() && now.Sub(p.lastReply) >= relaySessionSilent
 		p.lastReply, p.awaitingSince = now, time.Time{}
-		if c.cfg.RelayToken != "" && p.authKey != hex.EncodeToString(instance[:])+":"+hex.EncodeToString(e.session[:8]) {
+		if wasSilent {
+			p.authKey, p.authAckedKey = "", ""
+		}
+		if c.cfg.RelayToken != "" && p.authKey != c.pathSessionKey(p) {
 			c.authenticate(p)
 		}
 	case wire.KindNodeInfo:
@@ -878,6 +935,11 @@ func (c *Client) receive(p *path, epoch int, data []byte) {
 			return
 		}
 		e.auth = body.Status
+		if body.Status == "ok" && p.hasInstance {
+			p.authAckedKey = c.pathSessionKey(p)
+		} else {
+			p.authAckedKey = ""
+		}
 		if note := p.exit + ":" + body.Status; body.Status != "ok" && !c.authNoted[note] && len(c.authNoted) < 64 {
 			c.authNoted[note] = true
 			c.log("Game: узел " + c.cfg.name(p.exit) + " не принял ключ Levik Game (" + body.Status + ")")

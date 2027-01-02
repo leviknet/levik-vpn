@@ -47,6 +47,12 @@ const (
 	DefaultSelfTestMs       = 5000
 	MinSelfTestMs           = 500
 	MaxSelfTestMs           = 15000
+
+	// Power-mode bitmask flags for levik_core_v1_set_power_mode.
+	PowerInteractive uint32 = 0
+	PowerScreenOff   uint32 = 1 << 0
+	PowerDozeOrSaver uint32 = 1 << 1
+	PowerPrimaryCell uint32 = 1 << 2
 )
 
 // Build metadata injected at link time (-ldflags "-X ...").
@@ -262,29 +268,30 @@ type StartResponse struct {
 
 // StatsResponse is returned by levik_core_v1_stats (strictly sanitized).
 type StatsResponse struct {
-	TurboState            string  `json:"turboState,omitempty"`
-	TurboReason           string  `json:"turboReason,omitempty"`
-	TurboBytesUp          uint64  `json:"turboBytesUp"`
-	TurboBytesDown        uint64  `json:"turboBytesDown"`
-	TurboAttempts         uint64  `json:"turboAttempts"`
-	State                 string  `json:"state"`
-	Connected             bool    `json:"connected"`
-	UptimeMs              int64   `json:"uptimeMs"`
-	RxBytes               uint64  `json:"rxBytes"`
-	TxBytes               uint64  `json:"txBytes"`
-	ActiveStreams         int     `json:"activeStreams"`
-	ActiveUDPAssociations int     `json:"activeUdpAssociations"`
-	MinRTTMs              int64   `json:"minRttMs"`
-	LastRTTMs             int64   `json:"lastRttMs"`
-	LossPct               float64 `json:"lossPct"`
-	FECOverheadPct        int     `json:"fecOverheadPct"`
-	DeliveredPackets      uint64  `json:"deliveredPackets"`
-	RecoveredPackets      uint64  `json:"recoveredPackets"`
-	SecuredPQ             bool    `json:"securedPq"`
-	DroppedRawPackets     uint64  `json:"droppedRawPackets"`
-	AuthFailures          uint64  `json:"authFailures"`
-	ProtectFailures       uint64  `json:"protectFailures"`
-	LastErrorCode         string  `json:"lastErrorCode"`
+	TurboMetrics          *TurboMetrics `json:"turboMetrics,omitempty"`
+	TurboState            string        `json:"turboState,omitempty"`
+	TurboReason           string        `json:"turboReason,omitempty"`
+	TurboBytesUp          uint64        `json:"turboBytesUp"`
+	TurboBytesDown        uint64        `json:"turboBytesDown"`
+	TurboAttempts         uint64        `json:"turboAttempts"`
+	State                 string        `json:"state"`
+	Connected             bool          `json:"connected"`
+	UptimeMs              int64         `json:"uptimeMs"`
+	RxBytes               uint64        `json:"rxBytes"`
+	TxBytes               uint64        `json:"txBytes"`
+	ActiveStreams         int           `json:"activeStreams"`
+	ActiveUDPAssociations int           `json:"activeUdpAssociations"`
+	MinRTTMs              int64         `json:"minRttMs"`
+	LastRTTMs             int64         `json:"lastRttMs"`
+	LossPct               float64       `json:"lossPct"`
+	FECOverheadPct        int           `json:"fecOverheadPct"`
+	DeliveredPackets      uint64        `json:"deliveredPackets"`
+	RecoveredPackets      uint64        `json:"recoveredPackets"`
+	SecuredPQ             bool          `json:"securedPq"`
+	DroppedRawPackets     uint64        `json:"droppedRawPackets"`
+	AuthFailures          uint64        `json:"authFailures"`
+	ProtectFailures       uint64        `json:"protectFailures"`
+	LastErrorCode         string        `json:"lastErrorCode"`
 }
 
 var sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
@@ -489,7 +496,7 @@ func TransitConfig(endpoint netip.AddrPort, encoded string) (*ValidatedConfig, e
 	if err != nil {
 		return nil, err
 	}
-	return &ValidatedConfig{Schema: 1, Generation: GenerationGen2, Host: endpoint.Addr(), Ports: []uint16{endpoint.Port()}, PSK: key, PresetID: PresetBalancedV1, Keepalive: 10 * time.Second, ConnWindowBytes: 8 << 20}, nil
+	return &ValidatedConfig{Schema: 1, Generation: GenerationGen2, Host: endpoint.Addr(), Ports: []uint16{endpoint.Port()}, PSK: key, PresetID: PresetBalancedV1, Keepalive: 25 * time.Second, ConnWindowBytes: 8 << 20}, nil
 }
 
 func parseLiteralHost(raw string) (netip.Addr, error) {

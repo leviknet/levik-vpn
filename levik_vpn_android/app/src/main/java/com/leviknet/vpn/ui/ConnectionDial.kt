@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,8 +67,9 @@ import androidx.lifecycle.compose.currentStateAsState
 import com.leviknet.vpn.LevikVpnApplication
 import com.leviknet.vpn.R
 import com.leviknet.vpn.vpn.VpnConnectionState
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -129,6 +131,10 @@ internal fun ConnectionDial(
     val motion = remember { DialMotion() }
     val energy by animateFloatAsState(target, if (animate) tween(900) else snap(), label = "Ribbon")
     val face by animateFloatAsState(target, if (animate) tween(420) else snap(), label = "Glass")
+    val currentTarget by rememberUpdatedState(target)
+    LaunchedEffect(target) {
+        motion.nudge()
+    }
     LaunchedEffect(animate, interactions) {
         motion.clearPress()
         if (animate) interactions.interactions.collect { event ->
@@ -143,10 +149,19 @@ internal fun ConnectionDial(
         if (!animate) return@LaunchedEffect
         var previous = withInfiniteAnimationFrameNanos { it }
         while (isActive) {
-            // Idle silk moves slowly. Keep full display cadence for the progress arc and touch.
-            if (!moving && !motion.responding) delay(20)
+            // Idle silk drifts slowly (~15–18 FPS). Keep full display cadence for the
+            // progress arc, touch ripple, and state glow transitions.
+            val idleDelayMs = connectionDialFrameDelayMs(
+                moving = moving,
+                responding = motion.responding,
+                energyDelta = abs(energy - currentTarget),
+            )
+            if (idleDelayMs > 0L) {
+                withTimeoutOrNull(idleDelayMs) { motion.awaitWake() }
+            }
             val now = withInfiniteAnimationFrameNanos { it }
-            val dt = ((now - previous) / 1_000_000_000f).coerceIn(0f, .075f) / durationScale
+            val maxDt = if (idleDelayMs > 0L) .12f else .075f
+            val dt = ((now - previous) / 1_000_000_000f).coerceIn(0f, maxDt) / durationScale
             previous = now
             motion.advance(dt, energy, moving)
         }
@@ -223,6 +238,14 @@ private fun smooth(t: Float): Float {
     return v * v * (3f - 2f * v)
 }
 
+internal const val CONNECTION_DIAL_IDLE_FRAME_DELAY_MS = 56L
+
+internal fun connectionDialFrameDelayMs(
+    moving: Boolean,
+    responding: Boolean,
+    energyDelta: Float,
+): Long = if (moving || responding || energyDelta >= 0.005f) 0L else CONNECTION_DIAL_IDLE_FRAME_DELAY_MS
+
 /** Draw-only time. No per-frame composition, and the clock does not jump after a dialog. */
 private class DialMotion {
     var phase by mutableFloatStateOf(.58f)
@@ -230,15 +253,26 @@ private class DialMotion {
     var touchAge by mutableFloatStateOf(2f)
     var depth by mutableFloatStateOf(0f)
     private var releasedAt = 0f
+    private val wake = Channel<Unit>(Channel.CONFLATED)
     val responding get() = touchAge < 1f
+
+    suspend fun awaitWake() {
+        wake.receive()
+    }
+
+    fun nudge() {
+        wake.trySend(Unit)
+    }
 
     fun press() {
         touchAge = 0f
         releasedAt = Float.POSITIVE_INFINITY
+        wake.trySend(Unit)
     }
 
     fun release() {
         releasedAt = touchAge.coerceAtLeast(.115f)
+        wake.trySend(Unit)
     }
 
     fun clearPress() {

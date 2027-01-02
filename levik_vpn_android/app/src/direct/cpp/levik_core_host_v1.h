@@ -72,6 +72,19 @@ typedef int32_t (*levik_core_v1_wake_fn)(
     int32_t timeout_ms,
     char** out_err
 );
+
+/* Optional Host API v1 power-mode hint flags for levik_core_v1_set_power_mode. */
+#define LEVIK_CORE_V1_POWER_INTERACTIVE   0u
+#define LEVIK_CORE_V1_POWER_SCREEN_OFF    1u
+#define LEVIK_CORE_V1_POWER_DOZE_OR_SAVER 2u
+#define LEVIK_CORE_V1_POWER_PRIMARY_CELL  4u
+
+/* Optional v1 extension: non-blocking power/radio mode hint. */
+typedef int32_t (*levik_core_v1_set_power_mode_fn)(
+    uint64_t handle,
+    uint32_t mode_flags
+);
+
 typedef int32_t (*levik_core_v1_stop_fn)(
     uint64_t handle,
     int32_t timeout_ms,

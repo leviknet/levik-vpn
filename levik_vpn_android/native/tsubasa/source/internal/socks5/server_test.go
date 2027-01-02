@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
+	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -259,6 +262,171 @@ func TestTCPConnectAndUDPAssociateAndTeardown(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatalf("Serve did not exit cleanly within timeout")
+	}
+}
+
+type fakeTimeoutDialer struct {
+	mu     sync.Mutex
+	closed map[string]chan struct{}
+}
+
+func (d *fakeTimeoutDialer) OpenTCP(context.Context, string) (net.Conn, error) {
+	return nil, errors.New("unused")
+}
+
+func (d *fakeTimeoutDialer) OpenUDP(_ context.Context, target string) (relay.DatagramFlow, error) {
+	ch := make(chan struct{})
+	d.mu.Lock()
+	if d.closed == nil {
+		d.closed = map[string]chan struct{}{}
+	}
+	d.closed[target] = ch
+	d.mu.Unlock()
+	return &silentUDPFlow{closed: ch}, nil
+}
+
+func (d *fakeTimeoutDialer) closedCh(target string) chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.closed[target]
+}
+
+type silentUDPFlow struct {
+	mu       sync.Mutex
+	deadline time.Time
+	wake     chan struct{}
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func (f *silentUDPFlow) SendDatagram([]byte) error { return nil }
+func (f *silentUDPFlow) SetReadDeadline(t time.Time) error {
+	f.mu.Lock()
+	f.deadline = t
+	if f.wake != nil {
+		select {
+		case f.wake <- struct{}{}:
+		default:
+		}
+	}
+	f.mu.Unlock()
+	return nil
+}
+func (f *silentUDPFlow) ReadDatagram() ([]byte, error) {
+	f.mu.Lock()
+	if f.wake == nil {
+		f.wake = make(chan struct{}, 1)
+	}
+	wake := f.wake
+	f.mu.Unlock()
+	for {
+		f.mu.Lock()
+		dl := f.deadline
+		f.mu.Unlock()
+		var timerCh <-chan time.Time
+		var timer *time.Timer
+		if !dl.IsZero() {
+			wait := time.Until(dl)
+			if wait <= 0 {
+				return nil, os.ErrDeadlineExceeded
+			}
+			timer = time.NewTimer(wait)
+			timerCh = timer.C
+		}
+		select {
+		case <-f.closed:
+			if timer != nil {
+				timer.Stop()
+			}
+			return nil, net.ErrClosed
+		case <-wake:
+			if timer != nil {
+				timer.Stop()
+			}
+		case <-timerCh:
+			return nil, os.ErrDeadlineExceeded
+		}
+	}
+}
+func (f *silentUDPFlow) Close() error {
+	f.once.Do(func() { close(f.closed) })
+	return nil
+}
+
+func TestUDPIdleTimeoutDNSVsNonDNS(t *testing.T) {
+	origDNS, origOther := udpDNSIdleTimeout, udpIdleTimeout
+	udpDNSIdleTimeout = 80 * time.Millisecond
+	udpIdleTimeout = 450 * time.Millisecond
+	t.Cleanup(func() {
+		udpDNSIdleTimeout = origDNS
+		udpIdleTimeout = origOther
+	})
+
+	dialer := &fakeTimeoutDialer{}
+	user, pass := []byte("dns_u"), []byte("dns_p_secret")
+	srv, err := ListenLoopback(user, pass, dialer)
+	if err != nil {
+		t.Fatalf("ListenLoopback: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	ctrl := dialAndAuthSocks5(t, srv.ListenAddr(), user, pass)
+	defer ctrl.Close()
+	if _, err := ctrl.Write([]byte{0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
+		t.Fatalf("write UDP ASSOCIATE: %v", err)
+	}
+	var rep [10]byte
+	if _, err := io.ReadFull(ctrl, rep[:]); err != nil || rep[1] != 0x00 {
+		t.Fatalf("UDP ASSOCIATE failed: %v %v", rep, err)
+	}
+	relayPort := int(binary.BigEndian.Uint16(rep[8:10]))
+	udpClient, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: relayPort})
+	if err != nil {
+		t.Fatalf("dial UDP: %v", err)
+	}
+	defer udpClient.Close()
+
+	sendTo := func(port uint16) {
+		dg := []byte{0, 0, 0, 0x01, 198, 51, 100, 1, byte(port >> 8), byte(port), 'q'}
+		if _, err := udpClient.Write(dg); err != nil {
+			t.Fatalf("write udp port %d: %v", port, err)
+		}
+	}
+	sendTo(53)
+	sendTo(443)
+
+	// Wait for both targets to be registered.
+	deadline := time.Now().Add(time.Second)
+	for (dialer.closedCh("198.51.100.1:53") == nil || dialer.closedCh("198.51.100.1:443") == nil) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	dnsCh := dialer.closedCh("198.51.100.1:53")
+	quicCh := dialer.closedCh("198.51.100.1:443")
+	if dnsCh == nil || quicCh == nil {
+		t.Fatalf("expected both DNS and non-DNS UDP targets to open")
+	}
+
+	// DNS flow (port 53) MUST close promptly (~80ms) while non-DNS (port 443) stays open (~450ms).
+	select {
+	case <-dnsCh:
+	case <-time.After(300 * time.Millisecond):
+		t.Fatalf("DNS port-53 UDP flow did not expire at shorter DNS idle timeout")
+	}
+	select {
+	case <-quicCh:
+		t.Fatalf("non-DNS port-443 UDP flow expired too early (should retain longer udpIdleTimeout)")
+	default:
+	}
+	select {
+	case <-quicCh:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("non-DNS port-443 UDP flow did not expire after udpIdleTimeout")
 	}
 }
 

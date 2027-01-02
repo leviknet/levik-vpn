@@ -46,6 +46,8 @@ interface ICoreHostService {
 
     boolean notifyWake(String sessionId);
 
+    boolean setPowerMode(String sessionId, int modeFlags);
+
     boolean stopSession(String sessionId);
 
     void shutdownProcess();

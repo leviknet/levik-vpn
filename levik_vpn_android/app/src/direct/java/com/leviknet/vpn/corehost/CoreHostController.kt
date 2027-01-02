@@ -1,12 +1,12 @@
 package com.leviknet.vpn.corehost
 
 import com.leviknet.vpn.core.telemetry.CoreUpdateObservation
-import com.leviknet.vpn.core.telemetry.TurboDiagnostics
 import com.leviknet.vpn.vpn.LocalProxyEndpoint
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +62,8 @@ class CoreHostController(
     }
 
     private val statusFlows = ConcurrentHashMap<CoreModuleId, MutableStateFlow<CoreModuleStatus>>()
+    private val idleReapJobs = ConcurrentHashMap<CoreProcessSlotId, Job>()
+    private val retireEpoch = AtomicLong(0L)
     @Volatile
     private var lastUpdate: CoreUpdateObservation? = null
 
@@ -288,6 +290,7 @@ class CoreHostController(
                 targetSha256 = entry.sha256,
                 sessionId = sessionId,
             )
+            idleReapJobs.remove(slotConnection.slotId)?.cancel()
 
             val handleRef = arrayOfNulls<ManagedCoreSessionHandle>(1)
             val startOutcome = slotConnection.startSession(
@@ -298,6 +301,7 @@ class CoreHostController(
                 hostApiVersion = CoreHostValidation.HOST_API_V1,
                 configSchema = request.configSchema,
                 configJson = request.configJson,
+                primaryTransport = request.primaryTransport,
                 alternatePath = request.alternatePath.takeIf { request.moduleId == CoreModuleId.TSUBASA },
                 protectAndBind = { fd ->
                     if (activeSessionClosed.get()) false else request.protectAndBind(fd)
@@ -332,9 +336,9 @@ class CoreHostController(
             )
             handleRef[0] = managed
 
-            // Cleanly retire any idle slot holding an older .so now that the new session is active.
+            // Cleanly retire any idle slot (older SHA or duplicate standby) now that the new session is active.
             scope.launch {
-                slotPool.retireIdleSlotsNotMatching(request.moduleId, entry.sha256)
+                slotPool.retireIdleSlotsExcept(request.moduleId, keepSlotId = slotConnection.slotId)
             }
             return managed
         } catch (error: CancellationException) {
@@ -440,6 +444,27 @@ class CoreHostController(
         reportPendingCheck(moduleId, "hint")
     }
 
+    override fun retireIdleSlots() {
+        retireEpoch.incrementAndGet()
+        idleReapJobs.values.forEach { it.cancel() }
+        idleReapJobs.clear()
+        scope.launch {
+            slotPool.retireAllIdleSlots()
+        }
+    }
+
+    private fun scheduleIdleSlotReap(slotId: CoreProcessSlotId) {
+        val timeoutMs = featureConfig.idleSlotTimeoutMs
+        if (timeoutMs <= 0L) return
+        idleReapJobs.remove(slotId)?.cancel()
+        val job = scope.launch {
+            delay(timeoutMs)
+            slotPool.retireSlotIfIdle(slotId)
+        }
+        idleReapJobs[slotId] = job
+        job.invokeOnCompletion { idleReapJobs.remove(slotId, job) }
+    }
+
     // Periodic work and a configuration hint can overlap in one process.
     private val syncLock = Mutex()
 
@@ -451,7 +476,11 @@ class CoreHostController(
         for (moduleId in CoreModuleId.entries) {
             val adapter = adapters.adapterFor(moduleId)
             val engine = updateEngines[moduleId] ?: continue
-            if (disabledReason(moduleId) == null) report(moduleId, "checking", if (fromHint) "hint" else "periodic")
+            if (disabledReason(moduleId) == null &&
+                (!checkNetworkPolicy || preferences.allowBackgroundDownloadOnCurrentNetwork())
+            ) {
+                report(moduleId, "checking", if (fromHint) "hint" else "periodic")
+            }
             val outcome = engine.syncOnce(
                 remoteUpdatesEnabled = remoteCoreUpdatesEnabled,
                 moduleFeatureEnabled = adapter.enabledByFeatureFlag,
@@ -549,6 +578,8 @@ class CoreHostController(
                 }
             }
         override val hostApiVersion: Int = CoreHostValidation.HOST_API_V1
+        override val isTurboActive: Boolean
+            get() = !closedFlag.get() && slotConnection.isTurboActive
 
         private val pathVerified = AtomicBoolean(false)
         private val promoted = AtomicBoolean(false)
@@ -587,6 +618,11 @@ class CoreHostController(
             return slotConnection.notifyWake(sessionId)
         }
 
+        override suspend fun setPowerMode(modeFlags: Int): Boolean {
+            if (closedFlag.get()) return false
+            return slotConnection.setPowerMode(sessionId, modeFlags)
+        }
+
         override suspend fun stats(): CoreSessionStats? {
             if (closedFlag.get()) return null
             val raw = slotConnection.getStats(sessionId) ?: return null
@@ -601,9 +637,7 @@ class CoreHostController(
                 fecOverheadPct = raw.fecOverheadPct?.coerceIn(0, 500),
                 lossPct = raw.lossPct.takeIf { it.isFinite() }?.roundToInt()?.coerceIn(0, 100),
                 rttMs = raw.lastRttMs.coerceIn(0, 30_000),
-                turbo = raw.turboState?.let {
-                    TurboDiagnostics(it, raw.turboReason, raw.turboBytesUp, raw.turboBytesDown, raw.turboAttempts)
-                },
+                turbo = raw.turboDiagnostics(),
             )
         }
 
@@ -634,9 +668,10 @@ class CoreHostController(
             // Keep the slot marked busy until remote stopSession() completes so a rapid
             // reconnect or server switch cleanly uses the standby slot instead of colliding
             // with an in-flight teardown ("busy").
+            val stopEpoch = retireEpoch.get()
             scope.launch {
                 runCatching { slotConnection.stopSession(sessionId) }
-                val keepWarm = voluntary && slotConnection.isAlive
+                val keepWarm = voluntary && slotConnection.isAlive && retireEpoch.get() == stopEpoch
                 val shutdownConn = slotPool.releaseSlot(
                     slotId = slotConnection.slotId,
                     sessionId = sessionId,
@@ -645,6 +680,15 @@ class CoreHostController(
                 )
                 if (shutdownConn != null) {
                     runCatching { shutdownConn.shutdownAndAwaitExit() }
+                } else if (keepWarm) {
+                    if (retireEpoch.get() != stopEpoch) {
+                        // retireIdleSlots() raced between the initial check and releaseSlot(); retire now.
+                        slotPool.retireSlotIfIdle(slotConnection.slotId)
+                    } else {
+                        // Never leave a second idle slot resident, and reap this slot after bounded idle time.
+                        slotPool.retireIdleSlotsExcept(moduleId, keepSlotId = slotConnection.slotId)
+                        scheduleIdleSlotReap(slotConnection.slotId)
+                    }
                 }
                 store.unpinHash(entry.sha256)
                 publishStatus(moduleId)

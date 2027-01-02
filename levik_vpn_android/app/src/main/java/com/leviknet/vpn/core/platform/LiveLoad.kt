@@ -75,8 +75,14 @@ object LiveLoadPolicy {
     /** A load answer is asked for again after this. */
     const val MAX_AGE_MS = 30_000L
 
-    /** While an automatic connection runs on a screen in use: often enough to notice a full node. */
+    /** While an automatic connection runs with the app visible: often enough to notice a full node. */
     const val CONNECTED_EVERY_MS = 60_000L
+
+    /** While an automatic connection runs in the background (screen on, app not visible). */
+    const val CONNECTED_BACKGROUND_EVERY_MS = 5 * 60_000L
+
+    fun connectedIntervalMs(foreground: Boolean): Long =
+        if (foreground) CONNECTED_EVERY_MS else CONNECTED_BACKGROUND_EVERY_MS
 
     /** While the current node is full, to confirm it before moving. */
     const val FULL_RECHECK_MS = 2 * 60_000L

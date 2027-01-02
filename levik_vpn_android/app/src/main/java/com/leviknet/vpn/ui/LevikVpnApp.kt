@@ -333,6 +333,7 @@ fun LevikVpnApp(viewModel: AppViewModel) {
                 )
                 else -> MainContent(
                     state = state,
+                    trafficMetrics = viewModel.trafficMetrics,
                     snackbarHostState = snackbarHostState,
                     onTabSelected = viewModel::selectTab,
                     onPreviousTab = viewModel::backToPreviousTab,
@@ -1741,6 +1742,7 @@ internal fun LoginScreen(
 @Composable
 private fun MainContent(
     state: AppUiState,
+    trafficMetrics: kotlinx.coroutines.flow.StateFlow<VpnTrafficMetrics>,
     snackbarHostState: SnackbarHostState,
     onTabSelected: (AppTab) -> Unit,
     onPreviousTab: () -> Unit,
@@ -1867,6 +1869,7 @@ private fun MainContent(
             AppTab.HOME -> HomeScreen(
                 modifier = contentModifier,
                 state = state,
+                trafficMetrics = trafficMetrics,
                 onRunDiagnostics = onRunDiagnostics,
                 onRecheckInternet = onRecheckInternet,
                 onRepair = onRepair,
@@ -1920,7 +1923,7 @@ private fun MainContent(
             AppTab.STATS -> StatsScreen(
                 modifier = contentModifier,
                 vpn = state.vpn,
-                liveSpeedHistory = state.liveSpeedHistory,
+                trafficMetrics = trafficMetrics,
                 trafficHistory = state.trafficHistory,
                 perAppTraffic = state.perAppTraffic,
                 onRunDiagnostics = onRunDiagnostics,
@@ -2230,6 +2233,7 @@ private fun HomeScreen(
     onRepair: (RepairAction) -> Unit,
     modifier: Modifier,
     state: AppUiState,
+    trafficMetrics: kotlinx.coroutines.flow.StateFlow<VpnTrafficMetrics>,
     onConnect: () -> Unit,
     onReconnectAll: () -> Unit,
     onTrial: () -> Unit,
@@ -2257,6 +2261,7 @@ private fun HomeScreen(
     ConnectionOverview(
         state, modifier, onSettings, onDrop, onConnect, onResumeVpn, onOpenPauseVpn, onServers,
         onOpenRoutingPreset, onStats,
+        trafficMetrics = trafficMetrics,
         notices = {
             sharingBanner()
             state.announcements.forEach { announcement ->

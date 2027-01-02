@@ -1,5 +1,6 @@
 package com.leviknet.vpn.corehost
 
+import com.leviknet.vpn.vpn.TsubasaTransport
 import java.net.InetAddress
 import java.util.Base64
 import kotlinx.serialization.Serializable
@@ -76,11 +77,20 @@ data class TsubasaCoreConfig(
     companion object {
         const val DEFAULT_GENERATION = "gen2"
         const val DEFAULT_PRESET_ID = "balanced-v1"
-        const val DEFAULT_KEEPALIVE_MS = 15_000
+        const val DEFAULT_KEEPALIVE_MS = 30_000
+        const val CELLULAR_KEEPALIVE_MS = 30_000
+        const val WIFI_KEEPALIVE_MS = 45_000
         const val DEFAULT_CONN_WINDOW_BYTES = 8 * 1024 * 1024
         const val DEFAULT_LOG_LEVEL = "warn"
         const val MAX_PORTS = 8
         val DEFAULT_REQUIRED_CAPABILITIES = listOf("streams", "datagrams")
+
+        /** Transport-aware keepalive within Host API v1 bounds (5_000..60_000 ms). */
+        internal fun keepaliveMsForTransport(transport: TsubasaTransport): Int = when (transport) {
+            TsubasaTransport.WIFI -> WIFI_KEEPALIVE_MS
+            TsubasaTransport.MOBILE -> CELLULAR_KEEPALIVE_MS
+            TsubasaTransport.OTHER -> DEFAULT_KEEPALIVE_MS
+        }
 
         private val SESSION_ID_REGEX = Regex("^[A-Za-z0-9._-]{1,96}$")
         private val BASE64URL_43_REGEX = Regex("^[A-Za-z0-9_-]{43}$")
@@ -259,6 +269,7 @@ data class CoreHostFeatureConfig(
     val channel: String = DEFAULT_CHANNEL,
     val stabilityPromotionMs: Long = DEFAULT_STABILITY_PROMOTION_MS,
     val lowRamMemoryClassThresholdMb: Int = DEFAULT_LOW_RAM_THRESHOLD_MB,
+    val idleSlotTimeoutMs: Long = DEFAULT_IDLE_SLOT_TIMEOUT_MS,
 ) {
     fun adapterFor(moduleId: CoreModuleId): CoreModuleAdapterDescriptor = when (moduleId) {
         CoreModuleId.TSUBASA -> CoreModuleAdapterDescriptor(
@@ -291,5 +302,6 @@ data class CoreHostFeatureConfig(
         const val DEFAULT_CHANNEL = "stable"
         const val DEFAULT_STABILITY_PROMOTION_MS = 60_000L
         const val DEFAULT_LOW_RAM_THRESHOLD_MB = 192
+        const val DEFAULT_IDLE_SLOT_TIMEOUT_MS = 45_000L
     }
 }

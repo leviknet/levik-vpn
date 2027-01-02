@@ -78,6 +78,8 @@ object PresencePolicy {
     /** The server forgets a device three minutes after its last report. */
     const val REFRESH_MS = 2 * 60 * 1_000L
     const val IDLE_TIMEOUT_MS = 70_000
+    /** Grace window before suspending the live SSE stream on screen-off when presence sharing is off. */
+    const val SCREEN_OFF_GRACE_MS = 45_000L
     private val RETRY_DELAYS_MS = longArrayOf(2_000, 5_000, 15_000, 30_000, 60_000)
     private val COUNTRY = Regex("^[A-Za-z]{2}$")
 
@@ -95,6 +97,27 @@ object PresencePolicy {
      */
     fun online(foreground: Boolean, state: VpnConnectionState): Boolean =
         foreground || state in RUNNING
+
+    /**
+     * Whether the persistent SSE stream and periodic presence heartbeats should stay open now.
+     * While the screen is off in the background with no active/held LevikDrop transfer and
+     * [sharePresence] is disabled, suspend cleanly so the VPN transport can enter idle sleep.
+     * When [sharePresence] is enabled, keep SSE live even on single-device accounts so Family
+     * Help, Web Cabinet Remote Control, Sign-in Approval pushes, Account Notices, and LevikDrop
+     * remain reachable while locked.
+     */
+    fun shouldKeepLiveStream(
+        authenticated: Boolean,
+        foreground: Boolean,
+        vpnState: VpnConnectionState,
+        interactive: Boolean,
+        sharePresence: Boolean,
+        hasOpenOrHeldDropTransfer: Boolean,
+    ): Boolean {
+        if (!authenticated || !online(foreground, vpnState)) return false
+        if (foreground || interactive || hasOpenOrHeldDropTransfer) return true
+        return sharePresence
+    }
 
     /** Grows while the server is unreachable; a stream that delivered events resets it. */
     fun retryDelayMs(failures: Int, jitter: Double): Long {

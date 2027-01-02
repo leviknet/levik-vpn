@@ -27,6 +27,7 @@ data class StoredModuleEntry(
     val minApi: Int,
     val releaseNumber: Long,
     val isBuiltIn: Boolean = false,
+    val manifestSha256: String? = null,
 ) {
     fun isCompatibleWith(
         apkVersionCode: Int,
@@ -122,8 +123,17 @@ class CoreLaunchJournal(
 ) {
     private val lock = Any()
     private var state: CoreModuleJournalState = loadOrDefault()
+    @Volatile
+    private var lastCheckedAtVolatile: Long? = state.lastCheckedAtEpochMs
 
-    fun snapshot(): CoreModuleJournalState = synchronized(lock) { state }
+    fun snapshot(): CoreModuleJournalState = synchronized(lock) {
+        val checkedAt = lastCheckedAtVolatile
+        if (checkedAt != null && checkedAt != state.lastCheckedAtEpochMs) {
+            state.copy(lastCheckedAtEpochMs = checkedAt)
+        } else {
+            state
+        }
+    }
 
     fun update(transform: (CoreModuleJournalState) -> CoreModuleJournalState): CoreModuleJournalState =
         synchronized(lock) {
@@ -219,7 +229,9 @@ class CoreLaunchJournal(
     fun recordVerifiedPointer(
         verified: VerifiedChannelPointer,
         checkedAtEpochMs: Long,
-    ): CoreModuleJournalState = update { current ->
+    ): CoreModuleJournalState = synchronized(lock) {
+        lastCheckedAtVolatile = checkedAtEpochMs
+        val current = state
         val pointer = verified.pointer
         val mergedDenied = current.deniedHashes + verified.normalizedDeniedHashes
         val nextMax = maxOf(current.maxAcceptedReleaseNumber, pointer.releaseNumber)
@@ -241,20 +253,30 @@ class CoreLaunchJournal(
             it.module.sha256 in mergedDenied || it.module.releaseNumber < pointer.releaseNumber
         }
 
-        current.copy(
-            maxAcceptedReleaseNumber = nextMax,
-            acceptedPointerDigests = nextDigests,
-            deniedHashes = mergedDenied,
-            activeEntry = nextActive ?: nextPrev,
-            previousWorkingEntry = if (nextActive != null) nextPrev else null,
-            stagedCandidate = nextStaged,
-            lastFallbackReasonCode = if (activeDenied || prevDenied || stagedDenied) {
-                CoreFallbackReason.DENIED_BY_POLICY.code
-            } else {
-                current.lastFallbackReasonCode
-            },
-            lastCheckedAtEpochMs = checkedAtEpochMs,
+        val durableNext = sanitize(
+            current.copy(
+                maxAcceptedReleaseNumber = nextMax,
+                acceptedPointerDigests = nextDigests,
+                deniedHashes = mergedDenied,
+                activeEntry = nextActive ?: nextPrev,
+                previousWorkingEntry = if (nextActive != null) nextPrev else null,
+                stagedCandidate = nextStaged,
+                lastFallbackReasonCode = if (activeDenied || prevDenied || stagedDenied) {
+                    CoreFallbackReason.DENIED_BY_POLICY.code
+                } else {
+                    current.lastFallbackReasonCode
+                },
+            ),
         )
+        // Skip disk fsync when an unchanged pointer was re-verified and no security state changed.
+        if (durableNext != current) {
+            val persisted = durableNext.copy(lastCheckedAtEpochMs = checkedAtEpochMs)
+            persistAtomic(persisted)
+            state = persisted
+            persisted
+        } else {
+            current.copy(lastCheckedAtEpochMs = checkedAtEpochMs)
+        }
     }
 
     fun referencedHashes(): Set<String> = synchronized(lock) {

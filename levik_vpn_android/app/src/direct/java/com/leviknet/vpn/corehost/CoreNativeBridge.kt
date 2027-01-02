@@ -1,8 +1,11 @@
 package com.leviknet.vpn.corehost
 
+import com.leviknet.vpn.core.telemetry.TurboDiagnostics
+import com.leviknet.vpn.core.telemetry.TurboMetrics
 import androidx.annotation.Keep
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 
 /**
  * Callback interface invoked from `levik_core_host_jni.c` on Go OS threads.
@@ -15,6 +18,9 @@ interface CoreNativeCallbacks {
 
     @Keep
     fun onProtectAlternateFd(fd: Int): Boolean
+
+    @Keep
+    fun onProtectClassifiedFd(fd: Int, alternate: Boolean): Int
 
     @Keep
     fun onNativeEvent(handle: Long, eventJson: String)
@@ -119,8 +125,18 @@ data class NativeStatsOutput(
     val turboBytesUp: Long = 0L,
     val turboBytesDown: Long = 0L,
     val turboAttempts: Long = 0L,
+    val turboMetrics: JsonElement? = null,
     val lastErrorCode: String = "",
 )
+
+// Decode the optional extension separately so a malformed metric cannot discard all legacy stats.
+internal fun NativeStatsOutput.turboDiagnostics(): TurboDiagnostics? = turboState?.let { state ->
+    val metrics = turboMetrics?.let { element ->
+        runCatching { CoreNativeBridge.WIRE_JSON.decodeFromJsonElement(TurboMetrics.serializer(), element) }
+            .getOrNull()?.takeIf { it.validAfter() }
+    }
+    TurboDiagnostics(state, turboReason, turboBytesUp, turboBytesDown, turboAttempts, metrics = metrics)
+}
 
 @Serializable
 data class NativeEventPayload(
@@ -142,6 +158,7 @@ interface NativeModuleDriver {
     fun stats(handle: Long): NativeCallResult
     fun networkChanged(handle: Long, timeoutMs: Int): NativeVoidResult
     fun wake(handle: Long, timeoutMs: Int): NativeVoidResult
+    fun setPowerMode(handle: Long, modeFlags: Int): Int = CoreNativeBridge.ERR_OK
     fun stop(handle: Long, timeoutMs: Int): NativeVoidResult
 }
 
@@ -272,6 +289,11 @@ object CoreNativeBridge : NativeModuleDriver {
         )
     }
 
+    override fun setPowerMode(handle: Long, modeFlags: Int): Int {
+        ensureBridgeLoaded()
+        return nativeSetPowerMode(handle, modeFlags)
+    }
+
     override fun stop(handle: Long, timeoutMs: Int): NativeVoidResult {
         ensureBridgeLoaded()
         val raw = nativeStop(handle, timeoutMs) ?: return NativeVoidResult(ERR_INTERNAL, null)
@@ -319,5 +341,6 @@ object CoreNativeBridge : NativeModuleDriver {
     @JvmStatic private external fun nativeStats(handle: Long): Array<String?>?
     @JvmStatic private external fun nativeNetworkChanged(handle: Long, timeoutMs: Int): Array<String?>?
     @JvmStatic private external fun nativeWake(handle: Long, timeoutMs: Int): Array<String?>?
+    @JvmStatic private external fun nativeSetPowerMode(handle: Long, modeFlags: Int): Int
     @JvmStatic private external fun nativeStop(handle: Long, timeoutMs: Int): Array<String?>?
 }

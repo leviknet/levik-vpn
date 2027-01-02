@@ -269,3 +269,97 @@ func TestSenderGivesUpOnAGoneReceiver(t *testing.T) {
 		t.Fatalf("low=%d seq=%d gaveUp=%d: the stale pieces still hold the window", q.low, q.seq, q.gaveUp)
 	}
 }
+
+func TestStripedIdleLoopsZeroWakeupsAndWakeOnTraffic(t *testing.T) {
+	a := &lossyLane{loss: 0, delay: 5 * time.Millisecond, rnd: rand.New(rand.NewSource(11))}
+	b := &lossyLane{loss: 0, delay: 5 * time.Millisecond, rnd: rand.New(rand.NewSource(22))}
+	a.peer, b.peer = b, a
+
+	A := NewStripedTransportAuto([]Transport{a}, nil, 1, true)
+	B := NewStripedTransportAuto([]Transport{b}, nil, 1, true)
+
+	gotCh := make(chan string, 16)
+	B.Receive(func(p []byte) { gotCh <- string(p) })
+	if err := A.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := B.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer A.Stop()
+	defer B.Stop()
+
+	// 1. Freshly started idle transport must sleep at 0 Hz (no 10 ms / 5 ms / 100 ms ticks).
+	time.Sleep(150 * time.Millisecond)
+	if got := A.ackTicks.Load() + A.lossTicks.Load() + A.ro.holeTicks.Load() + A.scaleTicks.Load(); got != 0 {
+		t.Fatalf("sender idle ticks=%d (ack=%d loss=%d hole=%d scale=%d), want 0",
+			got, A.ackTicks.Load(), A.lossTicks.Load(), A.ro.holeTicks.Load(), A.scaleTicks.Load())
+	}
+	if got := B.ackTicks.Load() + B.lossTicks.Load() + B.ro.holeTicks.Load() + B.scaleTicks.Load(); got != 0 {
+		t.Fatalf("receiver idle ticks=%d (ack=%d loss=%d hole=%d scale=%d), want 0",
+			got, B.ackTicks.Load(), B.lossTicks.Load(), B.ro.holeTicks.Load(), B.scaleTicks.Load())
+	}
+
+	// 2. Sending traffic wakes lossLoop/autoscaleLoop on sender and ackLoop on receiver immediately.
+	for i := 0; i < 5; i++ {
+		if err := A.Send([]byte("burst-frame")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		select {
+		case msg := <-gotCh:
+			if msg != "burst-frame" {
+				t.Fatalf("unexpected payload %q", msg)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for frame %d", i)
+		}
+	}
+	if A.lossTicks.Load() == 0 || A.scaleTicks.Load() == 0 || B.ackTicks.Load() == 0 {
+		t.Fatalf("expected loops to wake on traffic: A.loss=%d A.scale=%d B.ack=%d",
+			A.lossTicks.Load(), A.scaleTicks.Load(), B.ackTicks.Load())
+	}
+
+	// 3. Once acked and lane 1 s pacing/stat windows close, all loops must return to 0 Hz sleep.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !A.snd.needsLossTick() && !B.snd.needsLossTick() {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	// Let the final tick after settle stop its ticker cleanly (autoscale checks every 1s).
+	time.Sleep(1150 * time.Millisecond)
+	snapA := [4]uint64{A.ackTicks.Load(), A.lossTicks.Load(), A.ro.holeTicks.Load(), A.scaleTicks.Load()}
+	snapB := [4]uint64{B.ackTicks.Load(), B.lossTicks.Load(), B.ro.holeTicks.Load(), B.scaleTicks.Load()}
+	time.Sleep(250 * time.Millisecond)
+	afterA := [4]uint64{A.ackTicks.Load(), A.lossTicks.Load(), A.ro.holeTicks.Load(), A.scaleTicks.Load()}
+	afterB := [4]uint64{B.ackTicks.Load(), B.lossTicks.Load(), B.ro.holeTicks.Load(), B.scaleTicks.Load()}
+	if afterA != snapA {
+		t.Fatalf("sender woke while idle after burst: before=%v after=%v", snapA, afterA)
+	}
+	if afterB != snapB {
+		t.Fatalf("receiver woke while idle after burst: before=%v after=%v", snapB, afterB)
+	}
+
+	// 4. Subsequent frame after idle sleep wakes loops and delivers immediately (including RTO recovery).
+	a.mu.Lock()
+	a.loss = 1.0 // drop first attempt so lossLoop RTO must wake and retransmit
+	a.mu.Unlock()
+	if err := A.Send([]byte("after-idle")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	a.mu.Lock()
+	a.loss = 0.0
+	a.mu.Unlock()
+	select {
+	case msg := <-gotCh:
+		if msg != "after-idle" {
+			t.Fatalf("unexpected payload %q", msg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RTO recovery after idle sleep")
+	}
+}

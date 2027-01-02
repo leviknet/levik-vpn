@@ -98,6 +98,8 @@ class AppRepository(
     private var pendingServiceRoutes: CachedServiceRoutes? = null
     private val lastServiceRouteReport = MutableStateFlow<ServiceRouteReport?>(null)
     private var serviceRouteSubscriptionId: String? = null
+    private val tsubasaCacheLock = Any()
+    private val tsubasaRevisionCache = TsubasaAssignmentRevisionCache()
 
     val session: StateFlow<SessionStatus> = _session.asStateFlow()
     val account: StateFlow<MobileAccountResponse?> = _account.asStateFlow()
@@ -653,7 +655,9 @@ class AppRepository(
                     val effectiveBlock = effective?.let {
                         TsubasaAssignmentPolicy.toProfileBlock(it, expectedDeviceId)
                     }
-                    val commitAction = outcome.cache?.let { TsubasaCacheCommitAction.Write(it) }
+                    val commitAction = outcome.cache
+                        ?.takeIf { it != existingCache }
+                        ?.let { TsubasaCacheCommitAction.Write(it) }
                         ?: TsubasaCacheCommitAction.Keep
                     Triple(
                         profile.copy(tsubasa = effectiveBlock, tsubasaMalformed = false),
@@ -678,6 +682,7 @@ class AppRepository(
         val owner = serviceRouteOwner(token)
         val deviceId = withContext(Dispatchers.IO) { runCatching { deviceIdentity.deviceId() }.getOrNull() } ?: return 0L
         val subId = subscriptionId ?: _tunnelProfile.value?.subscriptionId ?: return 0L
+        tsubasaRevisionCache.get(owner, deviceId, subId)?.let { return it }
         return withContext(Dispatchers.IO) {
             readTsubasaAssignmentCacheBlocking(owner, deviceId, subId)?.lastConfirmedRevision ?: 0L
         }
@@ -739,38 +744,62 @@ class AppRepository(
         deviceId: String,
         subscriptionId: String,
     ): TsubasaAssignmentCache? {
-        val bytes = try {
-            secureStore.get(SecureFileStore.TSUBASA_ASSIGNMENTS)
-        } catch (_: Exception) {
-            secureStore.remove(SecureFileStore.TSUBASA_ASSIGNMENTS)
-            return null
-        } ?: return null
-        return try {
-            val decoded = json.decodeFromString(TsubasaAssignmentCache.serializer(), bytes.decodeToString())
-            val bound = TsubasaAssignmentPolicy.bindOrWipe(decoded, owner, deviceId, subscriptionId)
-            if (bound == null && decoded.owner != owner) {
+        return synchronized(tsubasaCacheLock) {
+            val bytes = try {
+                secureStore.get(SecureFileStore.TSUBASA_ASSIGNMENTS)
+            } catch (_: Exception) {
                 secureStore.remove(SecureFileStore.TSUBASA_ASSIGNMENTS)
+                tsubasaRevisionCache.invalidate()
+                return@synchronized null
+            } ?: run {
+                tsubasaRevisionCache.recordAbsent(owner, deviceId, subscriptionId)
+                return@synchronized null
             }
-            bound
-        } catch (_: Exception) {
-            secureStore.remove(SecureFileStore.TSUBASA_ASSIGNMENTS)
-            null
-        } finally {
-            bytes.fill(0)
+            try {
+                val decoded = json.decodeFromString(TsubasaAssignmentCache.serializer(), bytes.decodeToString())
+                val bound = TsubasaAssignmentPolicy.bindOrWipe(decoded, owner, deviceId, subscriptionId)
+                if (bound != null) {
+                    tsubasaRevisionCache.record(bound)
+                } else if (decoded.owner != owner) {
+                    secureStore.remove(SecureFileStore.TSUBASA_ASSIGNMENTS)
+                    tsubasaRevisionCache.invalidate()
+                } else {
+                    tsubasaRevisionCache.recordAbsent(owner, deviceId, subscriptionId)
+                }
+                bound
+            } catch (_: Exception) {
+                secureStore.remove(SecureFileStore.TSUBASA_ASSIGNMENTS)
+                tsubasaRevisionCache.invalidate()
+                null
+            } finally {
+                bytes.fill(0)
+            }
         }
     }
 
     private fun writeTsubasaAssignmentCacheBlocking(cache: TsubasaAssignmentCache) {
-        val encoded = json.encodeToString(TsubasaAssignmentCache.serializer(), cache).encodeToByteArray()
-        try {
-            secureStore.put(SecureFileStore.TSUBASA_ASSIGNMENTS, encoded)
-        } finally {
-            encoded.fill(0)
+        synchronized(tsubasaCacheLock) {
+            val encoded = json.encodeToString(TsubasaAssignmentCache.serializer(), cache).encodeToByteArray()
+            try {
+                secureStore.put(SecureFileStore.TSUBASA_ASSIGNMENTS, encoded)
+                tsubasaRevisionCache.record(cache)
+            } catch (error: Throwable) {
+                tsubasaRevisionCache.invalidate()
+                throw error
+            } finally {
+                encoded.fill(0)
+            }
         }
     }
 
     private fun clearTsubasaAssignmentsBlocking() {
-        secureStore.remove(SecureFileStore.TSUBASA_ASSIGNMENTS)
+        synchronized(tsubasaCacheLock) {
+            try {
+                secureStore.remove(SecureFileStore.TSUBASA_ASSIGNMENTS)
+            } finally {
+                tsubasaRevisionCache.invalidate()
+            }
+        }
     }
 
     private suspend fun fetchPreparedTunnelProfile(

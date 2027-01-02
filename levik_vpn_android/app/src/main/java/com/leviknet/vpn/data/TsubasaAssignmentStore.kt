@@ -271,3 +271,36 @@ object TsubasaAssignmentPolicy {
             locations = assignment.locations,
         )
 }
+
+/**
+ * Thread-safe in-memory cache of the bound `lastConfirmedRevision` keyed by
+ * `(owner, deviceId, subscriptionId)` so repeated account emissions do not
+ * re-decrypt `SecureFileStore.TSUBASA_ASSIGNMENTS` on every check.
+ * Callers must update via [record]/[recordAbsent] on read/write and [invalidate] on clear/wipe.
+ */
+class TsubasaAssignmentRevisionCache {
+    private data class Key(val owner: String, val deviceId: String, val subscriptionId: String)
+
+    private val lock = Any()
+    private var cachedKey: Key? = null
+    private var cachedRevision: Long = 0L
+
+    fun get(owner: String, deviceId: String, subscriptionId: String): Long? = synchronized(lock) {
+        if (cachedKey == Key(owner, deviceId, subscriptionId)) cachedRevision else null
+    }
+
+    fun record(cache: TsubasaAssignmentCache) = synchronized(lock) {
+        cachedKey = Key(cache.owner, cache.deviceId, cache.subscriptionId)
+        cachedRevision = cache.lastConfirmedRevision
+    }
+
+    fun recordAbsent(owner: String, deviceId: String, subscriptionId: String) = synchronized(lock) {
+        cachedKey = Key(owner, deviceId, subscriptionId)
+        cachedRevision = 0L
+    }
+
+    fun invalidate() = synchronized(lock) {
+        cachedKey = null
+        cachedRevision = 0L
+    }
+}

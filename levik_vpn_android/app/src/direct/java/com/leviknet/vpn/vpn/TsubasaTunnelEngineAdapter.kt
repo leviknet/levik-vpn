@@ -7,6 +7,7 @@ import com.leviknet.vpn.corehost.CoreFallbackReason
 import com.leviknet.vpn.corehost.CoreHostClient
 import com.leviknet.vpn.corehost.CoreHostException
 import com.leviknet.vpn.corehost.CoreModuleId
+import com.leviknet.vpn.corehost.CorePowerMode
 import com.leviknet.vpn.corehost.CoreSessionHandle
 import com.leviknet.vpn.corehost.CoreSessionMode
 import com.leviknet.vpn.corehost.CoreSessionRequest
@@ -15,6 +16,7 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.time.Clock
 import java.time.Instant
+import java.util.IdentityHashMap
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -40,6 +42,9 @@ internal class TsubasaTunnelEngineAdapter(
 ) : TunnelEngineAdapter, TsubasaHostBridge {
 
     private val onEndpointVerifiedRef = AtomicReference<(String, String) -> Unit>({ _, _ -> })
+    private val sessionLock = Any()
+    private val pendingByRequest = IdentityHashMap<TunnelEngineRequest, TsubasaCoreNativeSession>()
+    private val sessionsByOwner = mutableMapOf<Long, Pair<PreparedTunnelEngineSession, TsubasaCoreNativeSession>>()
 
     private val delegate = LoopbackSocksTunnelEngineAdapter(
         kind = TunnelEngineKind.LEVIK_TSUBASA,
@@ -58,7 +63,9 @@ internal class TsubasaTunnelEngineAdapter(
                 onEndpointVerified = { assignmentId, moduleSha256 ->
                     onEndpointVerifiedRef.get().invoke(assignmentId, moduleSha256)
                 },
-            )
+            ).also { session ->
+                synchronized(sessionLock) { pendingByRequest[request] = session }
+            }
         },
         // Tsubasa does not spawn parallel background probe processes; manual / verified connect only.
         createProbe = { _, _ -> null },
@@ -69,7 +76,10 @@ internal class TsubasaTunnelEngineAdapter(
 
     override fun claimOwner(owner: Long) = delegate.claimOwner(owner)
 
-    override fun retireOwner(owner: Long) = delegate.retireOwner(owner)
+    override fun retireOwner(owner: Long) {
+        synchronized(sessionLock) { sessionsByOwner.remove(owner) }
+        delegate.retireOwner(owner)
+    }
 
     override suspend fun prepareRouteProbe(server: TunnelServer, environment: TunnelEngineEnvironment): NativeRouteProbe? =
         delegate.prepareRouteProbe(server, environment)
@@ -78,7 +88,19 @@ internal class TsubasaTunnelEngineAdapter(
         owner: Long,
         request: TunnelEngineRequest,
         environment: TunnelEngineEnvironment,
-    ): PreparedTunnelEngineSession = delegate.prepare(owner, request, environment)
+    ): PreparedTunnelEngineSession = try {
+        val prepared = delegate.prepare(owner, request, environment)
+        synchronized(sessionLock) {
+            val session = pendingByRequest.remove(request)
+            if (session != null) {
+                sessionsByOwner[owner] = prepared to session
+            }
+        }
+        prepared
+    } catch (error: Throwable) {
+        synchronized(sessionLock) { pendingByRequest.remove(request) }
+        throw error
+    }
 
     override suspend fun start(
         owner: Long,
@@ -86,8 +108,15 @@ internal class TsubasaTunnelEngineAdapter(
         tun: TunnelFileDescriptorHandle,
     ): Long = delegate.start(owner, prepared, tun)
 
-    override fun stop(owner: Long, prepared: PreparedTunnelEngineSession?, lease: Long?) =
+    override fun stop(owner: Long, prepared: PreparedTunnelEngineSession?, lease: Long?) {
         delegate.stop(owner, prepared, lease)
+        synchronized(sessionLock) {
+            val entry = sessionsByOwner[owner]
+            if (entry != null && (prepared == null || entry.first === prepared)) {
+                sessionsByOwner.remove(owner)
+            }
+        }
+    }
 
     override fun onDeviceWake(owner: Long, prepared: PreparedTunnelEngineSession?) =
         delegate.onDeviceWake(owner, prepared)
@@ -100,6 +129,29 @@ internal class TsubasaTunnelEngineAdapter(
 
     override suspend fun tsubasaTelemetry(owner: Long, prepared: PreparedTunnelEngineSession?): TsubasaSessionTelemetry? =
         delegate.tsubasaTelemetry(owner, prepared)
+
+    override fun onPowerStateChanged(
+        owner: Long,
+        prepared: PreparedTunnelEngineSession?,
+        interactive: Boolean,
+        deviceIdle: Boolean,
+        powerSave: Boolean,
+        primaryCellular: Boolean,
+    ) {
+        val session = synchronized(sessionLock) {
+            val entry = sessionsByOwner[owner]
+            if (entry != null && (prepared == null || entry.first === prepared)) entry.second else null
+        } ?: return
+        session.onPowerStateChanged(interactive, deviceIdle, powerSave, primaryCellular)
+    }
+
+    override fun retireIdleProcesses() {
+        coreHostClient?.retireIdleSlots()
+    }
+
+    override fun hasActiveTurbo(): Boolean = synchronized(sessionLock) {
+        sessionsByOwner.values.any { (_, session) -> session.hasActiveTurbo() }
+    }
 
     // --- TsubasaHostBridge ---
 
@@ -162,8 +214,13 @@ internal class TsubasaCoreNativeSession(
 ) : NativeSocksSession {
     private val stopped = AtomicBoolean(false)
     private val verifiedReported = AtomicBoolean(false)
+    private val telemetryRun = Any()
     private val handleRef = AtomicReference<CoreSessionHandle?>(null)
     private val alternatePath by lazy { environment.tsubasaPath?.invoke(::onNetworkChanged) }
+    private val powerLock = Any()
+    private var desiredPowerFlags: Int? = null
+    private var lastSentPowerFlags: Int? = null
+    private var powerSyncRunning = false
     @Volatile private var activeEndpoint: TsubasaEndpoint? = null
 
     override suspend fun prepare(): LocalProxyEndpoint {
@@ -207,6 +264,7 @@ internal class TsubasaCoreNativeSession(
                     requiredCapabilities = endpoint.requiredCapabilities.ifEmpty {
                         TsubasaCoreConfig.DEFAULT_REQUIRED_CAPABILITIES
                     },
+                    keepaliveMs = TsubasaCoreConfig.keepaliveMsForTransport(environment.tsubasaTransport),
                 )
                 val request = CoreSessionRequest(
                     moduleId = CoreModuleId.TSUBASA,
@@ -219,6 +277,7 @@ internal class TsubasaCoreNativeSession(
                     mode = CoreSessionMode.PRIMARY,
                     protectAndBind = { fd -> environment.protector.protectAndBind(fd) },
                     alternatePath = alternatePath,
+                    primaryTransport = environment.tsubasaTransport,
                     onTerminalFailure = { rawCode ->
                         if (!stopped.get()) {
                             val normalized = normalizeTsubasaErrorCode(rawCode)
@@ -228,12 +287,14 @@ internal class TsubasaCoreNativeSession(
                     },
                 )
                 val handle = coreHostClient.startSession(request)
+                // Publish first. A concurrent stop either owns this handle or leaves it for us
+                // to retire; checking stopped before publication would leave a leak window.
+                activeEndpoint = endpoint
+                handleRef.set(handle)
                 if (stopped.get()) {
-                    runCatching { handle.stop(voluntary = true) }
+                    if (handleRef.compareAndSet(handle, null)) runCatching { handle.stop(voluntary = true) }
                     throw CancellationException("Tsubasa session stopped after start")
                 }
-                handleRef.set(handle)
-                activeEndpoint = endpoint
                 return handle.proxyEndpoint
             } catch (error: CancellationException) {
                 throw error
@@ -274,6 +335,7 @@ internal class TsubasaCoreNativeSession(
     override suspend fun onNetworkChanged(): Boolean {
         val handle = handleRef.get() ?: return false
         if (stopped.get()) return false
+        alternatePath?.onRebindStarting()
         return withTimeoutOrNull(NETWORK_EVENT_TIMEOUT_MS) {
             runCatching { handle.notifyNetworkChanged() }.getOrDefault(false)
         } == true
@@ -283,8 +345,66 @@ internal class TsubasaCoreNativeSession(
         val handle = handleRef.get() ?: return
         if (stopped.get()) return
         wakeScope.launch {
+            if (stopped.get() || handleRef.get() !== handle) return@launch
             withTimeoutOrNull(NETWORK_EVENT_TIMEOUT_MS) {
                 runCatching { handle.notifyWake() }
+            }
+        }
+    }
+
+    fun hasActiveTurbo(): Boolean {
+        if (stopped.get()) return false
+        return handleRef.get()?.isTurboActive == true || alternatePath?.isTurboActive == true
+    }
+
+    fun onPowerStateChanged(
+        interactive: Boolean,
+        deviceIdle: Boolean,
+        powerSave: Boolean,
+        primaryCellular: Boolean,
+    ) {
+        val handle = handleRef.get() ?: return
+        if (stopped.get()) return
+        val flags = CorePowerMode.flags(
+            interactive = interactive,
+            deviceIdle = deviceIdle,
+            powerSave = powerSave,
+            primaryCellular = primaryCellular,
+        )
+        val shouldLaunch = synchronized(powerLock) {
+            if (desiredPowerFlags == flags && (powerSyncRunning || lastSentPowerFlags == flags)) {
+                return
+            }
+            desiredPowerFlags = flags
+            if (powerSyncRunning) {
+                false
+            } else {
+                powerSyncRunning = true
+                true
+            }
+        }
+        if (!shouldLaunch) return
+        wakeScope.launch {
+            while (true) {
+                val target = synchronized(powerLock) {
+                    val next = desiredPowerFlags
+                    if (stopped.get() || handleRef.get() !== handle || next == null || next == lastSentPowerFlags) {
+                        powerSyncRunning = false
+                        return@launch
+                    }
+                    next
+                }
+                val ok = withTimeoutOrNull(NETWORK_EVENT_TIMEOUT_MS) {
+                    runCatching { handle.setPowerMode(target) }.getOrDefault(false)
+                } == true
+                synchronized(powerLock) {
+                    if (ok) {
+                        lastSentPowerFlags = target
+                    } else if (desiredPowerFlags == target) {
+                        powerSyncRunning = false
+                        return@launch
+                    }
+                }
             }
         }
     }
@@ -295,9 +415,11 @@ internal class TsubasaCoreNativeSession(
         val stats = withTimeoutOrNull(STATS_TIMEOUT_MS) {
             runCatching { handle.stats() }.getOrNull()
         }
+        if (stopped.get() || handleRef.get() !== handle) return null
         val fallbackCode = handle.fallbackReason.code.takeUnless { it == CoreFallbackReason.NONE.code }
         return TsubasaSessionTelemetry(
             moduleVer = handle.moduleVersion,
+            runMarker = telemetryRun,
             module = handle.runtimeBuild?.let {
                 TsubasaModule(it, handle.moduleSource, handle.moduleRevision, handle.isCandidateTrial)
             },

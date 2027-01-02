@@ -61,6 +61,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -76,7 +77,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -174,9 +177,14 @@ class AppPlatform(
 
     private val maintenanceMutex = Mutex()
     private val maintenanceWake = Channel<Unit>(Channel.CONFLATED)
+    private val configWake = Channel<Unit>(Channel.CONFLATED)
     private val rulesMutex = Mutex()
     private val tsubasaSyncThrottler = TsubasaRevisionSyncThrottler()
     private var tsubasaRevisionSyncJob: Job? = null
+    @Volatile
+    private var lastAttemptedTsubasaRev: Long = 0L
+    @Volatile
+    private var lastAttemptedTsubasaRevAtMs: Long = 0L
     private val idleMeter = IdleMeter()
 
     private val mutableMaintenance = MutableStateFlow<List<MaintenanceWindow>>(emptyList())
@@ -232,6 +240,7 @@ class AppPlatform(
             .also { preferences.edit(commit = true) { putString(SALT, it) } }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun start() {
         scope.launch {
             stored = loadStored()
@@ -240,9 +249,21 @@ class AppPlatform(
             publishMaintenance()
             refreshConfigIfStale()
             while (true) {
-                delay((stored?.config?.refreshAfterSeconds ?: DEFAULT_REFRESH_S) * 1_000L)
-                refreshConfig()
-                applyServiceRoutes()
+                val baseMs = (stored?.config?.refreshAfterSeconds ?: DEFAULT_REFRESH_S) * 1_000L
+                val screenOffBackground = !interactive.value && !foreground.value
+                val waitMs = configRefreshWaitMs(baseMs, interactive.value, foreground.value)
+                awaitDelayOrWake(
+                    timeoutMs = waitMs,
+                    wake = configWake,
+                    interactive = interactive,
+                    waitForInteractive = screenOffBackground,
+                    minInteractiveDelayMs = if (screenOffBackground) baseMs else 0L,
+                )
+                val ageMs = System.currentTimeMillis() - (stored?.fetchedAtMs ?: 0L)
+                if (stored == null || ageMs >= (baseMs - 2_000L).coerceAtLeast(0L)) {
+                    refreshConfig()
+                }
+                if (vpnController.state.value.state == VpnConnectionState.CONNECTED) applyServiceRoutes()
             }
         }
         scope.launch {
@@ -258,6 +279,8 @@ class AppPlatform(
                         tsubasaRevisionSyncJob?.cancel()
                         tsubasaRevisionSyncJob = null
                         tsubasaSyncThrottler.reset()
+                        lastAttemptedTsubasaRev = 0L
+                        lastAttemptedTsubasaRevAtMs = 0L
                         remote?.forget()
                         drop?.signedOut()
                     }
@@ -281,7 +304,7 @@ class AppPlatform(
                 val serverRev = account?.tsubasaRevision ?: return@collect
                 if (serverRev > 0L && tsubasaHost?.isEnabled() == true) {
                     val cachedRev = repository.cachedTsubasaRevision()
-                    if (serverRev > cachedRev) scheduleTsubasaRevisionSync()
+                    if (serverRev > cachedRev) scheduleTsubasaRevisionSync(serverRev)
                 }
             }
         }
@@ -312,24 +335,64 @@ class AppPlatform(
         }
         if (LIVE_ENABLED) {
             scope.launch {
-                // Online while on the screen or while the VPN runs; offline otherwise.
-                combine(
+                // Online while on the screen or while the VPN runs; suspend cleanly after a short
+                // screen-off grace only when presence sharing is off and no Drop transfer is active.
+                val hasActiveDropTransfer: Flow<Boolean> = drop?.snapshot?.map { snap ->
+                    snap.transfers.any { it.state.open || it.held }
+                }?.distinctUntilChanged() ?: flowOf(false)
+                val sessionOnlineFlow = combine(
                     repository.session,
                     foreground,
                     vpnController.state.map { it.state }.distinctUntilChanged(),
                 ) { session, visible, state ->
-                    session == SessionStatus.Authenticated && PresencePolicy.online(visible, state)
-                }.distinctUntilChanged().collectLatest { online ->
-                    // LevikDrop can receive exactly while the event stream is open.
-                    drop?.setOnline(online)
-                    if (online) {
-                        coroutineScope {
-                            launch { runEventStream() }
-                            launch { runPresence() }
+                    Triple(session == SessionStatus.Authenticated, visible, state)
+                }
+                val powerPresenceFlow = combine(
+                    interactive,
+                    settings.sharePresence,
+                    hasActiveDropTransfer,
+                ) { screenOn, share, activeDrop ->
+                    Triple(screenOn, share, activeDrop)
+                }
+                combine(sessionOnlineFlow, powerPresenceFlow) { (authenticated, visible, state), (screenOn, share, activeDrop) ->
+                    val baseOnline = authenticated && PresencePolicy.online(visible, state)
+                    val keepLive = PresencePolicy.shouldKeepLiveStream(
+                        authenticated = authenticated,
+                        foreground = visible,
+                        vpnState = state,
+                        interactive = screenOn,
+                        sharePresence = share,
+                        hasOpenOrHeldDropTransfer = activeDrop,
+                    )
+                    baseOnline to keepLive
+                }.distinctUntilChanged().transformLatest { (baseOnline, keepLive) ->
+                    when {
+                        !baseOnline -> emit(LiveStreamMode.OFFLINE)
+                        keepLive -> emit(LiveStreamMode.ONLINE)
+                        else -> {
+                            delay(PresencePolicy.SCREEN_OFF_GRACE_MS)
+                            emit(LiveStreamMode.SCREEN_OFF_SUSPENDED)
                         }
-                    } else {
-                        lastReadySyncElapsedMs = 0L
-                        withdrawPresence()
+                    }
+                }.distinctUntilChanged().collectLatest { mode ->
+                    when (mode) {
+                        LiveStreamMode.ONLINE -> {
+                            // LevikDrop can receive exactly while the event stream is open.
+                            drop?.setOnline(true)
+                            coroutineScope {
+                                launch { runEventStream() }
+                                launch { runPresence() }
+                            }
+                        }
+                        LiveStreamMode.SCREEN_OFF_SUSPENDED -> {
+                            drop?.setOnline(false)
+                            withdrawPresence()
+                        }
+                        LiveStreamMode.OFFLINE -> {
+                            drop?.setOnline(false)
+                            lastReadySyncElapsedMs = 0L
+                            withdrawPresence()
+                        }
                     }
                 }
             }
@@ -356,15 +419,17 @@ class AppPlatform(
                 vpnController.state.map { (it.state == VpnConnectionState.CONNECTED) to it.serverId }.distinctUntilChanged(),
                 settings.automaticServer,
                 interactive,
+                foreground,
                 repository.tunnelProfile,
-            ) { (connected, serverId), automatic, screenOn, profile ->
-                connected && automatic && screenOn &&
+            ) { (connected, serverId), automatic, screenOn, visible, profile ->
+                val active = connected && automatic && screenOn &&
                     profile?.servers?.any { it.id == serverId && it.isSmartAutoCandidate() } == true
-            }.distinctUntilChanged().collectLatest { active ->
-                if (!active) return@collectLatest
+                if (active) LiveLoadPolicy.connectedIntervalMs(visible) else null
+            }.distinctUntilChanged().collectLatest { intervalMs ->
+                if (intervalMs == null) return@collectLatest
                 while (true) {
-                    refreshNodeLoad(maxAgeMs = LiveLoadPolicy.CONNECTED_EVERY_MS, waitMs = 0L)
-                    delay(LiveLoadPolicy.CONNECTED_EVERY_MS)
+                    refreshNodeLoad(maxAgeMs = intervalMs, waitMs = 0L)
+                    delay(intervalMs)
                 }
             }
         }
@@ -383,7 +448,8 @@ class AppPlatform(
                     vpnController.state.map { it.state to it.serverId }.distinctUntilChanged(),
                     settings.automaticServer,
                     interactive,
-                ) { _, _, _ -> Unit }.collect { maintenanceWake.trySend(Unit) }
+                    foreground,
+                ) { _, _, _, _ -> Unit }.collect { maintenanceWake.trySend(Unit) }
             }
             scope.launch {
                 while (true) {
@@ -467,9 +533,25 @@ class AppPlatform(
     }
 
     /** Schedules a jittered, rate-limited Tsubasa assignment refresh without exceeding 30 req/10 min. */
-    internal fun scheduleTsubasaRevisionSync() {
+    internal fun scheduleTsubasaRevisionSync(announcedRevision: Long? = null) {
         if (repository.session.value != SessionStatus.Authenticated || tsubasaHost?.isEnabled() != true) return
         if (tsubasaRevisionSyncJob?.isActive == true) return
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val tsubasaActive = vpnController.state.value.engine == TunnelEngineKind.LEVIK_TSUBASA &&
+            vpnController.state.value.state in setOf(
+                VpnConnectionState.CONNECTED,
+                VpnConnectionState.CONNECTING,
+                VpnConnectionState.RECONNECTING,
+            )
+        if (shouldSkipTsubasaRevisionSync(
+                announcedRevision = announcedRevision,
+                lastAttemptedRevision = lastAttemptedTsubasaRev,
+                elapsedSinceAttemptMs = (nowElapsed - lastAttemptedTsubasaRevAtMs).coerceAtLeast(0L),
+                interactive = interactive.value,
+                foreground = foreground.value,
+                tsubasaActive = tsubasaActive,
+            )
+        ) return
         val delayMs = tsubasaSyncThrottler.nextDelayMs() ?: return
         tsubasaRevisionSyncJob = scope.launch {
             try {
@@ -479,6 +561,10 @@ class AppPlatform(
                 val subscriptionId = settings.selectedSubscriptionId.value
                     ?: repository.tunnelProfile.value?.subscriptionId
                     ?: return@launch
+                if (announcedRevision != null && announcedRevision > 0L) {
+                    lastAttemptedTsubasaRev = announcedRevision
+                    lastAttemptedTsubasaRevAtMs = android.os.SystemClock.elapsedRealtime()
+                }
                 try {
                     val refresher = profileRefresher
                     if (refresher != null) {
@@ -487,6 +573,10 @@ class AppPlatform(
                         repository.prepareTunnel(subscriptionId)
                     }
                     tsubasaSyncThrottler.recordSuccess()
+                    if (announcedRevision != null && repository.cachedTsubasaRevision(subscriptionId) >= announcedRevision) {
+                        lastAttemptedTsubasaRev = 0L
+                        lastAttemptedTsubasaRevAtMs = 0L
+                    }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
@@ -694,6 +784,7 @@ class AppPlatform(
                 settings.automaticServer.value && current?.isSmartAutoCandidate() == true,
             currentNodeFull = current != null && fullSince.containsKey(current.id),
             interactive = interactive.value,
+            foreground = foreground.value,
         )
     }
 
@@ -756,7 +847,7 @@ class AppPlatform(
         if (!settings.automaticServer.value || !current.isSmartAutoCandidate()) return
         val every = when {
             fullSince.containsKey(current.id) -> LiveLoadPolicy.FULL_RECHECK_MS
-            screenOn() -> LiveLoadPolicy.CONNECTED_EVERY_MS
+            screenOn() -> LiveLoadPolicy.connectedIntervalMs(foreground.value)
             else -> return
         }
         refreshNodeLoad(maxAgeMs = every, waitMs = 0L)
@@ -980,7 +1071,7 @@ class AppPlatform(
             saveSettings(BASELINE, localValues())
             val now = System.currentTimeMillis()
             lastSyncAtMs = now
-            preferences.edit(commit = true) { putLong(SYNCED_AT, now) }
+            preferences.edit { putLong(SYNCED_AT, now) }
             mutableSyncedAt.value = now
             if (pending.isEmpty()) return
         }
@@ -1382,8 +1473,21 @@ class AppPlatform(
 
     /** Reports on every change of what the devices page shows, and every two minutes. */
     private suspend fun runPresence() {
-        combine(vpnController.state, repository.tunnelProfile, settings.sharePresence) { snapshot, profile, share ->
-            if (share) PresencePolicy.report(snapshot, profile?.servers.orEmpty()) else null
+        combine(
+            vpnController.state
+                .map { Triple(it.state, it.serverId, it.serverCountryCode) }
+                .distinctUntilChanged(),
+            repository.tunnelProfile,
+            settings.sharePresence,
+        ) { (state, serverId, countryCode), profile, share ->
+            if (share) {
+                PresencePolicy.report(
+                    VpnSnapshot(state = state, serverId = serverId, serverCountryCode = countryCode),
+                    profile?.servers.orEmpty(),
+                )
+            } else {
+                null
+            }
         }.distinctUntilChanged().collectLatest { report ->
             delay(PRESENCE_DEBOUNCE_MS)
             if (report == null) {
@@ -1436,8 +1540,10 @@ class AppPlatform(
     }
 
     private fun saveSettings(key: String, value: SyncedSettings) {
-        preferences.edit(commit = true) { putString(key, JsonObject(value).toString()) }
+        preferences.edit { putString(key, JsonObject(value).toString()) }
     }
+
+    private enum class LiveStreamMode { OFFLINE, ONLINE, SCREEN_OFF_SUSPENDED }
 
     private companion object {
         const val TAG = "AppPlatform"
@@ -1458,7 +1564,7 @@ class AppPlatform(
         const val ACCOUNT_NOTIFICATION_ID_BASE = 5500
         const val APPROVAL_EXPIRY_SLACK_MS = 1_000L
         const val MAINTENANCE_NOTIFICATION_ID = 5300
-        const val READY_HEAVY_SYNC_DEDUPE_MS = 30_000L
+        const val READY_HEAVY_SYNC_DEDUPE_MS = 10 * 60_000L
         const val NODE_LOAD_MAX_AGE_MS = 2 * 60_000L
         const val NODE_LOAD_WAIT_MS = 1_500L
         const val MAX_REMEMBERED = 200
@@ -1629,6 +1735,32 @@ class RemoteConfigClient(private val version: String) {
     }
 }
 
+private const val CONFIG_SCREEN_OFF_REFRESH_MS = 60 * 60_000L
+private const val TSUBASA_NON_ADVANCING_REV_COOLDOWN_MS = 15 * 60_000L
+
+internal fun configRefreshWaitMs(
+    baseMs: Long,
+    interactive: Boolean,
+    foreground: Boolean,
+): Long = if (!interactive && !foreground) maxOf(baseMs, CONFIG_SCREEN_OFF_REFRESH_MS) else baseMs
+
+internal fun shouldSkipTsubasaRevisionSync(
+    announcedRevision: Long?,
+    lastAttemptedRevision: Long,
+    elapsedSinceAttemptMs: Long,
+    interactive: Boolean,
+    foreground: Boolean,
+    tsubasaActive: Boolean,
+    cooldownMs: Long = TSUBASA_NON_ADVANCING_REV_COOLDOWN_MS,
+): Boolean {
+    if (!interactive && !foreground && !tsubasaActive) return true
+    if (announcedRevision != null && announcedRevision > 0L &&
+        announcedRevision == lastAttemptedRevision &&
+        elapsedSinceAttemptMs < cooldownMs
+    ) return true
+    return false
+}
+
 /**
  * Computes how long the maintenance/overload scheduler should sleep before its next check.
  * Returns null when nothing is pending and the loop can suspend until woken by an event.
@@ -1640,6 +1772,7 @@ internal fun nextMaintenanceCheckDelayMs(
     legacyOverloadActive: Boolean,
     currentNodeFull: Boolean,
     interactive: Boolean,
+    foreground: Boolean = true,
 ): Long? {
     var earliestMs: Long? = null
     fun consider(delayMs: Long) {
@@ -1664,7 +1797,7 @@ internal fun nextMaintenanceCheckDelayMs(
     if (legacyOverloadActive) {
         when {
             currentNodeFull -> consider(LiveLoadPolicy.FULL_RECHECK_MS)
-            interactive -> consider(LiveLoadPolicy.CONNECTED_EVERY_MS)
+            interactive -> consider(LiveLoadPolicy.connectedIntervalMs(foreground))
         }
     }
 

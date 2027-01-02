@@ -7,6 +7,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +18,19 @@ import (
 
 	"levik.local/levik-game/game"
 )
+
+const (
+	activeStatusInterval = 2 * time.Second
+	idleStatusInterval   = 10 * time.Second
+	idleStatusHeartbeat  = 60 * time.Second
+)
+
+func shouldEmitStatus(encoded, lastEncoded []byte, now, lastEmit time.Time, heartbeat time.Duration) bool {
+	if lastEmit.IsZero() || !bytes.Equal(encoded, lastEncoded) {
+		return true
+	}
+	return now.Sub(lastEmit) >= heartbeat
+}
 
 func main() {
 	raw, e := io.ReadAll(io.LimitReader(os.Stdin, 64*1024+1))
@@ -39,8 +53,11 @@ func main() {
 	go client.Run()
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
-	encoder := json.NewEncoder(os.Stdout)
-	timer := time.NewTimer(2 * time.Second)
+	var (
+		lastLine []byte
+		lastEmit time.Time
+	)
+	timer := time.NewTimer(activeStatusInterval)
 	defer timer.Stop()
 	for {
 		select {
@@ -49,14 +66,25 @@ func main() {
 			return
 		case <-timer.C:
 			status := client.Status()
-			// The app stopped reading: it is gone, and so is this sidecar.
-			if encoder.Encode(status) != nil {
+			line, err := json.Marshal(status)
+			if err != nil {
 				client.Stop()
 				return
 			}
-			next := 10 * time.Second
+			line = append(line, '\n')
+			now := time.Now()
+			if shouldEmitStatus(line, lastLine, now, lastEmit, idleStatusHeartbeat) {
+				// The app stopped reading: it is gone, and so is this sidecar.
+				if _, err := os.Stdout.Write(line); err != nil {
+					client.Stop()
+					return
+				}
+				lastLine = line
+				lastEmit = now
+			}
+			next := idleStatusInterval
 			if status.Playing || status.Flows > 0 || status.State == "unavailable" {
-				next = 2 * time.Second
+				next = activeStatusInterval
 			}
 			timer.Reset(next)
 		}

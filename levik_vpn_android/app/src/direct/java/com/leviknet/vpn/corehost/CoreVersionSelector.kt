@@ -362,6 +362,22 @@ class CoreVersionSelector(
     }
 
     fun computeCapabilities(adapter: CoreModuleAdapterDescriptor): CoreModuleCapabilities {
+        if (!adapter.enabledByFeatureFlag) {
+            return CoreModuleCapabilities(
+                moduleId = moduleId,
+                enabled = false,
+                hostApiVersion = adapter.hostApiVersion,
+                supportedConfigSchemas = adapter.supportedConfigSchemas,
+                workingGenerations = emptySet(),
+                fallbackGenerations = emptySet(),
+                advertisedGenerations = emptyList(),
+                capabilities = emptySet(),
+                hasRunnableModule = false,
+                activeModuleSha256 = null,
+                stagedCandidateSha256 = null,
+                stagedCandidateGenerations = emptySet(),
+            )
+        }
         val state = journal.snapshot()
         val denied = state.deniedHashes
         val quarantined = state.quarantinedHashes.keys
@@ -408,6 +424,23 @@ class CoreVersionSelector(
         unmeteredOnly: Boolean,
     ): CoreModuleStatus {
         val state = journal.snapshot()
+        if (!adapter.enabledByFeatureFlag) {
+            return CoreModuleStatus(
+                moduleId = moduleId,
+                enabled = false,
+                state = CoreModuleLifecycleState.DISABLED,
+                activeVersion = null,
+                activeBuild = null,
+                activeIsBuiltIn = false,
+                stagedVersion = null,
+                stagedBuild = null,
+                readyForNextConnection = false,
+                lastFallbackReason = CoreFallbackReason.fromCode(state.lastFallbackReasonCode),
+                backgroundDownloadsEnabled = backgroundDownloadsEnabled,
+                unmeteredOnly = unmeteredOnly,
+                lastCheckedAtEpochMs = state.lastCheckedAtEpochMs,
+            )
+        }
         val denied = state.deniedHashes
         val quarantined = state.quarantinedHashes.keys
         val builtIn = builtInProvider()

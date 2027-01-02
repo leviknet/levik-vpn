@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,17 +40,28 @@ func reservedService(target string) bool {
 
 type meteredConn struct {
 	net.Conn
-	traffic *atomic.Uint64
+	traffic    *atomic.Uint64
+	onActivity func()
 }
 
 func (c *meteredConn) Read(b []byte) (int, error) {
 	n, e := c.Conn.Read(b)
-	c.traffic.Add(uint64(n))
+	if n > 0 {
+		c.traffic.Add(uint64(n))
+		if c.onActivity != nil {
+			c.onActivity()
+		}
+	}
 	return n, e
 }
 func (c *meteredConn) Write(b []byte) (int, error) {
 	n, e := c.Conn.Write(b)
-	c.traffic.Add(uint64(n))
+	if n > 0 {
+		c.traffic.Add(uint64(n))
+		if c.onActivity != nil {
+			c.onActivity()
+		}
+	}
 	return n, e
 }
 func (c *meteredConn) CloseWrite() error {
@@ -61,27 +71,79 @@ func (c *meteredConn) CloseWrite() error {
 	return nil
 }
 
+var (
+	turboTickInterval   = time.Second
+	turboIdleSleepTicks = 3
+	turboIdleQuietTicks = 5
+)
+
 type turboState struct {
+	wire                                           wireCounters
+	beforeBps, afterBps, comparisons, pathFailures uint64
+	pathError                                      string
 	// Cumulative deliveries into and out of B across trials for this session.
 	up, down, attempts atomic.Uint64
 	state, reason      string
 	bytes              atomic.Uint64
+	sleeping           atomic.Bool
+	wakeCh             chan struct{}
+	powerCh            chan struct{}
 	takeMu             sync.Mutex
 	mu                 sync.Mutex
 	epoch              uint64
 	cancel             context.CancelFunc
+	powerStopped       bool
 	done               chan struct{}
 }
 
 func (t *turboState) status(state, reason string) {
 	t.mu.Lock()
-	t.state, t.reason = state, reason
+	if t.state != state || t.reason != reason {
+		t.state, t.reason = state, reason
+	}
 	t.mu.Unlock()
+}
+
+func (t *turboState) wakeMonitor() {
+	if t.wakeCh == nil {
+		return
+	}
+	select {
+	case t.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (t *turboState) wakePower() {
+	if t.powerCh == nil {
+		return
+	}
+	select {
+	case t.powerCh <- struct{}{}:
+	default:
+	}
+}
+
+func (t *turboState) cancelForPower() {
+	t.mu.Lock()
+	cancel := t.cancel
+	if cancel != nil {
+		t.powerStopped = true
+	}
+	t.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (t *turboState) fillStats(resp *hostapi.StatsResponse) {
 	t.mu.Lock()
 	resp.TurboState, resp.TurboReason = t.state, t.reason
+	resp.TurboMetrics = t.wire.snapshot()
+	if m := resp.TurboMetrics; m != nil {
+		m.BeforeBps, m.AfterBps, m.Comparisons = t.beforeBps, t.afterBps, t.comparisons
+		m.PathFailures, m.PathError = t.pathFailures, t.pathError
+	}
 	t.mu.Unlock()
 	resp.TurboBytesUp = t.up.Load()
 	resp.TurboBytesDown = t.down.Load()
@@ -90,10 +152,59 @@ func (t *turboState) fillStats(resp *hostapi.StatsResponse) {
 
 func (t *turboState) invalidate() {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.epoch++
-	if t.cancel != nil {
-		t.cancel()
+	t.powerStopped = false
+	cancel := t.cancel
+	t.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	t.wakePower()
+}
+
+func turboPowerBlockReason(mode uint32) string {
+	switch {
+	case mode&hostapi.PowerDozeOrSaver != 0:
+		return "power_save"
+	case mode&hostapi.PowerPrimaryCell != 0:
+		return "primary_cellular"
+	case mode&hostapi.PowerScreenOff != 0:
+		return "screen_off"
+	default:
+		return ""
+	}
+}
+
+type turboBackoff struct {
+	pathFailStreak int
+	failStreak     int
+}
+
+func (b *turboBackoff) reset() {
+	b.pathFailStreak = 0
+	b.failStreak = 0
+}
+
+func (b *turboBackoff) cooldown(reason string, proven bool) time.Duration {
+	if proven {
+		b.reset()
+	}
+	switch reason {
+	case "idle":
+		if proven {
+			return 0
+		}
+		return 20 * time.Second
+	case "power_save", "screen_off", "primary_cellular":
+		return 0
+	case "path_failed":
+		b.pathFailStreak++
+		steps := [4]time.Duration{10 * time.Second, 30 * time.Second, time.Minute, 5 * time.Minute}
+		return steps[min(b.pathFailStreak-1, len(steps)-1)]
+	default:
+		b.failStreak++
+		steps := [4]time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute}
+		return steps[min(b.failStreak-1, len(steps)-1)]
 	}
 }
 
@@ -206,22 +317,98 @@ func (s *session) startTurbo(ctx context.Context, c *relay.Client) {
 		s.turbo.status("inactive", "no_route")
 		return
 	}
+	if s.turbo.wakeCh == nil {
+		s.turbo.wakeCh = make(chan struct{}, 1)
+	}
+	if s.turbo.powerCh == nil {
+		s.turbo.powerCh = make(chan struct{}, 1)
+	}
 	s.turbo.status("waiting", "low_demand")
 	s.turbo.done = make(chan struct{})
+	// Snapshot baseline byte count synchronously before launching the goroutine
+	// so immediate bursts right after Start() are never dropped from the first delta.
+	previous := s.turbo.bytes.Load()
 	go func() {
 		defer close(s.turbo.done)
+		defer s.turbo.sleeping.Store(false)
 		defer s.turbo.status("inactive", "stopped")
-		ticker := time.NewTicker(time.Second)
+		ticker := time.NewTicker(turboTickInterval)
 		defer ticker.Stop()
+		stopTicker := func() {
+			ticker.Stop()
+			select {
+			case <-ticker.C:
+			default:
+			}
+		}
+		lastState, lastReason := "waiting", "low_demand"
+		setStatus := func(st, rsn string) {
+			if st == lastState && rsn == lastReason {
+				return
+			}
+			lastState, lastReason = st, rsn
+			s.turbo.status(st, rsn)
+		}
 		var demand demandMeter
+		var backoff turboBackoff
 		var seenEpoch uint64
-		var previous uint64
+		history := rateHistory{last: time.Now()}
 		var next time.Time
+		idleTicks := 0
 		for {
+			if blockReason := turboPowerBlockReason(s.powerMode.Load()); blockReason != "" {
+				stopTicker()
+				s.turbo.sleeping.Store(false)
+				demand = demandMeter{}
+				history = rateHistory{last: time.Now()}
+				idleTicks = 0
+				setStatus("waiting", blockReason)
+				// Re-check before parking in case power state cleared concurrently.
+				if turboPowerBlockReason(s.powerMode.Load()) == "" {
+					previous = s.turbo.bytes.Load()
+					ticker.Reset(turboTickInterval)
+					continue
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-s.turbo.powerCh:
+					s.turbo.mu.Lock()
+					epochNow := s.turbo.epoch
+					s.turbo.mu.Unlock()
+					if epochNow != seenEpoch {
+						backoff.reset()
+						next = time.Time{}
+						seenEpoch = epochNow
+					}
+					if turboPowerBlockReason(s.powerMode.Load()) == "" {
+						previous = s.turbo.bytes.Load()
+						history = rateHistory{last: time.Now()}
+						ticker.Reset(turboTickInterval)
+					}
+					continue
+				}
+			}
+
 			select {
 			case <-ctx.Done():
 				return
-			case now := <-ticker.C:
+			case <-s.turbo.powerCh:
+				s.turbo.mu.Lock()
+				epochNow := s.turbo.epoch
+				s.turbo.mu.Unlock()
+				if epochNow != seenEpoch {
+					demand = demandMeter{}
+					backoff.reset()
+					history = rateHistory{last: time.Now()}
+					next = time.Time{}
+					seenEpoch = epochNow
+					previous = s.turbo.bytes.Load()
+					idleTicks = 0
+				}
+				continue
+			case <-ticker.C:
+				now := time.Now()
 				total := s.turbo.bytes.Load()
 				delta := total - previous
 				previous = total
@@ -230,14 +417,64 @@ func (s *session) startTurbo(ctx context.Context, c *relay.Client) {
 				s.turbo.mu.Unlock()
 				if epochNow != seenEpoch {
 					demand = demandMeter{}
+					backoff.reset()
+					history = rateHistory{last: now}
 					next = time.Time{}
 					seenEpoch = epochNow
+					idleTicks = 0
+					// The last second may include traffic from both physical networks.
+					continue
+				}
+				if delta == 0 {
+					idleTicks++
+				} else {
+					idleTicks = 0
+				}
+				// Keep the A-only baseline fresh even during backoff. The next
+				// transfer may trigger B on its very first eligible second.
+				history.observe(now, delta)
+				if idleTicks >= turboIdleSleepTicks {
+					demand = demandMeter{}
+					history = rateHistory{last: now}
+					if !now.Before(next) {
+						setStatus("waiting", "low_demand")
+					}
+					stopTicker()
+					s.turbo.sleeping.Store(true)
+					// Dekker check: if traffic, epoch, or power mode changed before
+					// sleeping was visible, resume without missing a wakeup.
+					s.turbo.mu.Lock()
+					ep := s.turbo.epoch
+					s.turbo.mu.Unlock()
+					if s.turbo.bytes.Load() != previous || ep != seenEpoch || turboPowerBlockReason(s.powerMode.Load()) != "" {
+						s.turbo.sleeping.Store(false)
+						idleTicks = 0
+						ticker.Reset(turboTickInterval)
+						continue
+					}
+					select {
+					case <-ctx.Done():
+						s.turbo.sleeping.Store(false)
+						return
+					case <-s.turbo.wakeCh:
+						s.turbo.sleeping.Store(false)
+					case <-s.turbo.powerCh:
+						s.turbo.sleeping.Store(false)
+					}
+					idleTicks = 0
+					history = rateHistory{last: time.Now()}
+					ticker.Reset(turboTickInterval)
+					continue
 				}
 				if now.Before(next) {
 					continue
 				}
 				if !demand.observe(delta) {
-					s.turbo.status("waiting", "low_demand")
+					setStatus("waiting", "low_demand")
+					continue
+				}
+				if blockReason := turboPowerBlockReason(s.powerMode.Load()); blockReason != "" {
+					setStatus("waiting", blockReason)
 					continue
 				}
 				s.rebindMu.Lock()
@@ -248,26 +485,54 @@ func (s *session) startTurbo(ctx context.Context, c *relay.Client) {
 				child, cancel := context.WithCancel(ctx)
 				s.turbo.mu.Lock()
 				epoch := s.turbo.epoch
+				if epoch != epochNow || turboPowerBlockReason(s.powerMode.Load()) != "" {
+					s.turbo.mu.Unlock()
+					s.rebindMu.Unlock()
+					cancel()
+					continue
+				}
+				s.turbo.powerStopped = false
 				s.turbo.cancel = cancel
 				s.turbo.mu.Unlock()
 				s.rebindMu.Unlock()
 				baseline := demand.baseline(c.Stats().BtlBw)
-				enabled, reason := s.runTurbo(child, c, allowed, baseline, epoch)
+				enabled, reason, proven := s.runTurbo(child, c, allowed, baseline, epoch, history.bps())
 				cancel()
 				s.turbo.mu.Lock()
 				changed := epoch != s.turbo.epoch
+				powerStopped := s.turbo.powerStopped
+				s.turbo.powerStopped = false
 				s.turbo.cancel = nil
 				s.turbo.mu.Unlock()
 				if enabled && !changed && ctx.Err() == nil {
 					s.changePaths(ctx, c, nil, epoch)
 				}
-				next = time.Now().Add(time.Minute)
+				ticker.Reset(turboTickInterval)
+				history = rateHistory{last: time.Now()}
 				demand = demandMeter{}
+				idleTicks = 0
 				if changed {
-					next = time.Now()
-					s.turbo.status("waiting", "network_changed")
+					backoff.reset()
+					next = time.Time{}
+					lastState, lastReason = "", ""
+					setStatus("waiting", "network_changed")
+				} else if powerStopped || reason == "power_save" {
+					next = time.Time{}
+					lastState, lastReason = "", ""
+					setStatus("waiting", "power_save")
 				} else {
-					s.turbo.status("cooldown", reason)
+					cd := backoff.cooldown(reason, proven)
+					if cd > 0 {
+						next = time.Now().Add(cd)
+					} else {
+						next = time.Time{}
+					}
+					lastState, lastReason = "", ""
+					if reason == "idle" && cd == 0 {
+						setStatus("waiting", "idle")
+					} else {
+						setStatus("cooldown", reason)
+					}
 				}
 				previous = s.turbo.bytes.Load()
 			}
@@ -279,20 +544,27 @@ func (s *session) startTurbo(ctx context.Context, c *relay.Client) {
 // downloads (e.g. HTTP/3) otherwise never activate transit and appear idle.
 type meteredDatagrams struct {
 	relay.DatagramFlow
-	traffic *atomic.Uint64
+	traffic    *atomic.Uint64
+	onActivity func()
 }
 
 func (d *meteredDatagrams) SendDatagram(p []byte) error {
 	err := d.DatagramFlow.SendDatagram(p)
-	if err == nil {
+	if err == nil && len(p) > 0 {
 		d.traffic.Add(uint64(len(p)))
+		if d.onActivity != nil {
+			d.onActivity()
+		}
 	}
 	return err
 }
 func (d *meteredDatagrams) ReadDatagram() ([]byte, error) {
 	p, err := d.DatagramFlow.ReadDatagram()
-	if err == nil {
+	if err == nil && len(p) > 0 {
 		d.traffic.Add(uint64(len(p)))
+		if d.onActivity != nil {
+			d.onActivity()
+		}
 	}
 	return p, err
 }
@@ -348,22 +620,52 @@ func shouldRetryProbe(traffic, transit uint64) bool {
 	return traffic >= 512<<10 && transit < significantTransit(traffic)
 }
 
-// Serialize with NetworkChanged and Wake. Never install an old-epoch path.
+// A failed Take leaves the current session intact. Retry a transient
+// failure once, with freshly protected sockets, outside the rebind lock.
 func (s *session) changePaths(ctx context.Context, c *relay.Client, b *bridge, epoch uint64) bool {
+	for attempt := 0; attempt < 2; attempt++ {
+		err := s.takePaths(ctx, c, b, epoch)
+		if err == nil {
+			return true
+		}
+		if ctx.Err() != nil || s.stopping.Load() {
+			return false
+		}
+		reason := pathFailure(err)
+		s.turbo.mu.Lock()
+		if s.turbo.epoch != epoch {
+			s.turbo.mu.Unlock()
+			return false
+		}
+		s.turbo.pathError = reason
+		s.turbo.pathFailures++
+		s.turbo.mu.Unlock()
+		if attempt > 0 || reason == "config" || reason == "unsupported" || reason == "closed" || reason == "stale" {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(750 * time.Millisecond):
+		}
+	}
+	return false
+}
+
+// Serialize with NetworkChanged and Wake. Never install an old-epoch path.
+func (s *session) takePaths(ctx context.Context, c *relay.Client, b *bridge, epoch uint64) error {
 	s.turbo.takeMu.Lock()
 	defer s.turbo.takeMu.Unlock()
 	s.turbo.mu.Lock()
 	stale := s.turbo.epoch != epoch
 	s.turbo.mu.Unlock()
-	if stale || ctx.Err() != nil || s.stopping.Load() {
-		return false
+	if stale || ctx.Err() != nil || s.stopping.Load() || (b != nil && !b.live()) {
+		return context.Canceled
 	}
 	cfg := s.relayCfg
-	// Never mutate the base key while the upstream library retains a reference.
-	cfg.PSK = slices.Clone(cfg.PSK)
-	s.mu.Lock()
-	s.ownedPSKs = append(s.ownedPSKs, cfg.PSK)
-	s.mu.Unlock()
+	// Reuse a single session-owned PSK copy so ownedPSKs stays O(1) and the
+	// base key is never mutated while upstream retains a reference.
+	cfg.PSK = s.sessionTakePSK()
 	if b != nil {
 		cfg.Also = []netip.AddrPort{b.endpoint}
 		cfg.Paths = 2
@@ -372,9 +674,14 @@ func (s *session) changePaths(ctx context.Context, c *relay.Client, b *bridge, e
 		cfg.Control = b.wrapControl(cfg.Control)
 	}
 	if cfg.Validate() != nil {
-		return false
+		return errPathConfig
 	}
-	return c.Take(cfg, s.cfg.Keepalive) == nil
+	failures := s.protectFailures.Load()
+	err := c.Take(cfg, s.cfg.Keepalive)
+	if err != nil && s.protectFailures.Load() != failures {
+		return ErrProtectFailed
+	}
+	return err
 }
 func (s *session) pathEvent(code string) {
 	if s.alternate != nil && s.eventFn != nil {
@@ -382,33 +689,47 @@ func (s *session) pathEvent(code string) {
 		s.eventFn(s.handle, string(msg))
 	}
 }
-func (s *session) runTurbo(ctx context.Context, c *relay.Client, allowed map[netip.AddrPort]bool, baseline uint64, epoch uint64) (bool, string) {
+func (s *session) runTurbo(ctx context.Context, c *relay.Client, allowed map[netip.AddrPort]bool, baseline uint64, epoch uint64, beforeBps uint64) (bool, string, bool) {
 	s.turbo.attempts.Add(1)
 	s.turbo.status("requesting", "demand")
+	trialStart := time.Now()
 	current, reason := getOffer(ctx, c, s.cfg.PSK, allowed)
 	if reason != "" {
-		return false, reason
+		if s.powerMode.Load()&hostapi.PowerDozeOrSaver != 0 {
+			return false, "power_save", false
+		}
+		return false, reason, false
 	}
 	s.turbo.status("connecting", "starting")
 	s.pathEvent("starting")
 	defer s.pathEvent("stopped")
 	b, err := s.openBridge(ctx, current)
 	if err != nil {
-		if err == ErrProtectFailed {
-			return false, "bind_failed"
+		if s.powerMode.Load()&hostapi.PowerDozeOrSaver != 0 {
+			return false, "power_save", false
 		}
-		return false, "transit_failed"
+		if err == ErrProtectFailed {
+			return false, "bind_failed", false
+		}
+		return false, "transit_failed", false
 	}
 	defer b.close()
 	if !s.changePaths(ctx, c, b, epoch) {
-		return false, "path_failed"
+		if s.powerMode.Load()&hostapi.PowerDozeOrSaver != 0 {
+			return false, "power_save", false
+		}
+		return false, "path_failed", false
 	}
 	s.turbo.status("probing", "measuring")
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	activity := time.NewTicker(time.Second)
+	ticks := 0
+	quietSecs := 0
+	everContributed := false
+	activity := time.NewTicker(turboTickInterval)
 	defer activity.Stop()
 	before := s.turbo.bytes.Load()
+	sampleStart := time.Now()
+	sampleBytes := before
+	continuous := sampleStart.Sub(trialStart) <= 5*time.Second
 	lastUp, lastDown := s.turbo.up.Load(), s.turbo.down.Load()
 	// The initial route trial can leave B carrying only measurements.
 	// Give a saturated transfer one fresh trial, never loop on a weak link.
@@ -420,30 +741,65 @@ func (s *session) runTurbo(ctx context.Context, c *relay.Client, allowed map[net
 	for {
 		select {
 		case <-b.ctx.Done():
-			if time.Now().Unix() >= b.expiry.Load() {
-				return true, "expired"
+			s.turbo.mu.Lock()
+			powerStopped := s.turbo.powerStopped
+			s.turbo.mu.Unlock()
+			if powerStopped || s.powerMode.Load()&hostapi.PowerDozeOrSaver != 0 {
+				return true, "power_save", quality.proven || everContributed
 			}
-			return true, "transit_failed"
+			if time.Now().Unix() >= b.expiry.Load() {
+				return true, "expired", quality.proven || everContributed
+			}
+			return true, "transit_failed", quality.proven || everContributed
 		case <-probe.C:
 			traffic := s.turbo.bytes.Load() - before
 			transit := s.turbo.up.Load() - lastUp + s.turbo.down.Load() - lastDown
-			if b.live() && shouldRetryProbe(traffic, transit) && !s.changePaths(ctx, c, b, epoch) {
-				return true, "path_failed"
+			if b.live() && shouldRetryProbe(traffic, transit) {
+				// A failed refresh did not invalidate the already installed session.
+				// Keep measuring it instead of closing a working B on a transient error.
+				s.changePaths(ctx, c, b, epoch)
+				continuous = false
 			}
 		case <-activity.C:
-			if b.live() && quality.contributing(s.turbo.bytes.Load()-before, s.turbo.up.Load()-lastUp, s.turbo.down.Load()-lastDown) {
+			currentBytes := s.turbo.bytes.Load()
+			secDelta := currentBytes - sampleBytes
+			if secDelta < 64<<10 {
+				continuous = false
+			}
+			sampleBytes = currentBytes
+			if secDelta < 32<<10 {
+				quietSecs++
+				if quietSecs >= turboIdleQuietTicks {
+					return true, "idle", quality.proven || everContributed
+				}
+			} else {
+				quietSecs = 0
+			}
+			if b.live() && quality.contributing(currentBytes-before, s.turbo.up.Load()-lastUp, s.turbo.down.Load()-lastDown) {
+				everContributed = true
 				s.turbo.status("active", "contributing")
 			}
-		case <-ticker.C:
-			now, up, down := s.turbo.bytes.Load(), s.turbo.up.Load(), s.turbo.down.Load()
+			ticks++
+			if ticks < 5 {
+				continue
+			}
+			ticks = 0
+			now, up, down := currentBytes, s.turbo.up.Load(), s.turbo.down.Load()
 			traffic, tx, rx := now-before, up-lastUp, down-lastDown
+			if continuous && b.live() && quality.contributing(traffic, tx, rx) {
+				everContributed = true
+				s.turbo.compare(beforeBps, traffic, time.Since(sampleStart))
+			}
+			// Only the first window can be paired with the contiguous A baseline.
+			continuous = false
 			if !quality.keep(traffic, tx+rx) {
 				if quality.idle >= 3 {
-					return true, "idle"
+					return true, "idle", quality.proven || everContributed
 				}
-				return true, "no_gain"
+				return true, "no_gain", quality.proven || everContributed
 			}
 			if b.live() && quality.contributing(traffic, tx, rx) {
+				everContributed = true
 				s.turbo.status("active", "contributing")
 			} else {
 				s.turbo.status("probing", "measuring")
@@ -452,10 +808,10 @@ func (s *session) runTurbo(ctx context.Context, c *relay.Client, allowed map[net
 			if current.ExpiresAt-time.Now().Unix() <= 60 {
 				next, reason := getOffer(ctx, c, s.cfg.PSK, allowed)
 				if reason != "" {
-					return true, reason
+					return true, reason, quality.proven || everContributed
 				}
 				if next.PairID != current.PairID || next.PSK != current.PSK || next.endpoint() != current.endpoint() || next.Revision < current.Revision {
-					return true, "invalid_offer"
+					return true, "invalid_offer", quality.proven || everContributed
 				}
 				current = next
 				b.renew(current.ExpiresAt)

@@ -184,11 +184,14 @@ internal class ServiceRouteRuntime(
         val isInteractive = interactive.value
         val rounds = steadyHealthyRounds
         val delayMs = serviceRouteProbeIntervalMs(rounds, isInteractive)
+        val interactiveWaitMs = serviceRouteProbeIntervalMs(rounds, interactive = true)
+        val screenOffSteady = !isInteractive && rounds >= 2
         awaitDelayOrWake(
             timeoutMs = delayMs,
             wake = wake,
             interactive = interactive,
-            waitForInteractive = !isInteractive && rounds >= 2,
+            waitForInteractive = screenOffSteady,
+            minInteractiveDelayMs = if (screenOffSteady) interactiveWaitMs else 0L,
         )
     }
 

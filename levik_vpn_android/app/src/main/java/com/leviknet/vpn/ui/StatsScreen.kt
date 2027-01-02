@@ -69,11 +69,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leviknet.vpn.R
 import com.leviknet.vpn.data.DailyTraffic
 import com.leviknet.vpn.ui.theme.LevikBlue
 import com.leviknet.vpn.vpn.VpnConnectionState
 import com.leviknet.vpn.vpn.VpnSnapshot
+import kotlinx.coroutines.flow.StateFlow
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
@@ -87,7 +89,7 @@ private enum class StatsPage { SESSION, HISTORY, APPS }
 internal fun StatsScreen(
     modifier: Modifier,
     vpn: VpnSnapshot,
-    liveSpeedHistory: List<SpeedSample>,
+    liveSpeedHistory: List<SpeedSample> = emptyList(),
     trafficHistory: List<DailyTraffic>,
     perAppTraffic: List<AppTrafficUsage>,
     onRunDiagnostics: () -> Unit,
@@ -97,6 +99,7 @@ internal fun StatsScreen(
     onExportTrafficHistory: () -> Unit,
     onHome: () -> Unit,
     onStatsNestedChanged: (Boolean) -> Unit,
+    trafficMetrics: StateFlow<VpnTrafficMetrics>? = null,
 ) {
     var page by rememberSaveable { mutableStateOf(StatsPage.SESSION) }
     val nestedChanged by rememberUpdatedState(onStatsNestedChanged)
@@ -127,25 +130,7 @@ internal fun StatsScreen(
                 }
             }
             if (vpn.state == VpnConnectionState.CONNECTED) {
-                SessionSpeed(vpn, liveSpeedHistory)
-                StatsHeading(stringResource(R.string.stats_current))
-                LevikGroup {
-                    val seconds = vpn.connectedDurationSeconds.coerceAtLeast(0)
-                    StatsValue(
-                        R.drawable.lv_clock_3, stringResource(R.string.stats_duration),
-                        String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60),
-                    )
-                    StatsDivider()
-                    StatsValue(
-                        R.drawable.lv_arrow_down, stringResource(R.string.stats_received),
-                        formatBytes(vpn.downloadedBytes), MaterialTheme.colorScheme.primary,
-                    )
-                    StatsDivider()
-                    StatsValue(
-                        R.drawable.lv_arrow_up, stringResource(R.string.stats_uploaded),
-                        formatBytes(vpn.uploadedBytes), MaterialTheme.colorScheme.tertiary,
-                    )
-                }
+                ConnectedSessionStats(vpn, liveSpeedHistory, trafficMetrics)
             } else {
                 EmptySession(onHome)
             }
@@ -267,7 +252,45 @@ private fun StatsValue(
 }
 
 @Composable
-private fun SessionSpeed(vpn: VpnSnapshot, history: List<SpeedSample>) {
+private fun ConnectedSessionStats(
+    vpn: VpnSnapshot,
+    fallbackHistory: List<SpeedSample>,
+    trafficMetrics: StateFlow<VpnTrafficMetrics>?,
+) {
+    val metrics = trafficMetrics?.collectAsStateWithLifecycle()?.value
+    val history = metrics?.liveSpeedHistory ?: fallbackHistory
+    val seconds = (metrics?.connectedDurationSeconds ?: vpn.connectedDurationSeconds).coerceAtLeast(0)
+    val downloadBps = metrics?.downloadBytesPerSecond ?: vpn.downloadBytesPerSecond
+    val uploadBps = metrics?.uploadBytesPerSecond ?: vpn.uploadBytesPerSecond
+    val downloadedBytes = metrics?.downloadedBytes ?: vpn.downloadedBytes
+    val uploadedBytes = metrics?.uploadedBytes ?: vpn.uploadedBytes
+    SessionSpeed(downloadBps, uploadBps, seconds, history)
+    StatsHeading(stringResource(R.string.stats_current))
+    LevikGroup {
+        StatsValue(
+            R.drawable.lv_clock_3, stringResource(R.string.stats_duration),
+            String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60),
+        )
+        StatsDivider()
+        StatsValue(
+            R.drawable.lv_arrow_down, stringResource(R.string.stats_received),
+            formatBytes(downloadedBytes), MaterialTheme.colorScheme.primary,
+        )
+        StatsDivider()
+        StatsValue(
+            R.drawable.lv_arrow_up, stringResource(R.string.stats_uploaded),
+            formatBytes(uploadedBytes), MaterialTheme.colorScheme.tertiary,
+        )
+    }
+}
+
+@Composable
+private fun SessionSpeed(
+    downloadBytesPerSecond: Long,
+    uploadBytesPerSecond: Long,
+    connectedDurationSeconds: Long,
+    history: List<SpeedSample>,
+) {
     val downTint = MaterialTheme.colorScheme.primary
     val upTint = MaterialTheme.colorScheme.tertiary
     Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -278,19 +301,19 @@ private fun SessionSpeed(vpn: VpnSnapshot, history: List<SpeedSample>) {
     }
     Spacer(Modifier.height(14.dp))
     if (compactStats()) {
-        SpeedNumber(true, vpn.downloadBytesPerSecond, downTint, Modifier.fillMaxWidth())
+        SpeedNumber(true, downloadBytesPerSecond, downTint, Modifier.fillMaxWidth())
         Spacer(Modifier.height(8.dp))
-        SpeedNumber(false, vpn.uploadBytesPerSecond, upTint, Modifier.fillMaxWidth())
+        SpeedNumber(false, uploadBytesPerSecond, upTint, Modifier.fillMaxWidth())
     } else {
         Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-            SpeedNumber(true, vpn.downloadBytesPerSecond, downTint, Modifier.weight(1f))
+            SpeedNumber(true, downloadBytesPerSecond, downTint, Modifier.weight(1f))
             Box(Modifier.width(1.dp).height(62.dp).background(MaterialTheme.colorScheme.outlineVariant))
-            SpeedNumber(false, vpn.uploadBytesPerSecond, upTint, Modifier.weight(1f).padding(start = 15.dp))
+            SpeedNumber(false, uploadBytesPerSecond, upTint, Modifier.weight(1f).padding(start = 15.dp))
         }
     }
     Spacer(Modifier.height(10.dp))
-    val timeline = remember(history, vpn.connectedDurationSeconds, vpn.downloadBytesPerSecond, vpn.uploadBytesPerSecond) {
-        speedWindow(history, vpn.connectedDurationSeconds, SpeedSample(vpn.downloadBytesPerSecond, vpn.uploadBytesPerSecond))
+    val timeline = remember(history, connectedDurationSeconds, downloadBytesPerSecond, uploadBytesPerSecond) {
+        speedWindow(history, connectedDurationSeconds, SpeedSample(downloadBytesPerSecond, uploadBytesPerSecond))
     }
     SpeedChart(timeline, downTint, upTint)
 }

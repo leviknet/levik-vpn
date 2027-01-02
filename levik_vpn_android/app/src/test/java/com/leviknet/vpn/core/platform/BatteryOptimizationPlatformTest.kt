@@ -1,5 +1,6 @@
 package com.leviknet.vpn.core.platform
 
+import com.leviknet.vpn.vpn.VpnConnectionState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -200,5 +201,259 @@ class BatteryOptimizationPlatformTest {
         runCurrent()
         assertTrue(completed)
         job2.join()
+    }
+
+    @Test
+    fun `awaitDelayOrWake minInteractiveDelayMs ignores brief screen glances and catches up after deep sleep`() = runTest {
+        val wake = Channel<Unit>(Channel.CONFLATED)
+        val interactive = MutableStateFlow(false)
+        var bootMs = 10_000L
+        var resumed = false
+
+        // Brief screen-on glance after 5s, then back off -> stays asleep for full timeout.
+        val job1 = launch {
+            awaitDelayOrWake(
+                timeoutMs = 10 * 60_000L,
+                wake = wake,
+                interactive = interactive,
+                waitForInteractive = true,
+                minInteractiveDelayMs = 60_000L,
+                elapsedRealtimeMs = { bootMs },
+            )
+            resumed = true
+        }
+        runCurrent()
+        bootMs += 5_000L
+        advanceTimeBy(5_000L)
+        interactive.value = true
+        runCurrent()
+        assertFalse("Brief screen glance must not wake before minInteractiveDelayMs", resumed)
+        bootMs += 3_000L
+        advanceTimeBy(3_000L)
+        interactive.value = false
+        runCurrent()
+        bootMs += 60_000L
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertFalse("Screen returned off before minInteractiveDelayMs; must stay asleep", resumed)
+        // Turning screen back on after minInteractiveDelayMs wakes immediately.
+        interactive.value = true
+        runCurrent()
+        assertTrue(resumed)
+        job1.join()
+
+        // Explicit wake signal still interrupts immediately before minInteractiveDelayMs.
+        interactive.value = false
+        resumed = false
+        val job2 = launch {
+            awaitDelayOrWake(
+                timeoutMs = 10 * 60_000L,
+                wake = wake,
+                interactive = interactive,
+                waitForInteractive = true,
+                minInteractiveDelayMs = 60_000L,
+                elapsedRealtimeMs = { bootMs },
+            )
+            resumed = true
+        }
+        runCurrent()
+        wake.trySend(Unit)
+        runCurrent()
+        assertTrue(resumed)
+        job2.join()
+
+        // Deep CPU sleep advances boot time while coroutine uptime pauses -> screen-on catches up immediately.
+        interactive.value = false
+        resumed = false
+        val job3 = launch {
+            awaitDelayOrWake(
+                timeoutMs = 10 * 60_000L,
+                wake = wake,
+                interactive = interactive,
+                waitForInteractive = true,
+                minInteractiveDelayMs = 60_000L,
+                elapsedRealtimeMs = { bootMs },
+            )
+            resumed = true
+        }
+        runCurrent()
+        bootMs += 2 * 60_000L
+        interactive.value = true
+        runCurrent()
+        assertTrue("Screen-on after deep sleep exceeding minInteractiveDelayMs must wake immediately", resumed)
+        job3.join()
+    }
+
+    @Test
+    fun `presence policy suspends live stream on screen off only when sharePresence is off and no Drop transfer is active`() {
+        // Unauthenticated or disconnected in background -> offline.
+        assertFalse(
+            PresencePolicy.shouldKeepLiveStream(
+                authenticated = false,
+                foreground = true,
+                vpnState = VpnConnectionState.CONNECTED,
+                interactive = true,
+                sharePresence = true,
+                hasOpenOrHeldDropTransfer = false,
+            ),
+        )
+        assertFalse(
+            PresencePolicy.shouldKeepLiveStream(
+                authenticated = true,
+                foreground = false,
+                vpnState = VpnConnectionState.DISCONNECTED,
+                interactive = true,
+                sharePresence = true,
+                hasOpenOrHeldDropTransfer = false,
+            ),
+        )
+        // Screen off + sharePresence disabled -> suspend SSE.
+        assertFalse(
+            PresencePolicy.shouldKeepLiveStream(
+                authenticated = true,
+                foreground = false,
+                vpnState = VpnConnectionState.CONNECTED,
+                interactive = false,
+                sharePresence = false,
+                hasOpenOrHeldDropTransfer = false,
+            ),
+        )
+        // Screen off + sharePresence enabled -> keep SSE live even on single-device accounts
+        // (Family Help, Web Cabinet Remote Control, Sign-in Approval pushes, Account Notices).
+        assertTrue(
+            PresencePolicy.shouldKeepLiveStream(
+                authenticated = true,
+                foreground = false,
+                vpnState = VpnConnectionState.CONNECTED,
+                interactive = false,
+                sharePresence = true,
+                hasOpenOrHeldDropTransfer = false,
+            ),
+        )
+        // Foreground or interactive always keeps SSE live even if sharePresence is off.
+        assertTrue(
+            PresencePolicy.shouldKeepLiveStream(
+                authenticated = true,
+                foreground = true,
+                vpnState = VpnConnectionState.CONNECTED,
+                interactive = false,
+                sharePresence = false,
+                hasOpenOrHeldDropTransfer = false,
+            ),
+        )
+        assertTrue(
+            PresencePolicy.shouldKeepLiveStream(
+                authenticated = true,
+                foreground = false,
+                vpnState = VpnConnectionState.CONNECTED,
+                interactive = true,
+                sharePresence = false,
+                hasOpenOrHeldDropTransfer = false,
+            ),
+        )
+        // Active/held Drop transfer always keeps live stream open.
+        assertTrue(
+            PresencePolicy.shouldKeepLiveStream(
+                authenticated = true,
+                foreground = false,
+                vpnState = VpnConnectionState.CONNECTED,
+                interactive = false,
+                sharePresence = false,
+                hasOpenOrHeldDropTransfer = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `live load and maintenance back off in background while keeping foreground and full-node cadence`() {
+        val now = 1_000_000L
+        assertEquals(LiveLoadPolicy.CONNECTED_EVERY_MS, LiveLoadPolicy.connectedIntervalMs(foreground = true))
+        assertEquals(LiveLoadPolicy.CONNECTED_BACKGROUND_EVERY_MS, LiveLoadPolicy.connectedIntervalMs(foreground = false))
+        assertEquals(
+            LiveLoadPolicy.CONNECTED_BACKGROUND_EVERY_MS,
+            nextMaintenanceCheckDelayMs(
+                nowMs = now,
+                windows = emptyList(),
+                connectedNodeId = node,
+                legacyOverloadActive = true,
+                currentNodeFull = false,
+                interactive = true,
+                foreground = false,
+            ),
+        )
+        assertEquals(
+            LiveLoadPolicy.FULL_RECHECK_MS,
+            nextMaintenanceCheckDelayMs(
+                nowMs = now,
+                windows = emptyList(),
+                connectedNodeId = node,
+                legacyOverloadActive = true,
+                currentNodeFull = true,
+                interactive = true,
+                foreground = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `config refresh and tsubasa revision sync back off during screen-off background and dedupe repeats`() {
+        assertEquals(15 * 60_000L, configRefreshWaitMs(15 * 60_000L, interactive = true, foreground = false))
+        assertEquals(15 * 60_000L, configRefreshWaitMs(15 * 60_000L, interactive = false, foreground = true))
+        assertEquals(60 * 60_000L, configRefreshWaitMs(15 * 60_000L, interactive = false, foreground = false))
+
+        // Screen-off background with Tsubasa inactive -> skip sync.
+        assertTrue(
+            shouldSkipTsubasaRevisionSync(
+                announcedRevision = 12L,
+                lastAttemptedRevision = 0L,
+                elapsedSinceAttemptMs = 0L,
+                interactive = false,
+                foreground = false,
+                tsubasaActive = false,
+            ),
+        )
+        // Tsubasa active on screen-off -> allow sync for a fresh revision.
+        assertFalse(
+            shouldSkipTsubasaRevisionSync(
+                announcedRevision = 12L,
+                lastAttemptedRevision = 0L,
+                elapsedSinceAttemptMs = 0L,
+                interactive = false,
+                foreground = false,
+                tsubasaActive = true,
+            ),
+        )
+        // Repeated non-advancing revision inside cooldown -> skip.
+        assertTrue(
+            shouldSkipTsubasaRevisionSync(
+                announcedRevision = 12L,
+                lastAttemptedRevision = 12L,
+                elapsedSinceAttemptMs = 5 * 60_000L,
+                interactive = true,
+                foreground = true,
+                tsubasaActive = true,
+            ),
+        )
+        // Higher revision or elapsed past cooldown -> allow.
+        assertFalse(
+            shouldSkipTsubasaRevisionSync(
+                announcedRevision = 13L,
+                lastAttemptedRevision = 12L,
+                elapsedSinceAttemptMs = 5 * 60_000L,
+                interactive = true,
+                foreground = true,
+                tsubasaActive = true,
+            ),
+        )
+        assertFalse(
+            shouldSkipTsubasaRevisionSync(
+                announcedRevision = 12L,
+                lastAttemptedRevision = 12L,
+                elapsedSinceAttemptMs = 15 * 60_000L,
+                interactive = true,
+                foreground = true,
+                tsubasaActive = true,
+            ),
+        )
     }
 }

@@ -50,6 +50,10 @@ object CoreHostRuntime {
         val currentAbi = CoreProcessAbiDetector.currentProcessAbi() ?: "arm64-v8a"
         val currentApi = Build.VERSION.SDK_INT
         val apkVersionCode = BuildConfig.VERSION_CODE
+        val apkLastUpdateTime = runCatching {
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0).lastUpdateTime
+        }.getOrDefault(0L)
+        val builtInDigestCache = appContext.getSharedPreferences("core_builtin_digest_cache", Context.MODE_PRIVATE)
 
         val builtInCache = mutableMapOf<CoreModuleId, StoredModuleEntry?>()
         val journals = linkedMapOf<CoreModuleId, CoreLaunchJournal>()
@@ -75,6 +79,8 @@ object CoreHostRuntime {
                             adapter = adapter,
                             abi = currentAbi,
                             apkVersionCode = apkVersionCode,
+                            apkLastUpdateTime = apkLastUpdateTime,
+                            digestCache = builtInDigestCache,
                         ).also { builtInCache[moduleId] = it }
                     }
                 }
@@ -130,8 +136,19 @@ object CoreHostRuntime {
             apiLevel = currentApi,
             abi = currentAbi,
             onUpdate = { observation ->
-                (appContext as? LevikVpnApplication)?.initializedContainer?.connectionTelemetry
-                    ?.reportCoreUpdate(currentAbi, observation)
+                val suppressStandalone = observation.status == "checking" ||
+                    observation.status == "queued" ||
+                    (observation.status == "deferred" && observation.reason == "network_policy") ||
+                    (observation.status == "current" &&
+                        observation.catalogRevision != null &&
+                        observation.catalogRevision == preferences.lastReportedCurrentRevision)
+                if (!suppressStandalone) {
+                    if (observation.status == "current" && observation.catalogRevision != null) {
+                        preferences.lastReportedCurrentRevision = observation.catalogRevision
+                    }
+                    (appContext as? LevikVpnApplication)?.initializedContainer?.connectionTelemetry
+                        ?.reportCoreUpdate(currentAbi, observation)
+                }
             },
             onPolicyChange = { background, tuic, trustTunnel ->
                 policy.edit().putBoolean("background", background)
@@ -139,7 +156,18 @@ object CoreHostRuntime {
             },
             onWorkScheduleChange = { enabled ->
                 if (enabled && updateEngines.isNotEmpty()) {
-                    CoreUpdateWorker.enqueuePeriodic(appContext, preferences.rolloutBucket, preferences.unmeteredOnly)
+                    val hasScheduledPref = policy.contains("scheduled_unmetered")
+                    val prevUnmetered = policy.getBoolean("scheduled_unmetered", preferences.unmeteredOnly)
+                    val replaceExisting = hasScheduledPref && prevUnmetered != preferences.unmeteredOnly
+                    if (!hasScheduledPref || replaceExisting) {
+                        policy.edit().putBoolean("scheduled_unmetered", preferences.unmeteredOnly).apply()
+                    }
+                    CoreUpdateWorker.enqueuePeriodic(
+                        appContext,
+                        preferences.rolloutBucket,
+                        preferences.unmeteredOnly,
+                        replaceExisting = replaceExisting,
+                    )
                 } else {
                     CoreUpdateWorker.cancelAll(appContext)
                 }
@@ -189,17 +217,36 @@ object CoreHostRuntime {
         adapter: CoreModuleAdapterDescriptor,
         abi: String,
         apkVersionCode: Int,
+        apkLastUpdateTime: Long,
+        digestCache: android.content.SharedPreferences,
     ): StoredModuleEntry? {
         if (nativeLibDir == null || abi !in CoreHostValidation.SUPPORTED_ABIS) return null
         val file = File(nativeLibDir, adapter.builtInLibraryName)
         if (!file.isFile) return null
-        if (runCatching { CoreElfValidator.validate(file, abi) }.isFailure) return null
-        val sha = runCatching { CoreStore.computeFileSha256(file) }.getOrNull() ?: return null
+        val size = file.length()
+        val fingerprint = "$apkVersionCode|$apkLastUpdateTime|$abi|$size|${file.lastModified()}"
+        val keyPrefix = adapter.moduleId.wireId
+        val cachedFingerprint = digestCache.getString("${keyPrefix}_fp", null)
+        val cachedSha = digestCache.getString("${keyPrefix}_sha", null)
+        val sha = if (cachedFingerprint == fingerprint &&
+            cachedSha != null &&
+            CoreHostValidation.SHA256_REGEX.matches(cachedSha)
+        ) {
+            cachedSha
+        } else {
+            if (runCatching { CoreElfValidator.validate(file, abi) }.isFailure) return null
+            val computed = runCatching { CoreStore.computeFileSha256(file) }.getOrNull() ?: return null
+            digestCache.edit()
+                .putString("${keyPrefix}_fp", fingerprint)
+                .putString("${keyPrefix}_sha", computed)
+                .apply()
+            computed
+        }
         return StoredModuleEntry(
             moduleId = adapter.moduleId.wireId,
             abi = abi,
             sha256 = sha,
-            size = file.length(),
+            size = size,
             libraryFileName = file.name,
             levikBuild = "built-in-${BuildConfig.VERSION_CODE}",
             upstreamVersion = "built-in",

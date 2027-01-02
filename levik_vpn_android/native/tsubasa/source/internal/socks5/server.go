@@ -20,11 +20,37 @@ import (
 
 const (
 	handshakeTimeout = 10 * time.Second
-	udpIdleTimeout   = 2 * time.Minute
 	udpMaxTargets    = 256
 	udpTargetQueue   = 64
 	maxUDPPayload    = 65535
+	udpPooledPktCap  = 4096
 )
+
+var (
+	udpIdleTimeout    = 2 * time.Minute
+	udpDNSIdleTimeout = 30 * time.Second
+
+	udpReadPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, maxUDPPayload)
+			return &b
+		},
+	}
+	udpPktPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 0, 2048)
+			return &b
+		},
+	}
+)
+
+func putPooledUDPPkt(pb *[]byte) {
+	if pb == nil || cap(*pb) > udpPooledPktCap {
+		return
+	}
+	*pb = (*pb)[:0]
+	udpPktPool.Put(pb)
+}
 
 var loopbackV4 = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 
@@ -378,12 +404,14 @@ type udpAssociation struct {
 
 type udpTarget struct {
 	dst  string
-	q    chan []byte
+	q    chan *[]byte
 	done chan struct{}
 }
 
 func (a *udpAssociation) run(ctx context.Context) {
-	buf := make([]byte, maxUDPPayload)
+	bp := udpReadPool.Get().(*[]byte)
+	defer udpReadPool.Put(bp)
+	buf := *bp
 	for {
 		n, from, err := a.pc.ReadFromUDPAddrPort(buf)
 		if err != nil {
@@ -410,25 +438,29 @@ func (a *udpAssociation) run(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		a.forward(ctx, dst, append([]byte(nil), payload...))
+		pb := udpPktPool.Get().(*[]byte)
+		*pb = append((*pb)[:0], payload...)
+		a.forward(ctx, dst, pb)
 	}
 }
 
-func (a *udpAssociation) forward(ctx context.Context, dst string, data []byte) {
+func (a *udpAssociation) forward(ctx context.Context, dst string, data *[]byte) {
 	a.mu.Lock()
 	if ctx.Err() != nil {
 		a.mu.Unlock()
+		putPooledUDPPkt(data)
 		return
 	}
 	t := a.targets[dst]
 	if t == nil {
 		if len(a.targets) >= udpMaxTargets {
 			a.mu.Unlock()
+			putPooledUDPPkt(data)
 			return
 		}
 		t = &udpTarget{
 			dst:  dst,
-			q:    make(chan []byte, udpTargetQueue),
+			q:    make(chan *[]byte, udpTargetQueue),
 			done: make(chan struct{}),
 		}
 		a.targets[dst] = t
@@ -443,8 +475,10 @@ func (a *udpAssociation) forward(ctx context.Context, dst string, data []byte) {
 	select {
 	case t.q <- data:
 	case <-t.done:
+		putPooledUDPPkt(data)
 	default:
 		// Drop when per-destination queue is saturated rather than blocking the UDP reader.
+		putPooledUDPPkt(data)
 	}
 }
 
@@ -456,6 +490,14 @@ func (a *udpAssociation) serveTarget(ctx context.Context, t *udpTarget) {
 		}
 		a.mu.Unlock()
 		close(t.done)
+		for {
+			select {
+			case pb := <-t.q:
+				putPooledUDPPkt(pb)
+			default:
+				return
+			}
+		}
 	}()
 
 	dialCtx, cancelDial := context.WithTimeout(ctx, handshakeTimeout)
@@ -477,6 +519,14 @@ func (a *udpAssociation) serveTarget(ctx context.Context, t *udpTarget) {
 		return
 	}
 	replyHdr := appendSocksAddr([]byte{0x00, 0x00, 0x00}, host, portNum)
+	replyBuf := make([]byte, len(replyHdr), len(replyHdr)+2048)
+	copy(replyBuf, replyHdr)
+
+	idleTimeout := udpIdleTimeout
+	if portNum == 53 {
+		idleTimeout = udpDNSIdleTimeout
+	}
+	deadlineRefresh := min(2*time.Second, max(idleTimeout/4, time.Millisecond))
 
 	var lastActive atomic.Int64
 	lastActive.Store(time.Now().UnixNano())
@@ -487,9 +537,11 @@ func (a *udpAssociation) serveTarget(ctx context.Context, t *udpTarget) {
 		defer close(sendDone)
 		for {
 			select {
-			case pkt := <-t.q:
+			case pb := <-t.q:
 				lastActive.Store(time.Now().UnixNano())
-				if err := flow.SendDatagram(pkt); err != nil && !errors.Is(err, relay.ErrDatagramTooLarge) {
+				err := flow.SendDatagram(*pb)
+				putPooledUDPPkt(pb)
+				if err != nil && !errors.Is(err, relay.ErrDatagramTooLarge) {
 					_ = flow.Close()
 					return
 				}
@@ -505,13 +557,19 @@ func (a *udpAssociation) serveTarget(ctx context.Context, t *udpTarget) {
 		<-sendDone
 	}()
 
+	var lastDeadline time.Time
 	for {
-		_ = flow.SetReadDeadline(time.Now().Add(udpIdleTimeout))
+		now := time.Now()
+		if lastDeadline.IsZero() || now.Sub(lastDeadline) >= deadlineRefresh {
+			_ = flow.SetReadDeadline(now.Add(idleTimeout))
+			lastDeadline = now
+		}
 		resp, err := flow.ReadDatagram()
 		if err != nil {
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
-				if time.Since(time.Unix(0, lastActive.Load())) < udpIdleTimeout && ctx.Err() == nil {
+				if time.Since(time.Unix(0, lastActive.Load())) < idleTimeout && ctx.Err() == nil {
+					lastDeadline = time.Time{}
 					continue
 				}
 			}
@@ -525,10 +583,8 @@ func (a *udpAssociation) serveTarget(ctx context.Context, t *udpTarget) {
 		if !client.IsValid() {
 			return
 		}
-		packet := make([]byte, 0, len(replyHdr)+len(resp))
-		packet = append(packet, replyHdr...)
-		packet = append(packet, resp...)
-		_, _ = a.pc.WriteToUDPAddrPort(packet, client)
+		replyBuf = append(replyBuf[:len(replyHdr)], resp...)
+		_, _ = a.pc.WriteToUDPAddrPort(replyBuf, client)
 	}
 }
 

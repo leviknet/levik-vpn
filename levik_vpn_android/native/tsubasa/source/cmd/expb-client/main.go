@@ -5,12 +5,14 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -19,7 +21,18 @@ import (
 )
 
 func main() {
-	raw, err := io.ReadAll(io.LimitReader(os.Stdin, hostapi.MaxConfigBytes+1))
+	// The optional integration channel is private to the child process.
+	// Keep the original read-to-EOF protocol for all existing callers.
+	var control *bufio.Reader
+	var raw []byte
+	var err error
+	classified := os.Getenv("LEVIK_TEST_CONTROL") == "classified"
+	if classified || os.Getenv("LEVIK_TEST_CONTROL") == "1" {
+		control = bufio.NewReaderSize(os.Stdin, hostapi.MaxConfigBytes+1)
+		raw, err = control.ReadSlice('\n')
+	} else {
+		raw, err = io.ReadAll(io.LimitReader(os.Stdin, hostapi.MaxConfigBytes+1))
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "read config: %v\n", err)
 		os.Exit(2)
@@ -36,13 +49,32 @@ func main() {
 			return fd >= 0
 		}
 	}
-	primary := func(fd int32) bool { return fd >= 0 }
+	// Test-only transient refusal of *new* primary sockets during the next
+	// Turbo Take. Existing protected sockets remain open and usable.
+	var refuseOnStart atomic.Bool
+	var refuseUntil atomic.Int64
+	primary := func(fd int32) bool {
+		if control != nil {
+			now := time.Now()
+			refuseUntil.CompareAndSwap(-1, now.Add(500*time.Millisecond).UnixNano())
+			if now.UnixNano() < refuseUntil.Load() {
+				return false
+			}
+		}
+		return fd >= 0
+	}
 	var radio sync.Once
 	events := func(session uint64, ev string) {
 		fmt.Fprintf(os.Stderr, "event: %s\n", ev)
-		if os.Getenv("LEVIK_TEST_RADIO_REBIND") == "1" {
+		if control != nil || os.Getenv("LEVIK_TEST_RADIO_REBIND") == "1" {
 			var event struct{ Type, Code string }
 			if json.Unmarshal([]byte(ev), &event) == nil && event.Type == "turbo" && event.Code == "starting" {
+				if control != nil {
+					if refuseOnStart.Swap(false) {
+						refuseUntil.Store(-1)
+					}
+					return
+				}
 				radio.Do(func() {
 					// Model an Android cellular network becoming available
 					// just after Turbo started on the primary network.
@@ -57,7 +89,18 @@ func main() {
 	}
 	var handle uint64
 	var prep hostapi.PrepareResponse
-	if os.Getenv("LEVIK_TEST_LEGACY") == "1" {
+	if classified && secondary != nil {
+		// Simulated network labels only. Both physical sockets stay on loopback.
+		asNetwork := func(protect core.ProtectFunc, network int32) core.ClassifiedProtectFunc {
+			return func(fd int32) int32 {
+				if protect(fd) {
+					return network
+				}
+				return 0
+			}
+		}
+		handle, prep, err = mgr.PrepareClassified(raw, asNetwork(primary, core.WifiNetwork), asNetwork(secondary, core.MobileNetwork), events)
+	} else if os.Getenv("LEVIK_TEST_LEGACY") == "1" {
 		handle, prep, err = mgr.Prepare(raw, primary, events)
 	} else {
 		handle, prep, err = mgr.PrepareWithPaths(raw, primary, secondary, events)
@@ -89,6 +132,34 @@ func main() {
 	if err := json.NewEncoder(os.Stdout).Encode(readyPayload); err != nil {
 		fmt.Fprintf(os.Stderr, "encode ready: %v\n", err)
 		os.Exit(1)
+	}
+
+	if control != nil {
+		// One byte per request, one sanitized Stats snapshot per reply.
+		// EOF stops this test session without a platform-specific signal.
+		hostapi.WipeBytes(raw)
+		for {
+			op, e := control.ReadByte()
+			if e != nil {
+				return
+			}
+			switch op {
+			case 's':
+			case 'f':
+				refuseOnStart.Store(true)
+			case 'r':
+				if mgr.NetworkChanged(handle, hostapi.DefaultControlTimeoutMs) != nil {
+					fmt.Fprintln(os.Stderr, "rebind failed")
+					return
+				}
+			default:
+				return
+			}
+			stats, e := mgr.Stats(handle)
+			if e != nil || json.NewEncoder(os.Stdout).Encode(stats) != nil {
+				return
+			}
+		}
 	}
 
 	sigCh := make(chan os.Signal, 1)
